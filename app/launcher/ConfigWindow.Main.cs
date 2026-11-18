@@ -175,6 +175,9 @@ namespace RemoteAgents.Launcher
             if (IsDisposed) return;
             screenFacts = facts; screenTechnical = technical;
             RefreshHappierAccount();
+            // Card and actions share one cached snapshot, including on transient vault failures.
+            facts.HappierVisible = happierModel.Visible; facts.HappierHasKey = happierModel.HasKey;
+            facts.HappierLabel = happierModel.Label; facts.HappierUrl = happierModel.WebUrl;
             var view = MainScreenModel.Build(facts, vpnMetric);
             RenderCards(view, facts);
             apply.Enabled = !running && string.IsNullOrEmpty(facts.Operation);

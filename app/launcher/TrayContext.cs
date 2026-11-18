@@ -547,9 +547,6 @@ namespace RemoteAgents.Launcher
             if (mainWindow == null || mainWindow.IsDisposed) return;
             var transport = StatusView.Read(home, "transport", maxAgeSec: 15);
             var health = ServerHealthView.Read(home);
-            HappierAccountModel account;
-            try { account = HappierAccountModel.From(config.Data, name => SecretVault.Has(home, name)); }
-            catch (Exception) { account = new HappierAccountModel(); }
             var facts = new MainScreenFacts {
                 Transport = transport, Lan = LocalLanStatus(),
                 Vpn = VpnStatus.Read(home),
@@ -559,8 +556,8 @@ namespace RemoteAgents.Launcher
                 VpnBusy = vpnActionBusy, VpnError = vpnError, VpnDisableFailed = vpnError.Length > 0 && !vpnActionWanted, Operation = MutationConflict(),
                 DiskEnabled = runtimes.Any(r => r.Definition.Name == "disk" && r.Enabled), DiskSummary = DiskSummary(),
                 DiskFolders = (DateTime.UtcNow - diskUpdated).TotalSeconds <= 10 ? diskFolders : -1, DiskServerOnly = -1,
-                HappierVisible = account.Visible, HappierHasKey = account.HasKey, HappierLabel = account.Label,
-                HappierConfirmed = Json.Bool(AccountState(), "ok"), HappierUrl = account.WebUrl
+                // ConfigWindow supplies cached account metadata for the card and its actions.
+                HappierConfirmed = Json.Bool(AccountState(), "ok")
             };
             mainWindow.UpdateActivity(syncSummary + "\r\n" + updateSummary);
             mainWindow.UpdateMain(facts,
