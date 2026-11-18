@@ -6,6 +6,9 @@ namespace RemoteAgents.Launcher
     internal class BufferedFlowPanel : FlowLayoutPanel
     { internal BufferedFlowPanel() { DoubleBuffered = true; } }
 
+    internal class BufferedTableLayoutPanel : TableLayoutPanel
+    { internal BufferedTableLayoutPanel() { DoubleBuffered = true; ResizeRedraw = false; } }
+
     internal class BufferedPanel : Panel
     { internal BufferedPanel() { DoubleBuffered = true; } }
 }

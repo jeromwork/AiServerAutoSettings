@@ -45,7 +45,7 @@ namespace RemoteAgents.Launcher
             mainBanner.DetailsClicked += (s, e) => OpenDiagnostics();
             FlowLayoutPanel body;
             vpnCard = MakeCard(homeBody, vpnTitle, out body);
-            var switchRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
+            var switchRow = new BufferedFlowPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
             switchRow.Controls.Add(vpnSwitch); body.Controls.Add(switchRow);
             vpnState.Font = Theme.Big; vpnDetail.ForeColor = Theme.Muted;
             body.Controls.Add(vpnState); body.Controls.Add(vpnDetail); body.Controls.Add(pathLink);

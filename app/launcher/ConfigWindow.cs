@@ -91,12 +91,17 @@ namespace RemoteAgents.Launcher
         readonly Button done = new Button { Text = "Готово", Width = 110, Dock = DockStyle.Right, Visible = false }, close = new Button { Text = "Закрыть", Width = 100, Dock = DockStyle.Right };
         readonly Dictionary<string, SectionRow> rows = new Dictionary<string, SectionRow>();
         Panel configPage; TextBox configText; Button apply;
-        readonly TableLayoutPanel windowLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        readonly TableLayoutPanel windowLayout = new BufferedTableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         readonly CancellationTokenSource cancel = new CancellationTokenSource();
         Task<string> preparing; Task following; ConfigSession followingSession; ConfigSession session; bool diskApplying, running, closeChecked, closingRequested, filling, replaceOnPaste; string defaultName;
         // Disk is never part of the window's plan: it runs in BackgroundWork.Disk, started once the connection is proved.
         bool diskQueued; DiskRun seenDisk; readonly Action diskChanged; WheelRouter wheel;
         static readonly object logGate = new object();
+
+        protected override CreateParams CreateParams
+        {
+            get { var cp = base.CreateParams; cp.ExStyle |= 0x02000000; return cp; }
+        }
 
         internal static bool First(string home, Func<Task<string>> prepare)
         { using (var form = new ConfigWindow(home, null, prepare, false)) { form.ShowDialog(); return form.Manual; } }
@@ -104,6 +109,8 @@ namespace RemoteAgents.Launcher
         {
             this.home = home; this.bundle = bundle; this.prepare = prepare; this.settings = settings; this.mainWindow = mainWindow;
             UiTrace.Initialize(home);
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi; Font = new Font("Segoe UI", 9F);
             Text = Product.Name + (settings ? " — настройки" : " — подключение"); FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = true;
             StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(520, 300); KeyPreview = true;

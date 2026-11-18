@@ -27,10 +27,10 @@ namespace RemoteAgents.Launcher
         { return "Версия: " + Program.Version + "\r\nБандл: " + Path.GetFileName(bundle) + "\r\nПапка: " + home; }
         void BuildPages()
         {
-            var top = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3, Padding = new Padding(12, 8, 12, 8) };
+            var top = new BufferedTableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3, Padding = new Padding(12, 8, 12, 8) };
             top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             pageTitle.Font = Theme.Big; pageTitle.Anchor = AnchorStyles.Left; pageBack.Visible = false;
-            top.Controls.Add(pageBack, 0, 0); top.Controls.Add(pageTitle, 1, 0); var corner = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+            top.Controls.Add(pageBack, 0, 0); top.Controls.Add(pageTitle, 1, 0); var corner = new BufferedFlowPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
             corner.Controls.Add(updateButton); corner.Controls.Add(settingsButton); top.Controls.Add(corner, 2, 0);
             new ToolTip().SetToolTip(updateButton, "Проверить обновления"); new ToolTip().SetToolTip(settingsButton, "Настройки");
             updateButton.Click += (s, e) => updateCheck?.Invoke();
@@ -81,7 +81,7 @@ namespace RemoteAgents.Launcher
             AddButton(advancedLinks, "Диагностика", OpenDiagnostics);
             advanced.Body.Controls.Add(advancedLinks); advanced.Body.AutoSize = true; advanced.Expanded = false; settingsBody.Controls.Add(advanced);
 
-            var editor = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(8) };
+            var editor = new BufferedTableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(8) };
             editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             editor.RowStyles.Add(new RowStyle(SizeType.AutoSize)); editor.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); editor.RowStyles.Add(new RowStyle(SizeType.Absolute, Font.Height * 6));
             var rowsHost = new Panel { Dock = DockStyle.Fill, AutoScroll = true, AutoSize = true, MaximumSize = new Size(0, (int)(210 * DeviceDpi / 96F)) };
