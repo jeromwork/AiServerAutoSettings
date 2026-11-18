@@ -8,7 +8,7 @@ namespace RemoteAgents.Launcher
     {
         readonly FlowLayoutPanel homeBody = Stack(), happierBody = Stack();
         readonly InfoBar mainBanner = new InfoBar();
-        readonly Button vpnSwitch = new Button { AutoSize = true, Padding = new Padding(6, 3, 6, 3) };
+        readonly Button vpnSwitch = new Button { Name = "vpnSwitch", AutoSize = false, Padding = new Padding(6, 3, 6, 3) };
         bool vpnOn;
         readonly Label vpnTitle = WrapLabel(), vpnState = WrapLabel(), vpnDetail = WrapLabel();
         readonly LinkLabel pathLink = new LinkLabel { AutoSize = true, UseMnemonic = false };
@@ -47,6 +47,10 @@ namespace RemoteAgents.Launcher
             vpnCard = MakeCard(homeBody, vpnTitle, out body);
             var switchRow = new BufferedFlowPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty };
             switchRow.Controls.Add(vpnSwitch); body.Controls.Add(switchRow);
+            vpnSwitch.Text = "Включить VPN";
+            vpnSwitch.FontChanged += (s, e) => SizeVpnSwitch();
+            vpnSwitch.DpiChangedAfterParent += (s, e) => SizeVpnSwitch();
+            SizeVpnSwitch();
             vpnState.Font = Theme.Big; vpnDetail.ForeColor = Theme.Muted;
             body.Controls.Add(vpnState); body.Controls.Add(vpnDetail); body.Controls.Add(pathLink);
             vpnSwitch.AccessibleName = "VPN";
@@ -60,6 +64,16 @@ namespace RemoteAgents.Launcher
             happierCard = MakeCard(homeBody, happierTitle, out body); body.Controls.Add(happierState); body.Controls.Add(happierDetail);
             happierDetail.ForeColor = Theme.Muted; body.Controls.Add(happierCreated); body.Controls.Add(happierBody);
             helperCard = MakeCard(homeBody, helperTitle, out body); body.Controls.Add(helperState); body.Controls.Add(helperDetail); helperDetail.ForeColor = Theme.Muted;
+        }
+        void SizeVpnSwitch()
+        {
+            int width = 0;
+            foreach (string text in new[] { "Включить VPN", "Выключить VPN", "Включается…", "Выключается…" })
+                width = Math.Max(width, TextRenderer.MeasureText(text, vpnSwitch.Font).Width);
+            width += vpnSwitch.Padding.Horizontal + Theme.Px(vpnSwitch, 12);
+            if (vpnSwitch.MaximumSize.Width > 0) width = Math.Min(width, vpnSwitch.MaximumSize.Width);
+            var size = new Size(width, vpnSwitch.PreferredSize.Height);
+            if (vpnSwitch.Size != size) vpnSwitch.Size = size;
         }
         void DispatchMainAction(string action)
         {

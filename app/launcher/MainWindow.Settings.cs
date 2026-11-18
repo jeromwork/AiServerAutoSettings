@@ -116,14 +116,17 @@ namespace RemoteAgents.Launcher
             scroll.ClientSizeChanged += (s, e) => RefitFlowPage(scroll, false);
             RegisterPage(name, scroll);
         }
-        static void FitContent(Control parent, int width)
+        void FitContent(Control parent, int width)
         {
             UiTrace.Note("FitContent width=" + width);
             parent.SuspendLayout();
             parent.MinimumSize = new Size(width, 0); parent.MaximumSize = new Size(width, 0); parent.Width = width;
             foreach (Control child in parent.Controls) {
                 int available = Math.Max(60, width - parent.Padding.Horizontal - child.Margin.Horizontal);
-                if (child is Label || child is Button) child.MaximumSize = new Size(available, 0);
+                if (child is Label || child is Button) {
+                    child.MaximumSize = new Size(available, 0);
+                    if (child == vpnSwitch) SizeVpnSwitch();
+                }
                 else if (child is InfoBar) { child.MinimumSize = new Size(available, 0); child.MaximumSize = new Size(available, 0); child.Width = available; }
                 else if (child is TextBox) child.Width = available;
                 else if (child is Expander) {
