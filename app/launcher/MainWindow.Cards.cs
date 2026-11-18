@@ -101,8 +101,26 @@ namespace RemoteAgents.Launcher
             card.Visible = view.Visible; SetText(title, view.Title); SetText(state, view.State); state.ForeColor = Theme.Ink(view.Tone); SetText(detail, view.Detail);
             detail.Visible = showDetail && view.Detail.Length > 0;
         }
-        // Text only: Visible/Enabled getters also reflect the parent (hidden window), so they are assigned directly —
-        // WinForms itself ignores an unchanged Visible/Enabled/ForeColor.
+        // Remember local flags: WinForms getters include the hidden/disabled parent state.
+        sealed class DisplayFlags { internal bool Visible, Enabled; }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, DisplayFlags> displayFlags
+            = new System.Runtime.CompilerServices.ConditionalWeakTable<Control, DisplayFlags>();
+        static void RememberFlags(Control control, bool visible, bool enabled)
+        { displayFlags.Add(control, new DisplayFlags { Visible = visible, Enabled = enabled }); }
+        static bool SetVisible(Control control, bool value)
+        {
+            var flags = displayFlags.GetValue(control, c => new DisplayFlags { Visible = c.Visible, Enabled = c.Enabled });
+            if (flags.Visible == value) return false;
+            flags.Visible = value; control.Visible = value;
+            UiTrace.Note("visible " + control.Name + "=" + value); return true;
+        }
+        static void SetEnabled(Control control, bool value)
+        {
+            var flags = displayFlags.GetValue(control, c => new DisplayFlags { Visible = c.Visible, Enabled = c.Enabled });
+            if (flags.Enabled == value) return;
+            flags.Enabled = value; control.Enabled = value;
+            UiTrace.Note("enabled " + control.Name + "=" + value);
+        }
         static void SetText(Control control, string value)
         {
             value = value ?? "";

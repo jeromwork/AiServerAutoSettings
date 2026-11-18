@@ -26,6 +26,9 @@ namespace RemoteAgents.Launcher
         readonly Label happierCreated = new Label { AutoSize = true, UseMnemonic = false, Visible = false, Padding = new Padding(8), BackColor = Color.LightGoldenrodYellow };
         bool openingHappier;
         HappierAccountModel happierModel = new HappierAccountModel();
+        Dictionary<string, object> happierData;
+        bool happierLocalAvailable;
+        DateTime happierReadAt = DateTime.MinValue, happierConfigStamp, happierSecretsStamp, happierVaultStamp;
         MainScreenFacts screenFacts; string screenTechnical = "", bannerAction = "", currentPage = "Главная";
         readonly ContextMenuStrip pathMenu = new ContextMenuStrip();
         readonly PathSelection pathSelection = new PathSelection();
@@ -50,6 +53,10 @@ namespace RemoteAgents.Launcher
         }
         void BuildHappierAccount()
         {
+            happierAccount.Name = "happierAccount"; showHappierKey.Name = "showHappierKey";
+            copyHappierKey.Name = "copyHappierKey"; openHappier.Name = "openHappier";
+            RememberFlags(happierAccount, false, true); RememberFlags(showHappierKey, true, true);
+            RememberFlags(copyHappierKey, true, true); RememberFlags(openHappier, true, true);
             var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = true, MaximumSize = new Size(620, 0) };
             actions.Controls.Add(openHappier); actions.Controls.Add(showHappierKey); actions.Controls.Add(copyHappierKey);
             happierAccount.Controls.Add(actions); happierAccount.Controls.Add(happierKey);
@@ -68,10 +75,10 @@ namespace RemoteAgents.Launcher
             };
             openHappier.Click += async (s, e) => {
                 if (openingHappier) return;
-                openingHappier = true; openHappier.Enabled = false;
+                openingHappier = true; SetEnabled(openHappier, false);
                 try {
                     RefreshHappierAccount();
-                    string url = await HappierWebResolver.ResolveAsync(new Configuration(home).Data,
+                    string url = await HappierWebResolver.ResolveAsync(happierData ?? new Dictionary<string, object>(),
                         new Dictionary<string, object> { { "webappUrl", happierModel.WebUrl } }, home);
                     if (IsDisposed || Disposing) return;
                     if (url.Length == 0) { HappierActionFailed("Happier недоступен: проверьте канал или задайте webappUrl в конфиге."); return; }
@@ -91,18 +98,35 @@ namespace RemoteAgents.Launcher
         { happierKey.Clear(); happierKey.Visible = false; showHappierKey.Text = "Показать ключ"; }
         void RefreshHappierAccount()
         {
-            HappierAccountModel current; bool localAvailable = false;
+            var now = DateTime.UtcNow;
             try {
-                var data = new Configuration(home).Data;
-                current = HappierAccountModel.From(data, name => SecretVault.Has(home, name));
-                localAvailable = HappierWebResolver.LocalUrl(data).Length > 0;
-            }
-            catch (Exception) { current = new HappierAccountModel(); }
-            if (current.Label != happierModel.Label || current.SecretName != happierModel.SecretName || current.WebUrl != happierModel.WebUrl || !current.HasKey) HideHappierKey();
-            happierModel = current;
-            happierAccount.Visible = current.Visible || localAvailable;
-            showHappierKey.Visible = copyHappierKey.Visible = current.HasKey;
-            openHappier.Enabled = !openingHappier && (current.WebUrl.Length > 0 || localAvailable);
+                var configStamp = System.IO.File.GetLastWriteTimeUtc(System.IO.Path.Combine(home, "config.json"));
+                var secretsStamp = System.IO.Directory.GetLastWriteTimeUtc(System.IO.Path.Combine(home, "secrets"));
+                var vaultStamp = System.IO.File.GetLastWriteTimeUtc(SecretVault.VaultPath(home));
+                if ((now - happierReadAt).TotalSeconds >= 10 || configStamp != happierConfigStamp
+                    || secretsStamp != happierSecretsStamp || vaultStamp != happierVaultStamp) {
+                    happierReadAt = now; happierConfigStamp = configStamp;
+                    happierSecretsStamp = secretsStamp; happierVaultStamp = vaultStamp;
+                    var data = new Configuration(home).Data;
+                    var current = HappierAccountModel.From(data, name => SecretVault.Has(home, name));
+                    bool localAvailable = HappierWebResolver.LocalUrl(data).Length > 0;
+                    if (current.Label != happierModel.Label || current.SecretName != happierModel.SecretName
+                        || current.WebUrl != happierModel.WebUrl || happierModel.HasKey && !current.HasKey) HideHappierKey();
+                    happierData = data; happierModel = current; happierLocalAvailable = localAvailable;
+                }
+            } catch (Exception) { /* Keep the last successful metadata and key-presence snapshot. */ }
+            bool changed = displayFlags.GetValue(happierAccount, c => new DisplayFlags()).Visible != (happierModel.Visible || happierLocalAvailable)
+                || displayFlags.GetValue(showHappierKey, c => new DisplayFlags()).Visible != happierModel.HasKey
+                || displayFlags.GetValue(copyHappierKey, c => new DisplayFlags()).Visible != happierModel.HasKey;
+            if (changed) happierBody.SuspendLayout();
+            try {
+                changed |= SetVisible(happierAccount, happierModel.Visible || happierLocalAvailable);
+                changed |= SetVisible(showHappierKey, happierModel.HasKey);
+                changed |= SetVisible(copyHappierKey, happierModel.HasKey);
+                SetEnabled(openHappier, !openingHappier && (happierModel.WebUrl.Length > 0 || happierLocalAvailable));
+            } finally { if (changed) happierBody.ResumeLayout(true); }
+            Control page;
+            if (changed && pages.TryGetValue(currentPage, out page)) FitPage(page);
         }
         string ReadHappierKey()
         {
