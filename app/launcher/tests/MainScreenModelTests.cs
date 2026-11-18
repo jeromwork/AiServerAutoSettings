@@ -22,8 +22,17 @@ namespace RemoteAgents.Launcher
         }
         internal static void Run()
         {
-            Colours(); Banners(); VpnCard(); DiskCard(); AccountsAndHelper(); Reports(); LinkPhases(); RenderGate();
+            Colours(); Banners(); VpnCard(); DiskCard(); AccountsAndHelper(); Reports(); LinkPhases(); RenderGate(); StableWidths();
             Console.WriteLine("PASS: " + count + " main screen checks");
+        }
+        static void StableWidths()
+        {
+            var withoutBar = new { Outer = 640, Client = 640 };
+            var withBar = new { Outer = 640, Client = 623 };
+            int width = MainWindowSizing.ContentWidth(withoutBar.Outer, 24, 17);
+            Check(withoutBar.Client != withBar.Client && width == MainWindowSizing.ContentWidth(withBar.Outer, 24, 17), "scrollbar changes client size without changing content width");
+            Check(width == 599 && MainWindowSizing.ContentWidth(80, 24, 17) == 100, "content reserves padding and scrollbar with a minimum");
+            Check(!MainWindowSizing.NeedRefit(500, 500) && MainWindowSizing.NeedRefit(500, 480), "refit only when stable width changes");
         }
         static void LinkPhases()
         {

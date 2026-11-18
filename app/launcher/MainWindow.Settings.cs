@@ -12,6 +12,7 @@ namespace RemoteAgents.Launcher
         readonly Dictionary<string, Control> pages = new Dictionary<string, Control>();
         readonly Panel pageHost = new BufferedPanel { Dock = DockStyle.Fill };
         readonly MainWindowSizing mainSizing = new MainWindowSizing();
+        readonly Dictionary<Control, int> pageWidths = new Dictionary<Control, int>();
         Control pageHeader; Size resizeStart;
         readonly FlowLayoutPanel settingsBody = Stack(), aboutBody = Stack();
         readonly Label pageTitle = WrapLabel();
@@ -112,7 +113,7 @@ namespace RemoteAgents.Launcher
             var scroll = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12, 4, 12, 12) };
             body.Location = new Point(scroll.Padding.Left, scroll.Padding.Top); scroll.Controls.Add(body);
             // Each nested card/flow receives the viewport width, so long text wraps at every DPI.
-            scroll.ClientSizeChanged += (s, e) => FitContent(body, Math.Max(100, scroll.ClientSize.Width - scroll.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth));
+            scroll.ClientSizeChanged += (s, e) => RefitFlowPage(scroll, false);
             RegisterPage(name, scroll);
         }
         static void FitContent(Control parent, int width)
@@ -136,8 +137,18 @@ namespace RemoteAgents.Launcher
         void FitPage(Control page)
         {
             UiTrace.Note("FitPage width=" + page.Width);
+            RefitFlowPage(page, true);
+        }
+        void RefitFlowPage(Control page, bool force)
+        {
             var body = page.Controls.OfType<FlowLayoutPanel>().FirstOrDefault();
-            if (body != null) FitContent(body, Math.Max(100, page.ClientSize.Width - page.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth));
+            if (body == null) return;
+            int width = MainWindowSizing.ContentWidth(page.Width, page.Padding.Horizontal, SystemInformation.VerticalScrollBarWidth);
+            int previous;
+            if (!force && pageWidths.TryGetValue(page, out previous) && !MainWindowSizing.NeedRefit(previous, width)) return;
+            // Store before layout: AutoScroll can synchronously raise ClientSizeChanged again.
+            pageWidths[page] = width;
+            FitContent(body, width);
         }
         void ShowPage(string name)
         {

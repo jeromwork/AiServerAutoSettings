@@ -10,6 +10,11 @@ namespace RemoteAgents.Launcher
         Size automaticSize;
         int compactDpi, automaticDpi;
 
+        internal static int ContentWidth(int outerWidth, int paddingHorizontal, int scrollBarWidth)
+        { return Math.Max(100, outerWidth - paddingHorizontal - scrollBarWidth); }
+
+        internal static bool NeedRefit(int lastWidth, int newWidth) { return lastWidth != newWidth; }
+
         internal void UserResized() { compactSize = null; }
 
         internal Rectangle ForPage(Rectangle current, Size required, bool compact, int dpi, Rectangle workArea)
