@@ -74,9 +74,42 @@ namespace RemoteAgents.Launcher
         internal CardView Helper = new CardView { Title = "Помощник" };
     }
 
+    // Presentation only: compare accepted raw samples before rounding, so 41..47 ms stays still.
+    internal sealed class MetricSmoother
+    {
+        string path, text = "";
+        double? shown;
+        DateTime changedAt;
+
+        internal string Show(string key, double? value, Func<double, string> fmt, DateTime now)
+        {
+            if (value.HasValue && (double.IsNaN(value.Value) || double.IsInfinity(value.Value) || value.Value < 0)) value = null;
+            if (!value.HasValue) { path = key; shown = null; text = ""; return text; }
+            if (path != key || !shown.HasValue || Math.Abs(value.Value - shown.Value) > Math.Abs(shown.Value) * 0.2
+                || (now - changedAt).TotalSeconds >= 10) {
+                path = key; shown = value; text = fmt(value.Value); changedAt = now;
+            }
+            return text;
+        }
+        internal static string Latency(double value)
+        {
+            double step = value < 100 ? 10 : value <= 1000 ? 50 : 500;
+            double rounded = Math.Round(value / step, MidpointRounding.AwayFromZero) * step;
+            return value <= 1000 ? rounded.ToString("0", CultureInfo.CurrentCulture) + " мс"
+                : (rounded / 1000).ToString("0.#", CultureInfo.CurrentCulture) + " с";
+        }
+        internal static string Speed(double value)
+        {
+            double step = value > 0 ? Math.Pow(10, Math.Floor(Math.Log10(value)) - 1) : 1;
+            double rounded = step > 0 ? Math.Round(value / step, MidpointRounding.AwayFromZero) * step : value;
+            if (double.IsInfinity(rounded)) rounded = value;
+            return rounded.ToString("0.################", CultureInfo.CurrentCulture) + " КБ/с";
+        }
+    }
+
     internal static class MainScreenModel
     {
-        internal static MainScreenView Build(MainScreenFacts facts)
+        internal static MainScreenView Build(MainScreenFacts facts, MetricSmoother smoother = null, DateTime? now = null)
         {
             facts = facts ?? new MainScreenFacts();
             var transport = facts.Transport ?? Json.Map(null);
@@ -86,7 +119,7 @@ namespace RemoteAgents.Launcher
             // Keep this identical to TrayContext.Tick; a deliberately off VPN is grey in its card only.
             var phase = StatusView.Phase(transport);
             view.Overall = phase == LinkPhase.Checking ? Tone.Warning : phase == LinkPhase.Ok ? Tone.Ok : Tone.Error;
-            BuildVpn(view.Vpn, facts, transport, vpn);
+            BuildVpn(view.Vpn, facts, transport, vpn, smoother, now ?? DateTime.UtcNow);
             BuildDisk(view.Disk, facts);
             var lan = facts.Lan ?? Json.Map(null);
             view.Lan.Visible = Json.Bool(lan, "enabled");
@@ -127,7 +160,8 @@ namespace RemoteAgents.Launcher
         static BannerView Banner(Tone tone, string text, string actionText, string actionId)
         { return new BannerView { Visible = true, Tone = tone, Text = text, ActionText = actionText, ActionId = actionId }; }
 
-        static void BuildVpn(VpnCardView card, MainScreenFacts facts, Dictionary<string, object> transport, Dictionary<string, object> vpn)
+        static void BuildVpn(VpnCardView card, MainScreenFacts facts, Dictionary<string, object> transport, Dictionary<string, object> vpn,
+            MetricSmoother smoother, DateTime now)
         {
             string state = Json.Str(vpn, "state");
             card.Visible = facts.VpnInstalled;
@@ -149,9 +183,16 @@ namespace RemoteAgents.Launcher
 
             var candidates = StatusView.Candidates(transport);
             var active = candidates.FirstOrDefault(c => Json.Str(c, "tag") == Json.Str(transport, "active")) ?? Json.Map(null);
-            string metric = Latency(active);
-            if (metric.Length == 0) metric = Latency(transport);
-            if (metric.Length == 0) metric = StatusView.Speed(transport);
+            double? latency = LatencyValue(active) ?? LatencyValue(transport);
+            string metric;
+            if (smoother == null) metric = latency.HasValue ? latency.Value.ToString("0.#", CultureInfo.CurrentCulture) + " мс" : StatusView.Speed(transport);
+            else {
+                string tag = Json.Str(transport, "active"), title = Json.Str(transport, "title");
+                string key = tag.Length + ":" + tag + title + (latency.HasValue ? "|latency" : "|speed");
+                metric = smoother.Show(key, latency ?? Measurement(transport, "kbps"), latency.HasValue
+                    ? (Func<double, string>)MetricSmoother.Latency : MetricSmoother.Speed, now);
+                if (metric.Length == 0) metric = StatusView.Speed(transport);
+            }
             bool hasPath = Json.Str(transport, "active").Length > 0 || Json.Str(transport, "title").Length > 0;
             card.Detail = hasPath ? "через «" + OneLine(TrayMenuModel.ActiveTitle(transport)) + "», " + metric : metric;
             string dns = VpnStatus.DnsSummary(vpn);
@@ -167,16 +208,20 @@ namespace RemoteAgents.Launcher
             }
         }
 
-        static string Latency(Dictionary<string, object> data)
+        static double? Measurement(Dictionary<string, object> data, string key)
+        {
+            double value;
+            return double.TryParse(Json.Str(data, key), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+                && !double.IsNaN(value) && !double.IsInfinity(value) && value >= 0 ? (double?)value : null;
+        }
+        static double? LatencyValue(Dictionary<string, object> data)
         {
             // Prefer the active candidate's first-byte latency; tolerate older status files and missing measurements.
             foreach (string key in new[] { "latencyMs", "rttMs", "pingMs", "delayMs", "latency" }) {
-                double value;
-                if (double.TryParse(Json.Str(data, key), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
-                    && !double.IsNaN(value) && !double.IsInfinity(value) && value >= 0)
-                    return value.ToString("0.#", CultureInfo.CurrentCulture) + " мс";
+                var value = Measurement(data, key);
+                if (value.HasValue) return value;
             }
-            return "";
+            return null;
         }
 
         static void BuildDisk(CardView card, MainScreenFacts facts)

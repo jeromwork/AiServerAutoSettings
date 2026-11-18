@@ -22,8 +22,44 @@ namespace RemoteAgents.Launcher
         }
         internal static void Run()
         {
-            Colours(); Banners(); VpnCard(); DiskCard(); AccountsAndHelper(); Reports(); LinkPhases(); RenderGate(); StableWidths();
+            Colours(); Banners(); VpnCard(); DiskCard(); AccountsAndHelper(); Reports(); LinkPhases(); RenderGate(); StableWidths(); SmoothMetrics();
             Console.WriteLine("PASS: " + count + " main screen checks");
+        }
+        static void SmoothMetrics()
+        {
+            var now = new DateTime(2026, 11, 18, 12, 0, 0, DateTimeKind.Utc);
+            var smoother = new MetricSmoother();
+            string first = smoother.Show("a", 41, MetricSmoother.Latency, now);
+            double[] samples = { 43, 47, 44 };
+            for (int i = 0; i < samples.Length; i++)
+                Check(smoother.Show("a", samples[i], MetricSmoother.Latency, now.AddSeconds(i + 1)) == first, "small latency jitter stays still");
+            smoother = new MetricSmoother();
+            smoother.Show("a", 40, MetricSmoother.Latency, now);
+            Check(smoother.Show("a", 200, MetricSmoother.Latency, now.AddSeconds(1)) == "200 мс", "large latency change is immediate");
+            int formatted = 0;
+            Func<double, string> exact = v => { formatted++; return v.ToString(System.Globalization.CultureInfo.InvariantCulture); };
+            smoother = new MetricSmoother();
+            Check(smoother.Show("a", 40, exact, now) == "40", "initial sample is immediate");
+            Check(smoother.Show("a", 44, exact, now.AddSeconds(9)) == "40" && formatted == 1, "small changes wait ten seconds");
+            Check(smoother.Show("a", 44, exact, now.AddSeconds(10)) == "44" && formatted == 2, "ten-second deadline accepts new sample before rounding");
+            Check(smoother.Show("b", 45, exact, now.AddSeconds(11)) == "45", "path change is immediate");
+            Check(smoother.Show("b", null, exact, now.AddSeconds(12)) == "", "missing value clears immediately");
+            Check(smoother.Show("b", 46, exact, now.AddSeconds(13)) == "46", "returning value appears immediately");
+            Check(smoother.Show("b", double.NaN, exact, now.AddSeconds(14)) == "", "invalid value clears immediately");
+            Check(MetricSmoother.Latency(43) == "40 мс" && MetricSmoother.Latency(128) == "150 мс"
+                && MetricSmoother.Latency(1240) == "1 с", "latency uses 10/50/500 ms steps");
+            Check(MetricSmoother.Speed(128) == "130 КБ/с" && MetricSmoother.Speed(0) == "0 КБ/с", "speed uses two significant digits and handles zero");
+            smoother = new MetricSmoother();
+            smoother.Show("speed", 100, MetricSmoother.Speed, now);
+            Check(smoother.Show("speed", 120, MetricSmoother.Speed, now.AddSeconds(1)) == "100 КБ/с", "exactly twenty percent waits");
+            Check(smoother.Show("speed", 121, MetricSmoother.Speed, now.AddSeconds(2)) == "120 КБ/с", "more than twenty percent updates immediately");
+            var facts = Healthy(); var gate = new MainScreenRenderGate(); smoother = new MetricSmoother();
+            facts.Transport["latencyMs"] = 41;
+            var view = MainScreenModel.Build(facts, smoother, now);
+            Check(gate.Next(view, true, "").Render, "first smoothed frame renders");
+            facts.Transport["latencyMs"] = 43;
+            var next = gate.Next(MainScreenModel.Build(facts, smoother, now.AddSeconds(1)), true, "");
+            Check(!next.Render && !next.Layout, "41 to 43 ms preserves render content key");
         }
         static void StableWidths()
         {

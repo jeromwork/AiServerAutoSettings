@@ -26,6 +26,7 @@ namespace RemoteAgents.Launcher
         readonly Label happierCreated = new Label { AutoSize = true, UseMnemonic = false, Visible = false, Padding = new Padding(8), BackColor = Color.LightGoldenrodYellow };
         bool openingHappier;
         HappierAccountModel happierModel = new HappierAccountModel();
+        readonly MetricSmoother vpnMetric = new MetricSmoother();
         Dictionary<string, object> happierData;
         bool happierLocalAvailable;
         DateTime happierReadAt = DateTime.MinValue, happierConfigStamp, happierSecretsStamp, happierVaultStamp;
@@ -174,7 +175,7 @@ namespace RemoteAgents.Launcher
             if (IsDisposed) return;
             screenFacts = facts; screenTechnical = technical;
             RefreshHappierAccount();
-            var view = MainScreenModel.Build(facts);
+            var view = MainScreenModel.Build(facts, vpnMetric);
             RenderCards(view, facts);
             apply.Enabled = !running && string.IsNullOrEmpty(facts.Operation);
             SetText(technicalStatus, technical);
