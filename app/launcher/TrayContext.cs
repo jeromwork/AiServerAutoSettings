@@ -179,7 +179,9 @@ namespace RemoteAgents.Launcher
                     string vpnReason = VpnWatchdog.FailureSummary(Json.Str(vpnStatus, "state"), Json.Str(vpnStatus, "stage"));
                     if (vpnReason.Length > 0 && Json.Str(vpnStatus, "owner") == "net-helper") vpnReason = Json.Text(vpnStatus, "summary", vpnReason);
                     if (Json.Str(vpnStatus, "state") == "conflict") shown = yellow;
-                    icon.Text = vpnReason.Length > 0 ? TrayMenuModel.Short(vpnReason, 63) : TrayMenuModel.Tooltip(transport, ServerHealthView.Read(home));
+                    string text = vpnReason.Length > 0 ? vpnReason : TrayMenuModel.Tooltip(transport, ServerHealthView.Read(home));
+                    text = TrayMenuModel.Short(text, 63);
+                    if (icon.Text != text) icon.Text = text;
                 });
                 ok &= Step("operations", () => { if (DateTime.UtcNow >= nextOperationCheck) CheckOperations(); });
                 ok &= Step("menu", RefreshMenuItems);
@@ -312,13 +314,17 @@ namespace RemoteAgents.Launcher
         void RefreshMenu() { RefreshMenuItems(); RefreshMain(); }
         void RefreshMenuItems()
         {
+            // Freeze labels and structure under the pointer; refresh labels immediately before opening.
+            var current = icon.ContextMenuStrip;
+            if (current != null && current.Visible) { RefreshOpenMenu(current, false); return; }
             // One snapshot: LAN can appear after HelperClient starts, or disappear on reload.
             menuState.Refresh(TrayEntries(), entries => {
                 var menu = new ContextMenuStrip { ShowItemToolTips = true };
+                menu.Opening += (s, e) => RefreshOpenMenu(menu, true);
                 foreach (var entry in entries) {
                     if (entry.Id == "separator") { menu.Items.Add(new ToolStripSeparator()); continue; }
                     string id = entry.Id;
-                    var item = new ToolStripMenuItem(entry.Text) { Enabled = entry.Enabled, ToolTipText = entry.Hint };
+                    var item = new ToolStripMenuItem(entry.Text) { Tag = entry.Id, Enabled = entry.Enabled, ToolTipText = entry.Hint };
                     item.Click += (s, e) => Safe(() => {
                         if (id == "update-check") CheckUpdates();
                         else if (id == "open") OpenHappier();
@@ -334,8 +340,25 @@ namespace RemoteAgents.Launcher
                 icon.ContextMenuStrip = menu;
                 if (previous != null) previous.Dispose();
             }, (i, entry) => {
-                var item = icon.ContextMenuStrip.Items[i]; item.Text = entry.Text; item.Enabled = entry.Enabled; item.ToolTipText = entry.Hint;
+                UpdateMenuItem(icon.ContextMenuStrip.Items[i], entry, true);
             });
+        }
+        void RefreshOpenMenu(ContextMenuStrip menu, bool opening)
+        {
+            var entries = TrayEntries();
+            foreach (ToolStripItem item in menu.Items) {
+                if (item.Tag == null) continue;
+                var entry = entries.FirstOrDefault(e => e.Id == (string)item.Tag);
+                // A removed command must not remain clickable while structural updates wait for closing.
+                if (entry == null) { if (item.Enabled) item.Enabled = false; continue; }
+                UpdateMenuItem(item, entry, opening);
+            }
+        }
+        static void UpdateMenuItem(ToolStripItem item, TrayMenuEntry entry, bool text)
+        {
+            if (text && item.Text != entry.Text) item.Text = entry.Text;
+            if (item.Enabled != entry.Enabled) item.Enabled = entry.Enabled;
+            if (item.ToolTipText != entry.Hint) item.ToolTipText = entry.Hint;
         }
         TrayMenuEntry VpnMenu()
         {
