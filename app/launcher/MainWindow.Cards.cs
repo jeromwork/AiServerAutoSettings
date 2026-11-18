@@ -23,8 +23,8 @@ namespace RemoteAgents.Launcher
         CardPanel vpnCard, diskCard, happierCard, helperCard, lanCard;
         readonly MainScreenRenderGate renderGate = new MainScreenRenderGate();
 
-        static Label WrapLabel()
-        { return new Label { AutoSize = true, UseMnemonic = false, Margin = new Padding(0, 2, 0, 2) }; }
+        static Label WrapLabel([System.Runtime.CompilerServices.CallerMemberName] string name = "")
+        { return new Label { Name = name, AutoSize = true, UseMnemonic = false, Margin = new Padding(0, 2, 0, 2) }; }
         static FlowLayoutPanel Stack()
         { return new BufferedFlowPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Padding.Empty }; }
         static Button AddButton(Control body, string text, Action action)
@@ -106,7 +106,10 @@ namespace RemoteAgents.Launcher
         static void SetText(Control control, string value)
         {
             value = value ?? "";
-            if (control.Text != value) control.Text = value;
+            if (control.Text == value) return;
+            UiTrace.Note("text " + (control.Name.Length > 0 ? control.Name : control.GetType().Name)
+                + " length=" + control.Text.Length + "->" + value.Length);
+            control.Text = value;
         }
     }
 }

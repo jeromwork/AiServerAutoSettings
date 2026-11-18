@@ -103,6 +103,7 @@ namespace RemoteAgents.Launcher
         ConfigWindow(string home, string bundle, Func<Task<string>> prepare, bool settings, bool mainWindow = false)
         {
             this.home = home; this.bundle = bundle; this.prepare = prepare; this.settings = settings; this.mainWindow = mainWindow;
+            UiTrace.Initialize(home);
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi; Font = new Font("Segoe UI", 9F);
             Text = Product.Name + (settings ? " — настройки" : " — подключение"); FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = true;
             StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(520, 300); KeyPreview = true;

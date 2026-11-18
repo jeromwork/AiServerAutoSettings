@@ -117,6 +117,7 @@ namespace RemoteAgents.Launcher
         }
         static void FitContent(Control parent, int width)
         {
+            UiTrace.Note("FitContent width=" + width);
             parent.SuspendLayout();
             parent.MinimumSize = new Size(width, 0); parent.MaximumSize = new Size(width, 0); parent.Width = width;
             foreach (Control child in parent.Controls) {
@@ -134,6 +135,7 @@ namespace RemoteAgents.Launcher
         }
         void FitPage(Control page)
         {
+            UiTrace.Note("FitPage width=" + page.Width);
             var body = page.Controls.OfType<FlowLayoutPanel>().FirstOrDefault();
             if (body != null) FitContent(body, Math.Max(100, page.ClientSize.Width - page.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth));
         }
