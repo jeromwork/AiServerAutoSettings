@@ -35,13 +35,26 @@ namespace RemoteAgents.Launcher
         internal static bool CanOpen(Dictionary<string, object> config, Dictionary<string, object> account)
         { return LocalUrl(config).Length > 0 || CloudUrl(config, account).Length > 0; }
 
-        internal static Task<string> ResolveAsync(Dictionary<string, object> config, Dictionary<string, object> account, string home = null)
+        internal static async Task<string> ResolveAsync(Dictionary<string, object> config, Dictionary<string, object> account, string home = null)
+        { return (await ResolveDetailedAsync(config, account, home)).Item1; }
+        // Item2: "cloud" (local disabled), "local" (health passed) or "health-failed" (local enabled but unhealthy, cloud fallback).
+        internal static Task<Tuple<string, string>> ResolveDetailedAsync(Dictionary<string, object> config, Dictionary<string, object> account, string home = null)
         {
             string local = LocalUrl(config), cloud = CloudUrl(config, account);
-            if (local.Length == 0) return Task.FromResult(cloud);
+            if (local.Length == 0) return Task.FromResult(Tuple.Create(cloud, "cloud"));
             // WebRequest is available in net48. The worker and abort timer bound headers AND a slow response body.
-            return Task.Run(() => Healthy(local) ? WithLogin(local, home) : cloud);
+            return Task.Run(() => HealthyWithRetry(local)
+                ? Tuple.Create(WithLogin(local, home), "local") : Tuple.Create(cloud, "health-failed"));
         }
+        // The channel to the server is slow on unstable networks: up to two attempts, total cap 13 s.
+        static bool HealthyWithRetry(string local)
+        {
+            var total = System.Diagnostics.Stopwatch.StartNew();
+            for (int attempt = 0; attempt < 2 && total.ElapsedMilliseconds < 13000; attempt++)
+                if (Healthy(local, (int)Math.Min(HealthTimeoutMs, 13000 - total.ElapsedMilliseconds))) return true;
+            return false;
+        }
+        const int HealthTimeoutMs = 6000;
         // Called only after our fixed loopback endpoint passes health. Never attach a key to a fallback.
         static string WithLogin(string local, string home)
         {
@@ -54,12 +67,12 @@ namespace RemoteAgents.Launcher
                 return Regex.IsMatch(key, @"\A(?:[A-Z2-7]{5}-){10}[A-Z2-7][AQ]\z") ? local + "#ra-login=" + key : local;
             } catch (Exception) { return local; } // Missing/unreadable secret is an ordinary manual login.
         }
-        static bool Healthy(string local)
+        static bool Healthy(string local, int timeoutMs)
         {
             var request = (HttpWebRequest)WebRequest.Create(local + "_remoteagents/health");
             request.Proxy = null; request.AllowAutoRedirect = false; request.Method = "GET";
-            request.Timeout = request.ReadWriteTimeout = 1500;
-            using (var timer = new Timer(_ => request.Abort(), null, 1500, Timeout.Infinite)) {
+            request.Timeout = request.ReadWriteTimeout = timeoutMs;
+            using (var timer = new Timer(_ => request.Abort(), null, timeoutMs, Timeout.Infinite)) {
                 try {
                     using (var response = (HttpWebResponse)request.GetResponse()) {
                         if (response.StatusCode != HttpStatusCode.OK) return false;

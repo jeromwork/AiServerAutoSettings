@@ -160,6 +160,15 @@ function Invoke-WizardAccount([string]$Root,[string]$Bundle,$Request,[bool]$Expl
         return @{ok=$false;pending='happier';operation=$op;summary=(Get-WizardOperationText $op 'установка Happier')+'. Подключение аккаунта применится автоматически'}
     }
     Write-WizardProgress 'Happier на сервере установлен. Подключаю аккаунт…'
+    # A failed earlier attempt may have left only happier-unconfirmed-*.key: restore the newest valid one as the working key.
+    $usedUnconfirmed=$null
+    if(-not (Test-Path -LiteralPath $keyFile) -and -not (Test-Path -LiteralPath $pendingKey)){
+        foreach($u in @(Get-ChildItem -LiteralPath $secrets -Filter 'happier-unconfirmed-*.key' -File -ErrorAction SilentlyContinue|Sort-Object LastWriteTimeUtc -Descending)){
+            if($u.Length -gt 256){continue}
+            $candidate=[IO.File]::ReadAllText($u.FullName).Trim()
+            if($candidate -cmatch '^([A-Z2-7]{5}-){10}[A-Z2-7][AQ]$'){Write-DiskUtf8 $keyFile $candidate;$usedUnconfirmed=$u.FullName;break}
+        }
+    }
     $previousKey=$null;if(Test-Path -LiteralPath $keyFile){$previousKey=[IO.File]::ReadAllText($keyFile)}
     $tried=Test-Path -LiteralPath $pendingKey
     if($tried){
@@ -173,6 +182,7 @@ function Invoke-WizardAccount([string]$Root,[string]$Bundle,$Request,[bool]$Expl
         Invoke-InstallChild $Bundle 'accounts/Account.ps1' @('-Home',$Root,'-ExpectedAccount',[string]$Request.expectedAccount) -TimeoutSeconds 300
         Update-LauncherConfig $Root {param($c) if($c.wizard){$c.wizard.PSObject.Properties.Remove('skipHappier')}}
         if($tried){Remove-Item -LiteralPath $pendingKey -Force}
+        if($usedUnconfirmed -and (Test-Path -LiteralPath $usedUnconfirmed)){Remove-Item -LiteralPath $usedUnconfirmed -Force}
         Remove-Item -LiteralPath $pendingFile -Force
         $result=Read-TransportJson $stateFile
         $result|Add-Member -Force webappUrl ([string]$Request.webappUrl)

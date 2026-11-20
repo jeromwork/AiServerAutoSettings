@@ -311,11 +311,15 @@ namespace RemoteAgents.Launcher
             if (openingHappier) return;
             openingHappier = true;
             try {
-                string url = await TrayMenuModel.HappierUrl(config.Data, AccountState(), home);
+                log.Write("happier.open.start");
+                var resolved = await HappierWebResolver.ResolveDetailedAsync(config.Data, AccountState(), home);
+                string url = resolved.Item1;
+                if (resolved.Item2 == "local") log.Write("happier.open.local login=" + (url.IndexOf("#ra-login=", StringComparison.Ordinal) >= 0 ? "yes" : "no"));
+                else if (resolved.Item2 == "health-failed") log.Write("happier.open.cloud reason=health-failed");
                 if (closing) return;
                 if (url.Length > 0) Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
                 else ShowMain();
-            } catch (Exception) { if (!closing) ShowMain(); }
+            } catch (Exception ex) { log.Write("happier.open.failed " + ex.GetType().Name); if (!closing) ShowMain(); }
             finally { openingHappier = false; }
         }
         void RefreshMenu() { RefreshMenuItems(); RefreshMain(); }
