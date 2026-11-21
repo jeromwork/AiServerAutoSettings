@@ -35,7 +35,7 @@ namespace RemoteAgents.Launcher
         {
             return Timed(1, () => {
                 bool found = NetworkInterface.GetAllNetworkInterfaces().Any(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback
-                    && !n.Name.StartsWith("RemoteAgents-", StringComparison.OrdinalIgnoreCase)
+                    && !n.Name.StartsWith(Identity.Current.AdapterPrefix, StringComparison.OrdinalIgnoreCase)
                     && n.GetIPProperties().GatewayAddresses.Any(g => !g.Address.Equals(IPAddress.Any) && !g.Address.Equals(IPAddress.IPv6Any)));
                 return found ? null : "no-gateway-adapter";
             }, "no-local-net");
@@ -100,7 +100,7 @@ namespace RemoteAgents.Launcher
             if (code != 0) return StageResult.Fail(6, watch.ElapsedMilliseconds, "route-not-ours", "GetBestInterface=" + code);
             string name = NetworkInterface.GetAllNetworkInterfaces().Where(n => { try { return n.GetIPProperties().GetIPv4Properties().Index == (int)index; } catch { return false; } })
                 .Select(n => n.Name).FirstOrDefault() ?? ("ifIndex" + index);
-            return name.StartsWith("RemoteAgents-", StringComparison.OrdinalIgnoreCase) ? StageResult.Pass(6, watch.ElapsedMilliseconds, name)
+            return name.StartsWith(Identity.Current.AdapterPrefix, StringComparison.OrdinalIgnoreCase) ? StageResult.Pass(6, watch.ElapsedMilliseconds, name)
                 : StageResult.Fail(6, watch.ElapsedMilliseconds, "route-not-ours", "iface=" + name);
         }
         public StageResult Dns()

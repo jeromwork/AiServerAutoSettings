@@ -74,7 +74,7 @@ namespace RemoteAgents.Launcher
         NetHelperLog log;
         internal NetHelper(string ownerSid, string home)
         {
-            this.home = Path.GetFullPath(home);
+            this.home = Path.GetFullPath(home); Identity.Current.ValidateHome(this.home);
             this.ownerSid = new SecurityIdentifier(NetHelperInstall.ValidateSid(ownerSid)).Value;
             ServiceName = NetHelperInstall.ServiceName; CanStop = true; CanShutdown = true; AutoLog = false;
         }
@@ -91,7 +91,7 @@ namespace RemoteAgents.Launcher
         {
             var clock = Stopwatch.StartNew();
             lifetime = new NetHelperLifetime(() => clock.ElapsedMilliseconds, Cleanup, () => ThreadPool.QueueUserWorkItem(_ => Stop()));
-            worker = new Thread(Loop) { IsBackground = true, Name = "RemoteAgentsNet owner" }; worker.Start();
+            worker = new Thread(Loop) { IsBackground = true, Name = Identity.Current.ServiceName + " owner" }; worker.Start();
         }
         void Cleanup()
         {
@@ -118,6 +118,7 @@ namespace RemoteAgents.Launcher
                 lease = new VpnLease(() => { lifetime.CloseJobs(); emergency.Set(); });
                 NetHelperInstall.SecureDirectory(NetHelperInstall.DataDirectory);
                 log = new NetHelperLog(NetHelperInstall.DataDirectory); log.Write("starting", 0);
+                if (Identity.Current.LanEnabled) {
                 var lanClock = Stopwatch.StartNew();
                 var lanPlatform = new WindowsLanTun(home, config => {
                     IDisposable job; var process = StartSingBox(Core.Lan, config, out job);
@@ -131,6 +132,7 @@ namespace RemoteAgents.Launcher
                     if (stopping.WaitOne(0) || Interlocked.Exchange(ref lanTicking, 1) != 0) return;
                     try { lan.Tick(); } finally { Interlocked.Exchange(ref lanTicking, 0); }
                 }, null, 1000, 1000);
+                }
                 lock (pipeGate) {
                     if (stopping.WaitOne(0)) return;
                     pipe = CreatePipe(ownerSid);
@@ -195,7 +197,7 @@ namespace RemoteAgents.Launcher
         string ExecuteCommand(string command, Dictionary<string, object> request)
         {
             if (command == "lan.apply") return Json.Encode(lan.Apply(request));
-            if (command == "lan.stop") return Json.Encode(lan.Stop());
+            if (command == "lan.stop") return lan == null ? "{\"ok\":true,\"enabled\":false}" : Json.Encode(lan.Stop());
             try {
                 if (command == "vpn.on") {
                     var options = VpnTun.Read(request);
@@ -214,7 +216,7 @@ namespace RemoteAgents.Launcher
                     if (vpnTun != null) vpnTun.Disable();
                 } else if (command != "status") return "{\"ok\":false,\"error\":\"not-implemented\"}";
                 var vpn = vpnTun == null ? VpnTun.D("owner", "net-helper", "enabled", false, "ok", false, "state", "off", "summary", "VPN выключен", "updatedAt", DateTime.UtcNow.ToString("o")) : vpnTun.Status();
-                return NetHelperProtocol.Status(log.Recent, lan.Status(), vpn);
+                return NetHelperProtocol.Status(log.Recent, lan == null ? new Dictionary<string, object> { { "enabled", false } } : lan.Status(), vpn);
             } catch (Exception error) {
                 log.Write(command == "vpn.on" ? "vpn-on" : command == "vpn.off" ? "vpn-off" : "status", TickFailureLog.ErrorCode(error), error.GetType().Name);
                 return Json.Encode(new { ok = false, error = "vpn-command-failed", errorCode = TickFailureLog.ErrorCode(error) });

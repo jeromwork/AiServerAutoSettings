@@ -19,8 +19,9 @@ using System.Text;
 using System.Threading.Tasks;
 public sealed class ConfigHopRelay : IDisposable {
  readonly NamedPipeServerStream pipe;
- public readonly string Name="RemoteAgents.Password."+Guid.NewGuid().ToString("N");
- public ConfigHopRelay(string password) {
+ public readonly string Name;
+ public ConfigHopRelay(string password, string prefix) {
+  Name=prefix+Guid.NewGuid().ToString("N");
   var security=new PipeSecurity();security.SetAccessRuleProtection(true,false);
   security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User,PipeAccessRights.FullControl,AccessControlType.Allow));
   pipe=RELAY_CTOR;
@@ -37,7 +38,8 @@ public sealed class ConfigHopRelay : IDisposable {
 }
 '@
     Add-Type ($source.Replace('RELAY_CTOR',$ctor))
-    $relay=New-Object ConfigHopRelay([string]$c.password)
+    . (Join-Path $PSScriptRoot 'Transport.Common.ps1')
+    $relay=New-Object ConfigHopRelay -ArgumentList ([string]$c.password),((Get-TransportIdentity).PasswordPipePrefix)
     $options=@('-o','ProxyCommand=none','-o','ProxyJump=none','-F',[string]$c.configPath,'-T','-o','StrictHostKeyChecking=yes','-o','GlobalKnownHostsFile=none','-o',('UserKnownHostsFile="'+$c.knownHostsPath.Replace('\','/')+'"'),'-o','ForwardAgent=no','-o','ConnectTimeout=8','-o','BatchMode=no','-o','NumberOfPasswordPrompts=1','-o','PreferredAuthentications=password,keyboard-interactive','-o','PubkeyAuthentication=no','-p',[string]$c.port,'-l',[string]$c.user,'-W',($Target+':'+$Port),[string]$c.host)
     $si=New-Object Diagnostics.ProcessStartInfo;$si.FileName=[string]$c.sshExecutable
     $si.Arguments=(($options|ForEach-Object {'"'+[regex]::Replace([regex]::Replace([string]$_,'(\\*)"','$1$1\"'),'(\\+)$','$1$1')+'"'}) -join ' ')

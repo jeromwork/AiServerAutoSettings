@@ -51,7 +51,7 @@ namespace RemoteAgents.Launcher
         protected override void Dispose(bool disposing)
         {if(disposing && !resourcesDisposed){resourcesDisposed=true;closingRequested=true;pollCancellation.Cancel();if(stepCancellation!=null)stepCancellation.Cancel();operationTimer.Dispose();pollCancellation.Dispose();foreach(var panel in details)if(panel!=null)panel.Dispose();journal.Dispose();}base.Dispose(disposing);}
         static string LeaseName(string home)
-        {using(var sha=SHA256.Create())return "Global\\RemoteAgents.Wizard."+BitConverter.ToString(sha.ComputeHash(Files.Utf8.GetBytes(Path.GetFullPath(home).ToLowerInvariant()))).Replace("-", "");}
+        {using(var sha=SHA256.Create())return Identity.Current.WizardMutexPrefix+BitConverter.ToString(sha.ComputeHash(Files.Utf8.GetBytes(Path.GetFullPath(home).ToLowerInvariant()))).Replace("-", "");}
         internal static bool Display(string home, string bundle, bool first, int section = 0, bool activate = false, Func<Task<string>> prepare = null)
         {
             using (var lease = new Mutex(false, LeaseName(home))) {
@@ -92,7 +92,7 @@ namespace RemoteAgents.Launcher
         {
             this.home = home; this.bundle = bundle; this.first = first; this.prepare = prepare; initializing=true;
             AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi;
-            Text = "RemoteAgents — " + (first ? "настройка" : "Настройки"); ClientSize=new Size(780,460);
+            Text = Product.Name + " — " + (first ? "настройка" : "Настройки"); ClientSize=new Size(780,460);
             if(!first)titles[7]="Состояние";
             FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false; StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Segoe UI",9F);
@@ -110,6 +110,7 @@ namespace RemoteAgents.Launcher
             }
             results[1]=WizardStep.ConnectionResult(config,new Dictionary<string,object>(),false,results[1]);
             ServerPage(config);ConnectionPage();DiskPage();AccountPage(config);BridgePage(config);if(Product.VpnEnabled)VpnPage(config);else {applied[5]=true;results[5]="Отключено в этой версии";}LanPage();SummaryPage();ProxyPage(config);
+            if (Identity.Current.IsTest) foreach (int i in new[] { 2, 3, 4, 6 }) { applied[i]=true; results[i]="Отключено в тестовой сборке"; }
             pages.Controls.Add(installPanel);
             steps.Initialize(titles,order);steps.Available=i=>WizardStep.CanOpen(i,currentPage,first,WizardStep.Passable(applied,waiting.Keys),order);
             steps.ExtraRequested+=ShowInstall;operationTimer.Tick+=async(a,b)=>await PollOperations();
@@ -141,7 +142,7 @@ namespace RemoteAgents.Launcher
             initializing=false;SelectPage(0);
             Append("Готов к настройке. Пароль используется один раз и не сохраняется.");
             // Reopened window: installs started earlier (even before closing the window or the PC).
-            var saved=ServerOperations.Load(home);tracked.AddRange(Json.Strings(Json.Get(saved,"tracked")));lastOperations=Json.Map(Json.Get(saved,"operations"));pendingAccount=Json.Bool(saved,"pendingAccount");
+            var saved=ServerOperations.Load(home);tracked.AddRange(Json.Strings(Json.Get(saved,"tracked")));lastOperations=Json.Map(Json.Get(saved,"operations"));pendingAccount=Identity.Current.HappierEnabled && Json.Bool(saved,"pendingAccount");if(Identity.Current.IsTest)tracked.Clear();
             if(pendingAccount)waiting[3]="happier";RefreshInstall();if(prepare==null && (tracked.Count>0 || pendingAccount))operationTimer.Start();
             if(prepare!=null)PreparationState(true);
         }
@@ -286,7 +287,7 @@ namespace RemoteAgents.Launcher
         // Syncthing and Syncthing Tray are installed and paired with the server; the folders are accepted in Syncthing Tray.
         void DiskPage()
         {
-            string value=Files.ReadLine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RemoteDisk","base.txt"));if(value.Length==0)value=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Disk");
+            string value=Files.ReadLine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),Identity.Current.DiskHomeName,"base.txt"));if(value.Length==0)value=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Disk");
             Question(2,"Подключить Диск (Syncthing)?");diskBase=Field(2,"Папка Disk",80,value);diskBase.ReadOnly=true;diskBase.Width=450;
             Button(2,"Изменить…",100,()=>{using(var d=new FolderBrowserDialog {SelectedPath=diskBase.Text})if(d.ShowDialog(this)==DialogResult.OK)diskBase.Text=d.SelectedPath;return Task.FromResult(0);},480,115);
             diskInfo=Hint(2,"Программа установит Syncthing и Syncthing Tray и познакомит компьютер с сервером. Папки сервера появятся в Syncthing Tray как «Новая папка от устройства» — примите нужные, и они лягут в папку Disk. Пока ничего не принято, ничего не синхронизируется. Файлы программа не удаляет.",135,110);
@@ -385,12 +386,13 @@ namespace RemoteAgents.Launcher
                 var observations=Json.Array(Json.Get(result,"steps")).Select(Json.Map).ToArray();
                 for(int i=0;i<Math.Min(6,observations.Length);i++)if(!dirty[i]){applied[i]=Json.Bool(observations[i],"ready");if(i!=1)results[i]=applied[i]?"Проверено сейчас ✓":"Требуется настройка или проверка";}
                 if(!Product.VpnEnabled){applied[5]=true;results[5]="Отключено в этой версии";}
+                if (Identity.Current.IsTest) foreach (int i in new[] { 2, 3, 4, 6 }) { applied[i]=true; results[i]="Отключено в тестовой сборке"; }
                 var server=Json.Map(Json.Get(result,"server"));
                 results[0]=applied[0]?"Подключено ✓":Json.Text(server,"reason","Укажите сервер и проверьте вход");
                 var current=StatusView.Read(home,"transport",maxAgeSec:15);
                 results[1]=WizardStep.ConnectionResult(new Configuration(home).Data,current,applied[1],results[1]);
                 var services=Json.Map(Json.Get(server,"services"));if(api.Text.Length==0)api.Text=Json.Str(services,"serverUrl");if(web.Text.Length==0)web.Text=Json.Str(services,"webappUrl");
-                pendingAccount=Json.Bool(result,"pendingAccount");TrackServer(Json.Map(Json.Get(server,"operations")));
+                pendingAccount=Identity.Current.HappierEnabled && Json.Bool(result,"pendingAccount");TrackServer(Json.Map(Json.Get(server,"operations")));
                 var wizard=Json.Map(Json.Get(new Configuration(home).Data,"wizard"));
                 InspectNetwork(wizard);
                 password.Enabled=!applied[0];
@@ -456,7 +458,7 @@ namespace RemoteAgents.Launcher
         // API for other sections (e.g. LAN): follow a detached server operation in «Установка».
         internal void TrackOperation(string name)
         {
-            if(name==ServerOperations.Account || tracked.Contains(name))return;
+            if(!Identity.Current.AllowsComponent(name) || name==ServerOperations.Account || tracked.Contains(name))return;
             // A new batch replaces the list of already finished installs.
             if(!ServerOperations.Active(ServerOperations.Parse(lastOperations,tracked,pendingAccount)))tracked.Clear();
             tracked.Add(name);SaveOperations();RefreshInstall();operationTimer.Start();
@@ -469,7 +471,7 @@ namespace RemoteAgents.Launcher
             try {
                 var names=tracked.Concat(pendingAccount?new[]{"happier"}:new string[0]).Distinct().ToArray();
                 var result=await Run("Operation",new {operations=names,start},pollCancellation.Token);
-                lastOperations=Json.Map(Json.Get(result,"operations"));pendingAccount=Json.Bool(result,"pendingAccount");
+                lastOperations=Json.Map(Json.Get(result,"operations"));pendingAccount=Identity.Current.HappierEnabled && Json.Bool(result,"pendingAccount");
                 if(!pendingAccount)resumeAccount=false;
                 // A restarted («Повторить») install makes its section wait again.
                 foreach(var pair in new[]{new KeyValuePair<string,int>("disk",2),new KeyValuePair<string,int>("happier",3)})if(Json.Str(Json.Map(Json.Get(lastOperations,pair.Key)),"state")=="running" && !applied[pair.Value])waiting[pair.Value]=pair.Key;

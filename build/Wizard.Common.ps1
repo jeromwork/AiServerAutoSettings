@@ -235,7 +235,7 @@ function Register-WizardRollback([string]$Root,[string]$Bundle,[string]$Kind,[st
         $dest=Join-Path $recovery $name;[void][IO.Directory]::CreateDirectory((Split-Path $dest -Parent))
         Copy-Item -LiteralPath (Join-Path $Bundle $name) -Destination $dest
     }
-    $args=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $recovery 'build/Wizard.ps1'),'-Home',$Root,'-Action',('Rollback'+$Kind),'-Session',$Session)
+    $args=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $recovery 'build/Wizard.ps1'),'-Home',$Root,'-Action',('Rollback'+$Kind),'-Session',$Session,'-Instance',$(if((Get-TransportIdentity).IsTest){'Test'}else{'Main'}))
     $action=New-ScheduledTaskAction -Execute (Get-TransportPowerShell) -Argument (($args|ForEach-Object {Quote-Transport $_}) -join ' ')
     $user=[Security.Principal.WindowsIdentity]::GetCurrent().Name
     $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
@@ -328,7 +328,7 @@ function Set-WizardNetwork([string]$Root,[string]$Bundle,$Transport) {
     Invoke-TransportPreflight $Root $Bundle $candidate
     $file=Join-Path $Root 'state/wizard-network.json';$session=[guid]::NewGuid().ToString('N')
     $previous=(Read-TransportJson (Join-Path $Root 'config.json')).transport
-    $task='RemoteAgents settings rollback '+(Get-TransportFingerprint 'settings' $Root.ToLowerInvariant()).Substring(0,16)
+    $task=((Get-TransportIdentity).Name+' settings rollback ')+(Get-TransportFingerprint 'settings' $Root.ToLowerInvariant()).Substring(0,16)
     Write-TransportJson $file @{schema=1;session=$session;previous=$previous;task=$task} -Private -Durable
     try{Register-WizardRollback $Root $Bundle Network $session $task}catch{Remove-Item -LiteralPath $file -Force;throw}
     try{
@@ -373,7 +373,7 @@ function Test-WizardBridge([string]$Root) {
     }catch{return $false}
 }
 function Invoke-WizardStep([string]$Root,[string]$Bundle,[string]$Action,$Request) {
-    $diskHome=Join-Path $env:LOCALAPPDATA 'RemoteDisk';$script:DiskHome=$diskHome
+    $diskHome=Join-Path $env:LOCALAPPDATA $(if((Get-TransportIdentity).IsTest){'RemoteAgentsTestDisk'}else{'RemoteDisk'});$script:DiskHome=$diskHome
     switch($Action){
         'Bootstrap' {return Start-WizardBootstrap $Root $Bundle $Request}
         'ConfigSync' {return Sync-WizardConfigSettings $Root $Bundle $Request}
@@ -386,7 +386,7 @@ function Invoke-WizardStep([string]$Root,[string]$Bundle,[string]$Action,$Reques
             if($Request.installMissing){
                 Write-WizardProgress 'Устанавливаю недостающие службы сервера…'
                 Send-WizardHelpers $Root $Bundle
-                $flags=@([int](-not $server.disk),[int](-not $server.happier),[int](-not $server.catalog)) -join ' '
+                $flags=@([int](-not $server.disk -and -not (Get-TransportIdentity).IsTest),[int](-not $server.happier -and -not (Get-TransportIdentity).IsTest),[int](-not $server.catalog)) -join ' '
                 # Happier/Disk installs only START here, detached on the server (closing the window or
                 # the PC does not stop them); their sections follow them with short «status» calls.
                 try{[void](Invoke-WizardSsh $Root ('bash "$HOME/.local/share/remoteagents-wizard/server-wizard.sh" repair '+$flags) '' 120)}catch{
@@ -560,12 +560,12 @@ function Invoke-WizardStep([string]$Root,[string]$Bundle,[string]$Action,$Reques
             try{$server=Get-WizardServer $Root $Bundle}catch{$server|Add-Member -Force reason (Protect-TransportText ([string]$_.Exception.Message))}
             $config=Read-TransportJson (Join-Path $Root 'config.json')
             $disk=$false
-            try{Read-DiskState;$engine=Invoke-DiskApi 'system/status';$peer=[IO.File]::ReadAllText((Join-Path $diskHome 'server.txt')).Trim();$connections=Invoke-DiskApi 'system/connections';$disk=[bool]($engine.myID -and $connections.connections.PSObject.Properties[$peer].Value.connected)
+            try{if((Get-TransportIdentity).IsTest){throw 'Disk disabled'};Read-DiskState;$engine=Invoke-DiskApi 'system/status';$peer=[IO.File]::ReadAllText((Join-Path $diskHome 'server.txt')).Trim();$connections=Invoke-DiskApi 'system/connections';$disk=[bool]($engine.myID -and $connections.connections.PSObject.Properties[$peer].Value.connected)
 
             }catch{$disk=$false}
             $account=$false
             $state=Join-Path $Root 'state/happier-account.json'
-            if($server.ssh -and (Test-Path $state)){
+            if(-not (Get-TransportIdentity).IsTest -and $server.ssh -and (Test-Path $state)){
                 $id=[string](Read-TransportJson $state).account
                 if($id -cmatch '^[a-f0-9]{64}$'){
                     try{
@@ -577,7 +577,7 @@ function Invoke-WizardStep([string]$Root,[string]$Bundle,[string]$Action,$Reques
             }
             $bridgeIntent=[bool]$config.bridge.enabled;if(-not $config.bridge){$bridgeIntent=[bool]$config.components.control.enabled -or -not $config.components.PSObject.Properties['control']}
             $transport=Test-WizardNetworkProof $Root ([DateTime]::UtcNow.AddSeconds(-15))
-            $local=[pscustomobject]@{transport=$transport;disk=$disk;account=$account;bridgeEnabled=$bridgeIntent;bridge=($server.ssh -and $bridgeIntent -and (Test-WizardBridge $Root));vpnEnabled=[bool]$config.vpn.enabled;vpn=(Test-StatusFresh $Root vpn)}
+            $local=[pscustomobject]@{transport=$transport;disk=$disk;account=$account;bridgeEnabled=$bridgeIntent;bridge=(-not (Get-TransportIdentity).IsTest -and $server.ssh -and $bridgeIntent -and (Test-WizardBridge $Root));vpnEnabled=[bool]$config.vpn.enabled;vpn=(Test-StatusFresh $Root vpn)}
             $plan=@(Get-WizardPlan $server $local)
             if($config.wizard.pendingProfile){foreach($i in @(1,2,3,4)){$plan[$i].ready=$false}}
             if($config.wizard.diskPreviousProfile){$plan[2].ready=[bool]$config.wizard.diskKeepPrevious}
@@ -590,8 +590,8 @@ function Invoke-WizardStep([string]$Root,[string]$Bundle,[string]$Action,$Reques
             if($config.wizard.pendingProfile){throw 'Сначала проверьте связь с новым сервером на шаге «Связь»'}
             if(-not (Test-WizardNetworkProof $Root ([DateTime]::UtcNow.AddSeconds(-15)))){throw 'Нет рабочего пути: дождитесь живой проверки связи в трее и повторите'}
             $bridgeIntent=if($config.bridge){[bool]$config.bridge.enabled}else{[bool]$config.components.control.enabled -or -not $config.components.PSObject.Properties['control']}
-            if($bridgeIntent -and -not (Test-WizardBridge $Root)){throw 'Мост ещё не подтверждён: проверьте шаг «Мост» либо явно выключите его'}
-            Set-RunValue 'RemoteAgents' ('"'+(Join-Path $Root 'RemoteAgents.exe')+'" --tray --home "'+$Root+'"')
+            if(-not (Get-TransportIdentity).IsTest -and $bridgeIntent -and -not (Test-WizardBridge $Root)){throw 'Мост ещё не подтверждён: проверьте шаг «Мост» либо явно выключите его'}
+            Set-RunValue (Get-TransportIdentity).Name ('"'+(Join-Path $Root (Get-TransportIdentity).ExeName)+'" --tray --home "'+$Root+'"')
             Update-LauncherConfig $Root {param($c) Set-ConfigDefault $c wizard ([pscustomobject]@{});$c.wizard|Add-Member -Force configured $true}
             return @{ok=$true;summary='Настройки сохранены. Связь проверена; приложение работает в трее'}
         }

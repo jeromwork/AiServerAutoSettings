@@ -1,8 +1,12 @@
 ﻿#requires -Version 5.1
 [CmdletBinding(DefaultParameterSetName='Status')]
-param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA 'RemoteAgents'),
+param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'})),
     [Parameter(Mandatory=$true,ParameterSetName='InspectLegacy')][switch]$InspectLegacy,
-    [Parameter(Mandatory=$true,ParameterSetName='Cleanup')][switch]$Cleanup)
+    [Parameter(Mandatory=$true,ParameterSetName='Cleanup')][switch]$Cleanup,
+    [ValidateSet('Main','Test')][string]$Instance=$env:RA_INSTANCE)
+if($Instance){$env:RA_INSTANCE=$Instance}
+# Explicit -Instance also selects the default Home when no -Home was supplied.
+if(-not $PSBoundParameters.ContainsKey('TransportHome')){$TransportHome=Join-Path $env:LOCALAPPDATA $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'})}
 . (Join-Path $PSScriptRoot 'Transport.Common.ps1')
 $root=Get-TransportHome $TransportHome;$action=$PSCmdlet.ParameterSetName
 $conflict=[pscustomobject]@{conflict=$false;items=@()}

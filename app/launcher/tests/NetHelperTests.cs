@@ -104,7 +104,7 @@ namespace RemoteAgents.Launcher
             }
             string exe = @"C:\Program Files\RemoteAgents\Helper\RemoteAgents.exe", home = @"C:\Users\Имя Фамилия\RemoteAgents\";
             string[] create = NetHelperInstall.CreateArguments(exe, home, sid);
-            Check(create[0] == "create" && create[1] == "RemoteAgentsNet" && create[2] == "binPath=", "SCM creation arguments");
+            Check(create[0] == "create" && create[1] == Identity.Main.ServiceName && create[2] == "binPath=", "SCM creation arguments");
             Check(create[3] == Files.Quote(exe) + " " + Files.Arguments(new[] { "--net-helper-service", "--home", home, "--owner-sid", sid }), "quoted service command including spaced home and trailing slash");
             Check(string.Join("|", create.Skip(4)) == "start=|demand|obj=|LocalSystem|DisplayName=|RemoteAgents: локальные сети и VPN", "demand LocalSystem service");
             Check(NetHelperInstall.CreateArguments(exe, home, sid, true)[0] == "config", "upgrade configures existing service");

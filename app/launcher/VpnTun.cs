@@ -15,7 +15,7 @@ namespace RemoteAgents.Launcher
     // Own code is lifetime/policy glue; sing-box owns routing, DNS and the TUN stack.
     internal sealed class VpnTun
     {
-        internal const string InterfaceName = "RemoteAgents-VPN";
+        internal static readonly string InterfaceName = Identity.Current.VpnAdapter;
         internal int SocksPort;
         internal string[] Address = { "172.31.255.1/30", "fdfe:7261::1/126" }, ExcludeCidrs = new string[0];
         internal string[] DirectDomains = { ".ru", ".su", ".xn--p1ai", "yandex.net", "yastatic.net", "yandex.com", "ya.ru", "vk.com", "userapi.com", "vk-cdn.net", "mycdn.me", "dzen.ru", "mail.ru", "ok.ru" };
@@ -60,7 +60,7 @@ namespace RemoteAgents.Launcher
             return true;
         }
         static bool Match(string text, string pattern) { return Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
-        static bool Own(Dictionary<string, object> a) { return Json.Str(a, "Name").StartsWith("RemoteAgents-", StringComparison.OrdinalIgnoreCase); }
+        static bool Own(Dictionary<string, object> a) { return Json.Str(a, "Name").StartsWith(Identity.Current.AdapterPrefix, StringComparison.OrdinalIgnoreCase); }
         static bool Transition(Dictionary<string, object> a) { return Match(Json.Str(a, "Name") + " " + Json.Str(a, "InterfaceDescription"), "Teredo|ISATAP|6to4|IP-HTTPS"); }
         static bool Virtual(Dictionary<string, object> a)
         { return Json.Get(a, "HardwareInterface") is bool && !Json.Bool(a, "HardwareInterface") || Json.Bool(a, "Virtual") || Match(Json.Str(a, "Name") + " " + Json.Str(a, "InterfaceDescription"), "VPN|Tailscale|TUN|Wintun|WireGuard|TAP|virtual"); }

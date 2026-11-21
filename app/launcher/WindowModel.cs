@@ -12,8 +12,8 @@ namespace RemoteAgents.Launcher
     // Pure policy, shared by startup, IPC and the window; no WinForms or process state.
     internal sealed class WindowModel
     {
-        internal static readonly int[] SetupSections = new[] { 0, 1, 8, 4, 2, 3, 6, 5, 7 }.Where(i => Product.VpnEnabled || i != 5).ToArray();
-        internal static readonly string[] StatusNames = new[] { "transport", "server", "control", "happier", "vpn" }.Where(s => Product.VpnEnabled || s != "vpn").ToArray();
+        internal static readonly int[] SetupSections = new[] { 0, 1, 8, 4, 2, 3, 6, 5, 7 }.Where(i => (Product.VpnEnabled || i != 5) && (!Identity.Current.IsTest || i != 2 && i != 3 && i != 4 && i != 6)).ToArray();
+        internal static readonly string[] StatusNames = new[] { "transport", "server", "control", "happier", "vpn" }.Where(s => Identity.Current.AllowsComponent(s) && (Product.VpnEnabled || s != "vpn")).ToArray();
         internal bool Visible { get; private set; }
         internal bool HintShown { get; private set; }
         internal WindowModel(bool hintShown = false) { HintShown = hintShown; }
@@ -23,13 +23,13 @@ namespace RemoteAgents.Launcher
             if (args.Contains("--restart-components")) return WindowCommand.Restart;
             if (args.Contains("--rollback")) return WindowCommand.Rollback;
             if (args.Contains("--logs")) return WindowCommand.Logs;
-            if (args.Contains("--check-updates")) return WindowCommand.CheckUpdates;
+            if (args.Contains("--check-updates") || args.Contains("--update-now")) return WindowCommand.CheckUpdates;
             if (ShouldShow(args)) return WindowCommand.Show;
             return args.Contains("--setup-check") ? WindowCommand.SetupCheck : WindowCommand.None;
         }
         internal static bool ShouldShow(string[] args)
         {
-            if (args.Any(a => new[] { "--exit", "--uninstall", "--identify", "--install-stop", "--restart-components", "--rollback", "--logs", "--check-updates", "--disk-shell" }.Contains(a))) return false;
+            if (args.Any(a => new[] { "--exit", "--uninstall", "--identify", "--install-stop", "--restart-components", "--rollback", "--logs", "--check-updates", "--update-now", "--disk-shell" }.Contains(a))) return false;
             if (args.Any(a => new[] { "--show", "--started", "--settings" }.Contains(a))) return true;
             return !args.Contains("--tray") && !args.Contains("--after-update") && !args.Contains("--setup-check");
         }

@@ -25,11 +25,12 @@ namespace RemoteAgents.Launcher
             this.home = home; this.root = root; this.bundle = bundle; this.enabled = enabled; this.cleanup = cleanup; this.notify = notify; this.log = log;
             this.diskHome = diskHome ?? DefaultDiskHome; this.metadata = metadata; this.registry = registry;
             missing = new DiskMissingFolders(this.diskHome, log);
-            worker = Task.Run((Action)Monitor);
+            worker = Identity.Current.DiskEnabled ? Task.Run((Action)Monitor) : Task.FromResult(0);
         }
-        internal static string DefaultDiskHome { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteDisk"); } }
+        internal static string DefaultDiskHome { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Identity.Current.DiskHomeName); } }
         internal void Submit(DiskShellRequest request)
         {
+            if (!Identity.Current.DiskEnabled) return;
             Interlocked.Increment(ref pendingCommands);
             notify("Диск: действие принято", true);
             Task.Run(async () => {
@@ -146,7 +147,7 @@ namespace RemoteAgents.Launcher
         {
             get {
 #if PORTABLE_TEST
-                return Path.Combine(Path.GetTempPath(), "RemoteAgents.exe");
+                return Path.Combine(Path.GetTempPath(), Product.ExeName);
 #else
                 string installed = Path.Combine(home, Product.ExeName);
                 return File.Exists(installed) ? installed : Program.Exe;
@@ -176,6 +177,7 @@ namespace RemoteAgents.Launcher
         internal bool Wait(int milliseconds) { return worker.Wait(milliseconds); }
         internal static void RemoveIntegration(string root, string diskHome, DiskExplorerService metadata, DiskExplorerRegistry registry)
         {
+            if (!Identity.Current.DiskEnabled) return;
             registry.Cleanup(); metadata.Cleanup(root, true);
             string manifest = Path.Combine(diskHome, "explorer-folders.json");
             if (File.Exists(manifest)) {

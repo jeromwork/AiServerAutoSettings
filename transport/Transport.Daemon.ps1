@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
-param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA 'RemoteAgents'),[int]$ParentPid=0)
+param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'})),[int]$ParentPid=0)
 # Persisted pipe output has a known encoding on Windows PowerShell 5.1 too.
 [Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)
 . (Join-Path $PSScriptRoot 'Transport.Common.ps1')
@@ -384,7 +384,7 @@ $metered=$null
 try{
     [void][IO.Directory]::CreateDirectory($root)
     # Имя mutex зависит только от Home, не от серверных адресов. Второй экземпляр не портит статус первого.
-    $hash=Get-TransportFingerprint 'local' $root.ToLowerInvariant();$mutex=New-Object Threading.Mutex($false,('Global\RemoteAgentsTransport-'+$hash))
+    $hash=Get-TransportFingerprint 'local' $root.ToLowerInvariant();$mutex=New-Object Threading.Mutex($false,((Get-TransportIdentity).TransportMutexPrefix+$hash))
     try{$locked=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$locked=$true}
     if(-not $locked){throw 'Транспорт уже запущен'}
     Write-TransportLog $root 'start'

@@ -15,7 +15,7 @@ namespace RemoteAgents.Launcher
         public Dictionary<string, object> Data;
         public static Manifest Parse(string text)
         {
-            var d = Json.Map(Json.Parse(text)); var launcher = Json.Map(Json.Get(d, "launcher")); long size;
+            var d = Json.Map(Json.Parse(text)); Identity.Current.ValidateProduct(d); var launcher = Json.Map(Json.Get(d, "launcher")); long size;
             var m = new Manifest { Data = d, Version = Files.SafeVersion(Json.Str(d, "version")), FileName = Json.Str(d, "file"), Sha256 = Json.Str(d, "sha256"),
                 Minimum = Json.Text(d, "minLauncher", "1.0.0"), LauncherVersion = Json.Str(launcher, "version"), LauncherHash = Json.Str(launcher, "sha256") };
             if (!System.Text.RegularExpressions.Regex.IsMatch(m.FileName, "^[A-Za-z0-9][A-Za-z0-9._-]*\\.zip$") || m.FileName.Contains("..")) throw new InvalidDataException("Недопустимое имя архива");
@@ -46,6 +46,7 @@ namespace RemoteAgents.Launcher
         { return !Pending && (downgrade || !IsBad(m.Version)) && (Current.Length == 0 || Files.Compare(m.Version, Current) > 0 || (downgrade && m.Version != Current)) && Files.Compare(m.Minimum, launcherVersion) <= 0; }
         public string Prepare(Manifest m, Action<string> fetch, Func<string, bool> selftest, Action<BundleDefinition, string> binaries, CancellationToken token, bool downgrade = false)
         {
+            Identity.Current.ValidateProduct(m.Data);
             if (!Eligible(m, downgrade)) return null;
             var part = Path.Combine(Root, m.Version + ".part"); var tmp = Folder(m.Version) + ".tmp";
             try {

@@ -79,7 +79,7 @@ namespace RemoteAgents.Launcher
             var selected = networks.ToDictionary(n => n.Name, n => n.Subnets);
             var config = Decode(LanTun.Config(networks, selected, 17880, new Platform().Credentials(), "172.31.254.1/30", "/tmp/lan-fixture.log"));
             var inbound = Json.Map(Json.Array(Json.Get(config, "inbounds"))[0]);
-            Check(Json.Str(inbound, "interface_name") == "RemoteAgents-LAN" && Json.Bool(inbound, "auto_route") && !Json.Bool(inbound, "strict_route") && Json.Str(inbound, "stack") == "system", "narrow system TUN");
+            Check(Json.Str(inbound, "interface_name") == Identity.Main.LanAdapter && Json.Bool(inbound, "auto_route") && !Json.Bool(inbound, "strict_route") && Json.Str(inbound, "stack") == "system", "narrow system TUN");
             Check(Json.Strings(Json.Get(inbound, "route_address")).SequenceEqual(new[] { "10.23.0.0/16", "192.168.45.0/24" }) && !Json.Encode(config).Contains("0.0.0.0/0"), "two LANs and no default route");
             var socks = Json.Map(Json.Array(Json.Get(config, "outbounds"))[0]);
             Check(Json.Str(socks, "server") == "127.0.0.1" && Json.Int(socks, "server_port", 0) == 17880 && Json.Str(socks, "version") == "5" && Json.Str(socks, "username") == "fixture" && Json.Str(socks, "password") == "synthetic-only", "authenticated loopback SOCKS");

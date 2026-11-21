@@ -17,7 +17,7 @@ function Get-WizardResources([string]$Action,$Request) {
     return @()
 }
 function Invoke-WizardResourceLock([string]$Root,[string]$Resource,[scriptblock]$Work,[int]$TimeoutMs=120000) {
-    $name='Global\RemoteAgentsWizard-'+(Get-TransportFingerprint $Resource (Get-TransportHome $Root).ToLowerInvariant())
+    $name=('Global\'+(Get-TransportIdentity).Name+'Wizard-')+(Get-TransportFingerprint $Resource (Get-TransportHome $Root).ToLowerInvariant())
     $mutex=New-Object Threading.Mutex($false,$name);$locked=$false
     try{
         try{$locked=$mutex.WaitOne($TimeoutMs)}catch [Threading.AbandonedMutexException]{$locked=$true}
@@ -39,6 +39,7 @@ function Invoke-WizardAction([string]$Root,[string]$Action,$Request,[scriptblock
 
 function Start-WizardWorkingTransport([string]$Root,[string]$Bundle) {
     # The daemon's own per-Home mutex arbitrates with the tray supervisor.
+    $childEnvironment=@(Get-TransportChildEnvironment (Read-TransportJson (Join-Path $Root 'config.json')))
     $stop=Join-Path $Root 'state/transport.stop';if(Test-Path $stop){Remove-Item -LiteralPath $stop -Force}
     if($env:OS -eq 'Windows_NT'){
         # The launcher runs every step inside a job object with KILL_ON_JOB_CLOSE (NativeJob.cs): a daemon started as a
@@ -49,12 +50,12 @@ function Start-WizardWorkingTransport([string]$Root,[string]$Bundle) {
         $owner=0;$id=$PID
         for($i=0;$i -lt 4 -and $id -gt 0;$i++){
             $self=Get-CimInstance Win32_Process -Filter ('ProcessId='+$id) -ErrorAction SilentlyContinue;if(-not $self){break};$id=[int]$self.ParentProcessId
-            $up=Get-CimInstance Win32_Process -Filter ('ProcessId='+$id) -ErrorAction SilentlyContinue;if($up -and $up.Name -like 'RemoteAgents*.exe'){$owner=$id;break}
+            $up=Get-CimInstance Win32_Process -Filter ('ProcessId='+$id) -ErrorAction SilentlyContinue;if($up -and $up.Name -ieq (Get-TransportIdentity).ExeName){$owner=$id;break}
         }
         $parts=@((Get-TransportPowerShell),'-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $Bundle 'transport/Transport.Daemon.ps1'),'-Home',$Root)
         if($owner){$parts+=@('-ParentPid',[string]$owner)}
         $line=(($parts|ForEach-Object {Quote-Transport $_}) -join ' ')
-        $hidden=New-CimInstance -ClassName Win32_ProcessStartup -Property @{ShowWindow=[uint16]0} -ClientOnly
+        $hidden=New-CimInstance -ClassName Win32_ProcessStartup -Property @{ShowWindow=[uint16]0;EnvironmentVariables=[string[]]$childEnvironment} -ClientOnly
         $started=[DateTime]::UtcNow
         $created=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$line;ProcessStartupInformation=$hidden}
         if($created.ReturnValue -ne 0){throw ('Не удалось запустить модуль связи (код '+$created.ReturnValue+')')}
@@ -65,7 +66,9 @@ function Start-WizardWorkingTransport([string]$Root,[string]$Bundle) {
     }
     $si=New-Object Diagnostics.ProcessStartInfo;$si.FileName=Get-TransportPowerShell
     $si.Arguments=((@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $Bundle 'transport/Transport.Daemon.ps1'),'-Home',$Root)|ForEach-Object {Quote-Transport $_}) -join ' ')
-    $si.UseShellExecute=$false;$si.CreateNoWindow=$true;$si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+    $si.UseShellExecute=$false;$si.CreateNoWindow=$true;
+    $si.EnvironmentVariables.Clear();foreach($entry in $childEnvironment){$at=$entry.IndexOf('=',1);if($at -gt 0){$si.EnvironmentVariables[$entry.Substring(0,$at)]=$entry.Substring($at+1)}}
+    $si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
     $child=New-Object Diagnostics.Process;$child.StartInfo=$si
     $output=Join-Path $Root 'logs/transport-daemon.out';[void][IO.Directory]::CreateDirectory((Split-Path $output -Parent))
     # Restrict the raw diagnostic file before the child can write; only sanitized excerpts reach the UI.

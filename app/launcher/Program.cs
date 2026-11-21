@@ -18,7 +18,7 @@ namespace RemoteAgents.Launcher
     {
         public static string Version { get { return Assembly.GetExecutingAssembly().GetName().Version.ToString(); } }
         public static string Exe { get { return Assembly.GetExecutingAssembly().Location; } }
-        public static string DefaultHome { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteAgents"); } }
+        public static string DefaultHome { get { return Identity.Current.DefaultHome; } }
         // Первая строка каждого запуска: версия, помощник, ОС, пользователь, имя устройства (из профиля), компьютер, каталог.
         static void LogStart(Journal log, string home)
         {
@@ -40,8 +40,10 @@ namespace RemoteAgents.Launcher
         }
         [STAThread] internal static int Run(string[] args)
         {
+            Identity.ConfigureEnvironment();
+            if (args.Contains("--update-now")) return WindowsIntegration.RequestUpdate();
             string watchUpdate = Option(args, "--watch-update");
-            if (watchUpdate != null) return UpdateWatchdog.Run(Path.GetFullPath(watchUpdate), Option(args, "--watch-parent"));
+            if (watchUpdate != null) { Identity.Current.ValidateHome(watchUpdate); return UpdateWatchdog.Run(Path.GetFullPath(watchUpdate), Option(args, "--watch-parent")); }
             string checkConfig = Option(args, "--check-update-config");
             if (checkConfig != null) { try { UpdatePolicy.Compatible(checkConfig); return 0; } catch { return 20; } }
             // Before askpass: ssh may carry a password pipe in its environment while running this relay as ProxyCommand.
@@ -55,12 +57,13 @@ namespace RemoteAgents.Launcher
                 if (args.Contains("--net-helper-uninstall")) return NetHelperInstall.Uninstall();
                 // Test modes never create or lock the real user's home.
                 string elevated = Option(args, "--elevated-component");
-                if (elevated != null) return ElevatedTask.RunComponent(Path.GetFullPath(Option(args, "--home") ?? DefaultHome), elevated);
+                if (elevated != null) { string taskHome = Path.GetFullPath(Option(args, "--home") ?? DefaultHome); Identity.Current.ValidateHome(taskHome); return ElevatedTask.RunComponent(taskHome, elevated); }
                 string test = Option(args, "--selftest-upgrade");
                 if (test != null) { AttachConsole(0xFFFFFFFF); return UpgradeSelfTests.Run(Path.GetFullPath(test)); }
                 test = Option(args, "--selftest-update");
                 if (test != null) { AttachConsole(0xFFFFFFFF); return UpdateSelfTests.Run(Path.GetFullPath(test)); }
                 string home = Path.GetFullPath(Option(args, "--home") ?? DefaultHome);
+                Identity.Current.ValidateHome(home);
                 var diskShell = DiskShellRequest.Parse(args);
                 // Agent commands (docs/CONFIG.md «Ввод без раскрытия агенту»): before single-instance, the tray may run.
                 // Output is only «сохранено»/«отменено»/names, never a value.
@@ -70,9 +73,9 @@ namespace RemoteAgents.Launcher
                     return SecretCommand.Run(home, rest.ToArray());
                 }
                 Directory.CreateDirectory(home); log = new Journal(home); RaLog.Configure(log.LogsDir); RaLog.Secrets = () => DiagnosticReport.KnownSecrets(home); LogStart(log, home);
-                try { LegacyPacCleanup.Recover(home, new LegacyPacBrowser()); } catch { log.Write("legacy.pac.cleanup.failed"); }
+                try { if (!Identity.Current.IsTest) LegacyPacCleanup.Recover(home, new LegacyPacBrowser()); } catch { log.Write("legacy.pac.cleanup.failed"); }
                 try { FirstInstall.CleanupLegacyRun(home); } catch { log.Write("legacy.run.cleanup.failed"); }
-                if (args.Contains("--uninstall")) { Uninstall.Run(home); log.Write("uninstall.ok"); return 0; }
+                if (args.Contains("--uninstall")) { Uninstall.Run(home); if (!Identity.Current.IsTest) log.Write("uninstall.ok"); return 0; }
                 var sid = WindowsIdentity.GetCurrent().User; string name = InstanceName(home, sid);
                 var security = new MutexSecurity(); security.AddAccessRule(new MutexAccessRule(sid, MutexRights.FullControl, AccessControlType.Allow));
                 bool created, owned = false, restart = false;string firstInstallSource=null;
@@ -96,7 +99,7 @@ namespace RemoteAgents.Launcher
                             owned = WaitMutex(mutex, 0);
                             string target = Path.Combine(home, Product.ExeName);
                             bool external = !Path.GetFullPath(Exe).Equals(target, StringComparison.OrdinalIgnoreCase);
-                            bool command = args.Any(a => new[] { "--exit", "--uninstall", "--logs", "--rollback", "--restart-components", "--check-updates", "--settings", "--disk-shell" }.Contains(a));
+                            bool command = args.Any(a => new[] { "--exit", "--uninstall", "--logs", "--rollback", "--restart-components", "--check-updates", "--update-now", "--settings", "--disk-shell" }.Contains(a));
                             // --tray with --home is also the isolated development/smoke entry point.
                             bool install = external && !command && !(args.Contains("--tray") && args.Contains("--home"));
                             // First setup owns a visible wizard before extraction, selftest or binary downloads.

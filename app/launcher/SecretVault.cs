@@ -25,7 +25,7 @@ namespace RemoteAgents.Launcher
                 string path = Path.GetFullPath(home).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToLowerInvariant();
                 string fingerprint;
                 using (var sha = SHA256.Create()) fingerprint = BitConverter.ToString(sha.ComputeHash(Files.Utf8.GetBytes("CONFIG\n" + path))).Replace("-", "").ToLowerInvariant();
-                mutex = new Mutex(false, "Global\\RemoteAgentsConfig-" + fingerprint);
+                mutex = new Mutex(false, Identity.Current.ConfigMutexPrefix + fingerprint);
                 bool owned; try { owned = mutex.WaitOne(5000); } catch (AbandonedMutexException) { owned = true; }
                 if (!owned) { mutex.Dispose(); throw new IOException("Конфиг занят"); }
             }

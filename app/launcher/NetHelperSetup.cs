@@ -31,7 +31,7 @@ namespace RemoteAgents.Launcher
             var vpn = Json.Map(Json.Get(profile, "vpn"));
             // Manual wizard / legacy settings can precede profile.vpn.
             bool vpnEnabled = vpn.ContainsKey("enabled") ? Json.Bool(vpn, "enabled") : Json.Bool(Json.Map(Json.Get(config, "vpn")), "enabled");
-            return Json.Array(Json.Get(profile, "lan")).Length > 0 || Product.VpnEnabled && vpnEnabled;
+            return Identity.Current.LanEnabled && Json.Array(Json.Get(profile, "lan")).Length > 0 || Product.VpnEnabled && vpnEnabled;
         }
 
         // Production boundary used by both the WinForms callers and portable config-flow tests.
@@ -99,7 +99,7 @@ namespace RemoteAgents.Launcher
                     throw new Win32Exception(code);
                 }
                 if (!await CheckReady(ready, CancellationToken.None)) {
-                    Warning = "Установка не подтвердила версию и файлы службы RemoteAgentsNet. Нажмите «Установить помощника».";
+                    Warning = "Установка не подтвердила версию и файлы службы " + Identity.Current.ServiceName + ". Нажмите «Установить помощника».";
                     throw new IOException(Warning);
                 }
                 Warning = ""; InstallGeneration++;

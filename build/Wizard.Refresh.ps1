@@ -255,7 +255,7 @@ function Update-WizardConfigSettings([string]$Root,[string]$Bundle,$Request) {
         # A removed pinned path must not prevent proving its replacement. The stage
         # has its own automatic selector; live pin intent changes only after proof.
         $session=[guid]::NewGuid().ToString('N');$mark=[DateTime]::UtcNow
-        $task='RemoteAgents settings rollback '+(Get-TransportFingerprint 'settings' $Root.ToLowerInvariant()).Substring(0,16)
+        $task=((Get-TransportIdentity).Name+' settings rollback ')+(Get-TransportFingerprint 'settings' $Root.ToLowerInvariant()).Substring(0,16)
         Write-TransportJson $networkReceipt @{schema=1;session=$session;task=$task;mark=$mark.ToString('o');previous=$previous.transport;profileFile=$profileFile;profile=$profile;vpn=$previous.vpn;serverRoute=$previous.wizard.serverRoute;versionFile=$lastFile;pin=$(if($resetPin){$oldPin}else{$null})} -Private -Durable
         try{Register-WizardRollback $Root $Bundle Network $session $task}catch{Remove-Item -LiteralPath $networkReceipt -Force;throw}
         try{

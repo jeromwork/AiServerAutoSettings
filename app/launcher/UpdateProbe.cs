@@ -12,7 +12,7 @@ namespace RemoteAgents.Launcher
         {
             try {
                 var m = readManifest();
-                if (m.Data.ContainsKey("product") && Json.Str(m.Data, "product") != Product.Name) return new UpdateProbe { Offer = UpdateOffer.Failed };
+                Identity.Current.ValidateProduct(m.Data);
                 return new UpdateProbe { Manifest = m, Offer = Files.Compare(m.Version, current) <= 0 ? UpdateOffer.Current : bad(m.Version) ? UpdateOffer.Bad :
                     Files.Compare(m.Minimum, launcher) > 0 || !m.Data.ContainsKey("configSchema") || m.LauncherVersion.Length == 0 ? UpdateOffer.NeedsInstaller :
                     automatic ? UpdateOffer.Available : UpdateOffer.ManualOnly };

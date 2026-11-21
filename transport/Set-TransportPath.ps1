@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 [CmdletBinding(DefaultParameterSetName='Auto')]
-param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA 'RemoteAgents'),
+param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'})),
     [Parameter(Mandatory=$true,ParameterSetName='Auto')][switch]$Auto,
     [Parameter(Mandatory=$true,ParameterSetName='Tag')][string]$Tag)
 . (Join-Path $PSScriptRoot 'Transport.Common.ps1')

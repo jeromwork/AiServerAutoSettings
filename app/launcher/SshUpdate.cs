@@ -55,7 +55,7 @@ namespace RemoteAgents.Launcher
             var args = Json.Strings(Json.Get(update, "args"));
             if (!update.ContainsKey("args")) {
                 var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                var roots = new[] { Path.Combine(home, "ssh-profiles"), Path.Combine(local, "RemoteAgents", "ssh-profiles") }.Distinct();
+                var roots = new[] { Path.Combine(home, "ssh-profiles"), Path.Combine(local, Identity.Current.Name, "ssh-profiles") }.Distinct();
                 string found = null;
                 try {
                     var settings = Json.Read(Path.Combine(home, "config.json"));
@@ -105,7 +105,7 @@ namespace RemoteAgents.Launcher
                 target = user + "127.0.0.1";
             }
             var all = new List<string> { "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes", "-T" }; all.AddRange(options); all.Add(target);
-            return new SshSource { HostKeyAlias = alias, Exe = Json.Text(update, "sshExe", Json.Text(profile, "sshExecutable", "ssh.exe")), Args = all.ToArray(), RemoteDir = Json.Text(update, "remoteDir", "~/.local/share/remote-agents/dist").TrimEnd('/') };
+            return new SshSource { HostKeyAlias = alias, Exe = Json.Text(update, "sshExe", Json.Text(profile, "sshExecutable", "ssh.exe")), Args = all.ToArray(), RemoteDir = Json.Text(update, "remoteDir", Identity.Current.RemoteDir).TrimEnd('/') };
         }
         internal static string RemotePath(string dir, string file)
         {

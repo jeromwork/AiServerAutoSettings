@@ -29,11 +29,25 @@
     <IntermediateOutputPath>obj/$(Configuration)/lan-tests/</IntermediateOutputPath>
     <OutputPath>bin/$(Configuration)/lan-tests/</OutputPath>
   </PropertyGroup>
+  <PropertyGroup>
+    <Instance Condition="'$(Instance)' == ''">Main</Instance>
+    <DefineConstants Condition="'$(Instance)' == 'Test'">$(DefineConstants);INSTANCE_TEST</DefineConstants>
+  </PropertyGroup>
+  <Target Name="ValidateInstance" BeforeTargets="CoreCompile">
+    <Error Condition="'$(Instance)' != 'Main' And '$(Instance)' != 'Test'" Text="Unknown Instance: $(Instance)" />
+  </Target>
+  <PropertyGroup Condition="'$(IdentityTests)' == 'true'">
+    <StartupObject>RemoteAgents.Launcher.IdentityTests</StartupObject>
+    <IntermediateOutputPath>obj/$(Configuration)/identity-$(Instance)/</IntermediateOutputPath>
+    <OutputPath>bin/$(Configuration)/identity-$(Instance)/</OutputPath>
+  </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../../server/lan-pc-access.clinic.example.json" LogicalName="RemoteAgents.ClinicFixture.json" />
     <EmbeddedResource Include="../../../build/bundle-binaries.json" LogicalName="RemoteAgents.BundleBinaries.json" />
     <EmbeddedResource Include="../../../transport/product-features.json" LogicalName="RemoteAgents.ProductFeatures.json" />
     <Compile Include="PortableJson.cs" />
+    <Compile Include="../Identity.cs" />
+    <Compile Include="IdentityTests.cs" />
     <Compile Include="../TrayMenuState.cs" />
     <Compile Include="../HelperLanStatus.cs" />
     <Compile Include="../TickFailureLog.cs" />

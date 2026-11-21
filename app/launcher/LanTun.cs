@@ -160,7 +160,7 @@ namespace RemoteAgents.Launcher
     // All entry points serialize here; slow work is dispatched off the service's lease thread.
     internal sealed class LanTun : IDisposable
     {
-        internal const string InterfaceName = "RemoteAgents-LAN";
+        internal static readonly string InterfaceName = Identity.Current.LanAdapter;
         internal const long AdapterWaitMs = LanStages.AdapterWaitSeconds * 1000L, StartupGraceMs = 15000;
         internal const string RemoveNrpt = "$ErrorActionPreference='Stop'; Get-DnsClientNrptRule | Where-Object { $_.Comment -like 'RemoteAgents:*' } | Remove-DnsClientNrptRule -Force";
         readonly object gate = new object();
@@ -507,7 +507,7 @@ namespace RemoteAgents.Launcher
             // Match the exact connection name, then remove that device instance only.
             // pnputil is Windows' supported PnP removal API; never remove a Wintun driver.
             Run(@"WindowsPowerShell\v1.0\powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command",
-                "$ErrorActionPreference='Stop'; $adapters=@(Get-CimInstance Win32_NetworkAdapter | Where-Object { $_.NetConnectionID -ceq 'RemoteAgents-LAN' }); foreach($a in $adapters) { if(-not $a.PNPDeviceID){throw 'missing device id'}; & ($env:windir+'\\System32\\pnputil.exe') /remove-device $a.PNPDeviceID | Out-Null; if($LASTEXITCODE -ne 0){throw 'remove failed'} }" }, 10000);
+                "$ErrorActionPreference='Stop'; $adapters=@(Get-CimInstance Win32_NetworkAdapter | Where-Object { $_.NetConnectionID -ceq '" + LanTun.InterfaceName + "' }); foreach($a in $adapters) { if(-not $a.PNPDeviceID){throw 'missing device id'}; & ($env:windir+'\\System32\\pnputil.exe') /remove-device $a.PNPDeviceID | Out-Null; if($LASTEXITCODE -ne 0){throw 'remove failed'} }" }, 10000);
         }
         public bool Nrpt(string command)
         { try { Run(@"WindowsPowerShell\v1.0\powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command", command }, 10000, command == LanTun.RemoveNrpt); return true; } catch { return false; } }

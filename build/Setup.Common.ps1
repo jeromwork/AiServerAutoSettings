@@ -2,7 +2,7 @@
 # Shared helpers of the setup wizard and uninstall. Small Windows adapters are replaceable in offline tests.
 . (Join-Path (Split-Path $PSScriptRoot -Parent) 'transport/Transport.Common.ps1')
 function Write-SetupLog([string]$Root,[string]$Event,[string]$Detail=''){
-    $mutex=New-Object Threading.Mutex($false,('Global\RemoteAgentsSetupLog-'+(Get-TransportFingerprint 'log' (Get-TransportHome $Root).ToLowerInvariant())))
+    $mutex=New-Object Threading.Mutex($false,(('Global\'+(Get-TransportIdentity).Name+'SetupLog-')+(Get-TransportFingerprint 'log' (Get-TransportHome $Root).ToLowerInvariant())))
     $locked=$false
     try{
         try{$locked=$mutex.WaitOne(5000)}catch [Threading.AbandonedMutexException]{$locked=$true}
@@ -13,7 +13,7 @@ function Write-SetupLog([string]$Root,[string]$Event,[string]$Detail=''){
     }finally{if($locked){$mutex.ReleaseMutex()};$mutex.Dispose()}
 }
 function Update-LauncherConfig([string]$Root,[scriptblock]$Edit){
-    $mutex=New-Object Threading.Mutex($false,('Global\RemoteAgentsConfig-'+(Get-TransportFingerprint 'config' (Get-TransportHome $Root).ToLowerInvariant())))
+    $mutex=New-Object Threading.Mutex($false,((Get-TransportIdentity).ConfigMutexPrefix+(Get-TransportFingerprint 'config' (Get-TransportHome $Root).ToLowerInvariant())))
     $locked=$false
     try{
         try{$locked=$mutex.WaitOne(5000)}catch [Threading.AbandonedMutexException]{$locked=$true};if(-not $locked){throw 'Конфиг занят'}
@@ -44,7 +44,7 @@ function Stop-LegacyConfigSyncProcessTree($Process){
 # Config refresh is owned by the launcher timer. Stop the legacy task before unregistering it.
 function Remove-LegacyConfigSyncTask([string]$Root){
     if($env:OS -ne 'Windows_NT'){return}
-    $task='RemoteAgents config sync '+(Get-TransportFingerprint 'sync' $Root.ToLowerInvariant()).Substring(0,16)
+    $task=((Get-TransportIdentity).Name+' config sync ')+(Get-TransportFingerprint 'sync' $Root.ToLowerInvariant()).Substring(0,16)
     $exists=(Get-TaskState $task).exists
     if($exists){Disable-ScheduledTask -TaskName $task -ErrorAction Stop|Out-Null}
     # Stop the whole old wscript/PowerShell/preflight tree before the scheduler can orphan its children.

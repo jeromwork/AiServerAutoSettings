@@ -1,7 +1,7 @@
 ﻿[CmdletBinding(DefaultParameterSetName='Snapshot')]
 param(
  [Parameter(ParameterSetName='Snapshot')][string]$Label='снимок',
- [Alias('Home')][string]$NetHome=([IO.Path]::Combine([string]$env:LOCALAPPDATA, 'RemoteAgents')),
+ [Alias('Home')][string]$NetHome=([IO.Path]::Combine([string]$env:LOCALAPPDATA, $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'}))),
  [string]$Out=([IO.Path]::Combine([string]$env:USERPROFILE, 'Desktop/RemoteAgents-проверка-сети')),
  [Parameter(Mandatory=$true,ParameterSetName='Compare')][string[]]$Compare,
  [ValidateRange(1,168)][int]$EventHours=2,

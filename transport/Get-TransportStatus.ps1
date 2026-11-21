@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
-param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA 'RemoteAgents'))
+param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'})))
 . (Join-Path $PSScriptRoot 'Transport.Common.ps1')
 try{
     $s=Read-TransportJson (Join-Path $TransportHome 'status/transport.json');$age=([DateTime]::UtcNow-(Convert-TransportUtc $s.updatedAt)).TotalSeconds

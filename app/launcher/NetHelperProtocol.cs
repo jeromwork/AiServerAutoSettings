@@ -9,7 +9,7 @@ namespace RemoteAgents.Launcher
     internal static class NetHelperProtocol
     {
         internal const int MaxMessageBytes = 64 * 1024;
-        internal const string PipeName = "RemoteAgentsNet";
+        internal static readonly string PipeName = Identity.Current.PipeName;
         internal const string BadRequest = "{\"ok\":false,\"error\":\"bad-request\"}";
         internal static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -38,6 +38,7 @@ namespace RemoteAgents.Launcher
                     if (map.ContainsKey("after") && (Json.Get(map, "after") is string || Json.Get(map, "after") is bool || !ulong.TryParse(Json.Str(map, "after"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out after))) return false;
                     if (map.ContainsKey("max") && (Json.Get(map, "max") is string || Json.Get(map, "max") is bool || !int.TryParse(Json.Str(map, "max"), out max) || max < 1 || max > 40000)) return false;
                 } else if (value == "lan.apply") {
+                    if (!Identity.Current.LanEnabled) return false;
                     LanTunNetwork.Parse(map);
                 } else if (map.Count != 1) return false;
                 command = value; return true;

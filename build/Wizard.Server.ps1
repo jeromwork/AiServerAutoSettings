@@ -2,7 +2,7 @@
 # setup-vps-ssh.ps1 creates the OpenSSH key and profile; the wizard supplies a one-use in-memory askpass.
 function Write-WizardProgress([string]$Text) {
     if(-not $script:WizardProgressFile){return}
-    $mutex=New-Object Threading.Mutex($false,('Global\RemoteAgentsProgress-'+(Get-TransportFingerprint 'progress' ([IO.Path]::GetFullPath($script:WizardProgressFile).ToLowerInvariant()))))
+    $mutex=New-Object Threading.Mutex($false,(('Global\'+(Get-TransportIdentity).Name+'Progress-')+(Get-TransportFingerprint 'progress' ([IO.Path]::GetFullPath($script:WizardProgressFile).ToLowerInvariant()))))
     $locked=$false
     try{
         try{$locked=$mutex.WaitOne(5000)}catch [Threading.AbandonedMutexException]{$locked=$true}

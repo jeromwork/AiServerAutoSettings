@@ -30,6 +30,7 @@ namespace RemoteAgents.Launcher
         long lastTrayClick = -SystemInformation.DoubleClickTime - 1L;
         ConfigWindow mainWindow;
         DiskExplorerController diskExplorer;
+        WindowsIntegration.UpdateListener updateListener;
         WindowModel window;
         readonly ConfigSyncSchedule syncSchedule = new ConfigSyncSchedule();
         bool syncRunning, accountResuming, serverHealthRunning, syncTaskRetired, syncTaskRetiring;
@@ -86,6 +87,9 @@ namespace RemoteAgents.Launcher
             }
             readyForCommands = true;
             timer.Tick += (s, e) => Tick(); timer.Start();
+            updateListener = new WindowsIntegration.UpdateListener(sid, () => {
+                try { dispatch.BeginInvoke(new Action(() => { if (!closing) CheckUpdates(); })); } catch (InvalidOperationException) { }
+            });
             // The folder choice keeps applying after its window closed; the tray reports the result.
             BackgroundWork.Disk.Changed += () => { try { dispatch.BeginInvoke(new Action(DiskFinished)); } catch (InvalidOperationException) { } };
             dispatch.BeginInvoke(new Action(() => {
@@ -220,6 +224,7 @@ namespace RemoteAgents.Launcher
         // follows the installs itself (short status call every 15 s) and connects a saved Happier key.
         async void CheckOperations()
         {
+            if (!Identity.Current.HappierEnabled) return;
             if (operationChecking || closing) return; operationChecking = true; nextOperationCheck = DateTime.UtcNow.AddSeconds(15);
             try {
                 var state = ServerOperations.Load(home); var list = ServerOperations.FromState(state);
@@ -320,6 +325,7 @@ namespace RemoteAgents.Launcher
         bool openingHappier;
         async void OpenHappier()
         {
+            if (!Identity.Current.HappierEnabled) return;
             if (openingHappier) return;
             openingHappier = true;
             try {
@@ -493,6 +499,7 @@ namespace RemoteAgents.Launcher
         // Only the installed program does it: an isolated --home (tests, smoke runs) must not touch this computer's Explorer settings.
         void StartLegacyDiskCleanup()
         {
+            if (!Identity.Current.DiskEnabled) return;
             if (closing || engine.Current.Length == 0) return;
             if (!Path.GetFullPath(home).Equals(Path.GetFullPath(Program.DefaultHome), StringComparison.OrdinalIgnoreCase)) return;
             if (diskExplorer != null) return;
@@ -506,6 +513,7 @@ namespace RemoteAgents.Launcher
         // The Disk root in Explorer: the local REST monitor supplies folder icons and shell commands.
         void OpenDisk()
         {
+            if (!Identity.Current.DiskEnabled) return;
             string root = ConfigProfile.DiskRoot(ConfigProfile.Load(home));
             if (Directory.Exists(root)) { Open(root); return; }
             MessageBox.Show(mainWindow, "Папка Диска ещё не создана: " + root + "\r\nДиск устанавливается вместе с настройкой сервера («Настройки» → «Дополнительно» → «Редактор конфига» → «Применить»). Папки сервера принимайте в Syncthing Tray.", Product.Name);
@@ -587,6 +595,7 @@ namespace RemoteAgents.Launcher
 
         async void SetBridge(bool enabled)
         {
+            if (!Identity.Current.BridgeEnabled) return;
             if (!AllowMutation()) return;
             actionBusy = bridgeActionBusy = true; bridgeActionWanted = enabled; bridgeError = "";
             var monitor = runtimes.FirstOrDefault(r => r.Definition.Name == "control");
@@ -622,6 +631,7 @@ namespace RemoteAgents.Launcher
         string TransportScript(string name) { return Path.Combine(engine.Folder(engine.Current), "transport", name); }
         void EnableRuntime(ComponentRuntime runtime, bool enabled)
         {
+            if (!Identity.Current.AllowsComponent(runtime.Definition.Name)) return;
             if (enabled && runtime.Definition.Elevated) {
                 using (var task = new ElevatedTask(home, runtime.Definition.Name)) if (!task.Registered) {
                     if (MessageBox.Show("Компонент «" + runtime.Definition.Title + "» требует прав администратора. Сейчас Windows запросит разрешение создать задачу планировщика с наивысшими правами. Лаунчер продолжит работать с обычными правами. Создать задачу?", "RemoteAgents", MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -677,7 +687,7 @@ namespace RemoteAgents.Launcher
                 }
                 cleaning = legacyVpnCleaning = true; RefreshMain();
                 string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
-                string arguments = Files.Arguments(new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", TransportScript("Vpn.Tun.ps1"), "-Home", home, "-Cleanup" });
+                string arguments = Files.Arguments(new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", TransportScript("Vpn.Tun.ps1"), "-Home", home, "-Cleanup", "-Instance", Identity.Current.IsTest ? "Test" : "Main" });
                 await Task.Run(() => {
                     using (var process = Process.Start(new ProcessStartInfo(exe, arguments) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden })) {
                         process.WaitForExit(); if (process.ExitCode != 0) throw new IOException();
@@ -709,7 +719,7 @@ namespace RemoteAgents.Launcher
                 var options = new System.Collections.Generic.Dictionary<string, object>(Json.Map(Json.Get(config.Data, "vpn")));
                 // Intent/interface names are not part of the privileged command.
                 options = options.Where(p => new[] { "address", "excludeCidrs", "directDomains", "dnsServer", "checkUrl", "probeAddress" }.Contains(p.Key)).ToDictionary(p => p.Key, p => p.Value);
-                options["socksPort"] = Json.Int(Json.Map(Json.Get(transport, "helper")), "vpnInPort", Json.Int(Json.Map(Json.Get(config.Data, "transport")), "vpnInPort", 17881));
+                options["socksPort"] = Json.Int(Json.Map(Json.Get(transport, "helper")), "vpnInPort", Json.Int(Json.Map(Json.Get(config.Data, "transport")), "vpnInPort", Identity.Current.Ports["vpnInPort"]));
                 log.Write("vpn.on.request att=" + att + " socksPort=" + options["socksPort"]);
                 var requestWatch = System.Diagnostics.Stopwatch.StartNew();
                 var status = await netHelper.VpnOn(VpnTun.Read(options));
@@ -935,6 +945,7 @@ namespace RemoteAgents.Launcher
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
         void StopManagedComponents()
         {
+            if (Identity.Current.IsTest) return;
             if (definition == null) return;
             string bundle = engine.Folder(engine.Current);
             string helper = Path.Combine(bundle, "build", "Setup.Common.ps1");
@@ -957,7 +968,7 @@ namespace RemoteAgents.Launcher
         {
             if (closing) return;
             bool preserveVpn = RestartRequested && keepVpnOnRestart;
-            closing = true; timer.Stop(); stop.Cancel(); BackgroundWork.Disk.Stop();
+            closing = true; if (updateListener != null) updateListener.Dispose(); timer.Stop(); stop.Cancel(); BackgroundWork.Disk.Stop();
             if (diskExplorer != null) { diskExplorer.Dispose(); diskExplorer.Wait(3500); }
             if (mainWindow != null && !mainWindow.IsDisposed) mainWindow.Unload();
             lock (pipeGate) { if (server != null) server.Dispose(); }

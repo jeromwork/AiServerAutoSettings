@@ -19,9 +19,9 @@ namespace RemoteAgents.Launcher
         // NetHelperVersionTests (LanTests in app/launcher/tests/run.sh --full) checks the version/source SHA-256 pin.
         // It detects source changes without a pin update, but cannot decide whether HelperVersion must increase.
         // Reviewers must bump HelperVersion for every change to installed service behavior, then update the pin.
-        internal const string HelperVersion = "11";
-        internal const string ServiceName = "RemoteAgentsNet";
-        internal const string DisplayName = "RemoteAgents: локальные сети и VPN";
+        internal const string HelperVersion = "12";
+        internal static readonly string ServiceName = Identity.Current.ServiceName;
+        internal static readonly string DisplayName = Identity.Current.Name + ": локальные сети и VPN";
         internal static bool NeedsInstall(string installed)
         { int version; return !int.TryParse((installed ?? "").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out version) || version < int.Parse(HelperVersion, CultureInfo.InvariantCulture); }
         // The service EXE is compatible by HelperVersion, not by the launcher's changing OTA hash.
@@ -29,7 +29,7 @@ namespace RemoteAgents.Launcher
         internal static bool ImagesMatch(string directory, string expectedTransportHash)
         {
             try {
-                return File.Exists(Path.Combine(directory, "RemoteAgents.exe")) &&
+                return File.Exists(Path.Combine(directory, Product.ExeName)) &&
                     Files.Hash(Path.Combine(directory, "sing-box.exe")) == expectedTransportHash;
             } catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
@@ -55,8 +55,8 @@ namespace RemoteAgents.Launcher
         }
         internal static string[] FailureArguments() { return new[] { "failure", ServiceName, "reset=", "60", "actions=", "" }; }
 #if !PORTABLE_TEST
-        internal static string InstallDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RemoteAgents", "Helper"); } }
-        internal static string DataDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "RemoteAgents", "Helper"); } }
+        internal static string InstallDirectory { get { return Identity.Current.HelperInstallDirectory; } }
+        internal static string DataDirectory { get { return Identity.Current.HelperDataDirectory; } }
         internal static string InstalledVersion { get { try { return File.ReadAllText(Path.Combine(InstallDirectory, "version.txt")).Trim(); } catch { return ""; } } }
         internal static bool IsCurrent { get { return !NeedsInstall(InstalledVersion) && Exists() && ImagesMatch(InstallDirectory, PinnedTransport.ExpectedHash); } }
         internal static bool IsAdministrator { get { using (var identity = WindowsIdentity.GetCurrent()) return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator); } }
@@ -80,6 +80,7 @@ namespace RemoteAgents.Launcher
         {
             if (!IsAdministrator) return 5;
             string home = Path.GetFullPath(Program.Option(args, "--home") ?? throw new ArgumentException("Нет home"));
+            Identity.Current.ValidateHome(home);
             string sid = new SecurityIdentifier(ValidateSid(Program.Option(args, "--owner-sid"))).Value;
             // The unprivileged client names its installed bundle, never a path in a pipe command.
             string bundle = Path.GetFullPath(Program.Option(args, "--helper-bundle") ?? throw new ArgumentException("Нет бандла"));
@@ -88,9 +89,9 @@ namespace RemoteAgents.Launcher
             SecureDirectory(InstallDirectory); SecureDirectory(DataDirectory);
             string version = Path.Combine(InstallDirectory, "version.txt");
             if (File.Exists(version)) File.Delete(version); // A failed installation must never claim this version.
-            CopyImage(Program.Exe, Path.Combine(InstallDirectory, "RemoteAgents.exe"));
+            CopyImage(Program.Exe, Path.Combine(InstallDirectory, Product.ExeName));
             CopyImage(() => File.WriteAllBytes(Path.Combine(InstallDirectory, "sing-box.exe"), image));
-            Sc(CreateArguments(Path.Combine(InstallDirectory, "RemoteAgents.exe"), home, sid, existing));
+            Sc(CreateArguments(Path.Combine(InstallDirectory, Product.ExeName), home, sid, existing));
             Sc(new[] { "sdset", ServiceName, ServiceSddl(sid) });
             Sc(FailureArguments());
             // SYSTEM/Administrators can write; Users can only read the executable and marker.
@@ -107,8 +108,11 @@ namespace RemoteAgents.Launcher
             if (Path.GetFullPath(Program.Exe).StartsWith(InstallDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new IOException("Удалите помощник из основной программы");
             StopService();
             if (Exists()) Sc(new[] { "delete", ServiceName });
+            // The instance owns only this reserved task prefix, never another product's tasks.
+            RunSystem(@"WindowsPowerShell\v1.0\powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference='Stop'; Get-ScheduledTask | Where-Object { $_.TaskName -like '" + Identity.Current.TransportTaskPrefix + "*' -or $_.TaskName -like '" + Identity.Current.Name + " settings rollback *' } | ForEach-Object { Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }" }, 20000);
             RemoveNrpt();
-            try { WindowsLanHosts.RemoveBlock(); } catch { /* A busy hosts file must not block removal; the block only maps private LAN names. */ }
+            try { if (Identity.Current.LanEnabled) WindowsLanHosts.RemoveBlock(); } catch { /* A busy hosts file must not block removal; the block only maps private LAN names. */ }
             // Run this command from the program's EXE, never the service image being removed.
             DeleteDirectory(InstallDirectory); DeleteDirectory(DataDirectory);
             return 0;
@@ -177,6 +181,7 @@ namespace RemoteAgents.Launcher
         static void Sc(string[] args) { RunSystem("sc.exe", args, 20000); }
         internal static void RemoveNrpt()
         {
+            if (!Identity.Current.LanEnabled) return;
             RunSystem(@"WindowsPowerShell\v1.0\powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; Get-DnsClientNrptRule | Where-Object { $_.Comment -like 'RemoteAgents:*' } | Remove-DnsClientNrptRule -Force" }, 5000);
         }
         static void RunSystem(string name, string[] args, int timeout)

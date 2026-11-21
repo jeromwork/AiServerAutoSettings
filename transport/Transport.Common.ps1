@@ -1,5 +1,23 @@
 ﻿#requires -Version 5.1
 $ErrorActionPreference='Stop'
+# RA_INSTANCE is set by the immutable EXE identity before any child is started.
+function Get-TransportIdentity {
+    if($env:RA_INSTANCE -and $env:RA_INSTANCE -cnotin @('Main','Test')){throw 'Unknown RA_INSTANCE'}
+    $test=$env:RA_INSTANCE -ceq 'Test'
+    $name=if($test){'RemoteAgentsTest'}else{'RemoteAgents'}
+    $prefix=if($test){'RATest-'}else{'RemoteAgents-'}
+    [pscustomobject]@{Name=$name;ExeName=($name+'.exe');IsTest=$test;AdapterPrefix=$prefix;LanAdapter=($prefix+'LAN');VpnAdapter=($prefix+'VPN');TunAdapter=($prefix+'TUN');TaskPrefix=($prefix+'TUN-');PasswordPipePrefix=($name+'.Password.');ConfigMutexPrefix=('Global\'+$name+'Config-');TransportMutexPrefix=('Global\'+$name+'Transport-');HelperSocksMutexPrefix=('Global\'+$name+'HelperSocks-');LogMutexPrefix=('Local\'+$name+'-log-')}
+}
+# WMI detached launches do not inherit the step process environment; pass an explicit block.
+function Get-TransportChildEnvironment($Config) {
+    $variables=@{}
+    foreach($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()){$variables[[string]$entry.Key]=[string]$entry.Value}
+    $identity=Get-TransportIdentity
+    $variables['RA_INSTANCE']=$(if($identity.IsTest){'Test'}else{'Main'})
+    $variables.Remove('RA_TRANSPORT_DIAG')
+    if($identity.IsTest -and $Config.transport.diag -is [string] -and -not [string]::IsNullOrWhiteSpace($Config.transport.diag) -and -not $Config.transport.diag.Contains([string][char]0)){$variables['RA_TRANSPORT_DIAG']=$Config.transport.diag}
+    foreach($key in $variables.Keys){$key+'='+$variables[$key]}
+}
 function Test-ProductVpnEnabled {
     [bool](Read-TransportJson (Join-Path $PSScriptRoot 'product-features.json')).vpnEnabled
 }
@@ -168,7 +186,7 @@ function Write-RaLogFile([string]$Dir,[string]$Stream,[string]$Line) {
     # BOM только при создании файла; ротация .1…5 при 2 МБ; ошибки записи наружу не идут.
     $mutex=$null;$held=$false
     try{
-        try{$mutex=New-Object Threading.Mutex($false,'Local\RemoteAgents-log-'+$Stream);$held=$mutex.WaitOne(200)}catch [Threading.AbandonedMutexException]{$held=$true}catch{$mutex=$null}
+        try{$mutex=New-Object Threading.Mutex($false,((Get-TransportIdentity).LogMutexPrefix+$Stream));$held=$mutex.WaitOne(200)}catch [Threading.AbandonedMutexException]{$held=$true}catch{$mutex=$null}
         [void][IO.Directory]::CreateDirectory($Dir)
         $path=Join-Path $Dir ($Stream+'.log');$utf8=New-Object Text.UTF8Encoding($false)
         $bytes=$utf8.GetBytes($Line+"`n")
@@ -318,7 +336,7 @@ function New-TransportRouteOptions($Route,$Profile,[string]$ProxyExecutable='',[
             $a+=@($h.options)
             $pipe=[string]$hop.passwordPipe
             if($pipe){
-                if($pipe -notmatch '\ARemoteAgents\.Password\.[0-9a-f]{32}\z' -or -not $ProxyExecutable -or $ProxyExecutable.Contains('"')){throw 'Некорректный канал пароля промежуточного сервера'}
+                if($pipe -notmatch ('\A'+[regex]::Escape((Get-TransportIdentity).PasswordPipePrefix)+'[0-9a-f]{32}\z') -or -not $ProxyExecutable -or $ProxyExecutable.Contains('"')){throw 'Некорректный канал пароля промежуточного сервера'}
                 $a=$a|ForEach-Object {if($_ -eq 'BatchMode=yes'){'BatchMode=no'}else{$_}}
                 $a+=@('-o','NumberOfPasswordPrompts=1','-o','PreferredAuthentications=password,keyboard-interactive','-o','KbdInteractiveAuthentication=yes','-o','PubkeyAuthentication=no')
             }
@@ -346,17 +364,19 @@ function Get-TransportSavedRouteOptions([string]$Root,$Profile) {
         # Старый ProxyCommand в профиле мог запомнить прежний порт нашего SOCKS.
         $Profile=Copy-TransportObject $Profile;$Profile.PSObject.Properties.Remove('routeProxyCommand')
     }
-    New-TransportRouteOptions $route $Profile (Join-Path $Root 'RemoteAgents.exe')
+    New-TransportRouteOptions $route $Profile (Join-Path $Root (Get-TransportIdentity).ExeName)
 }
 function Get-TransportRouteOverlay($Route,[string]$Root) {
     if(-not $Route -or $Route.used -eq 'direct'){return $null}
     $copy=Copy-TransportObject $Route
-    if($copy.used -eq 'proxy'){$copy|Add-Member -Force proxyExecutable (Join-Path $Root 'RemoteAgents.exe')}
+    if($copy.used -eq 'proxy'){$copy|Add-Member -Force proxyExecutable (Join-Path $Root (Get-TransportIdentity).ExeName)}
     return $copy
 }
 # Настроенные значения отделены от состояния: выбор порта не меняет ревизию config.json.
 function Get-TransportPortDefaults {
-    @{sshPort=2222;channelSocksPort=2223;channelSshAddress='127.0.0.2';syncPort=22001;lanProxyPort=17880;vpnInPort=17881;probePortBase=26000;socksPortBase=28000;apiPort=29090}
+    $ports=@{sshPort=2222;channelSocksPort=2223;channelSshAddress='127.0.0.2';syncPort=22001;lanProxyPort=17880;vpnInPort=17881;probePortBase=26000;socksPortBase=28000;apiPort=29090}
+    if((Get-TransportIdentity).IsTest){foreach($key in @($ports.Keys)){if($key -ne 'channelSshAddress'){$ports[$key]=[int]$ports[$key]+100}};$ports.channelSshAddress='127.0.0.3'}
+    $ports
 }
 function Get-TransportConfiguredPorts($Transport,$Profile) {
     $ports=[ordered]@{};$defaults=Get-TransportPortDefaults
@@ -512,6 +532,7 @@ function Resolve-TransportPorts([string]$Root,$Settings,[int]$ProbeCount,[int]$S
 
 # The paste profile is desired state; older/manual installations can keep this in config.happier.
 function Get-TransportLocalWeb($Config) {
+    if((Get-TransportIdentity).IsTest){return [pscustomobject]@{enabled=$false;available=$false;port=0;serverPort=0;conflict=$null}}
     $h=$Config.happier
     if($Config.profile.happier -and $Config.profile.happier.PSObject.Properties['localWeb']){$h=$Config.profile.happier}
     if(-not $h -or -not $h.PSObject.Properties['localWeb']){return [pscustomobject]@{enabled=$false;available=$false;port=0;serverPort=0;conflict=$null}}
@@ -561,7 +582,7 @@ function Assert-LanContains([string]$Address,$Subnets) {
 }
 function Get-TransportLan($Config) {
     $subnets=@();$domains=@();$dnsServers=@();$networks=@();$probeHost='';$probePort=0;$names=@{}
-    foreach($item in @($Config.profile.lan)){
+    foreach($item in @($Config.profile.lan|Where-Object {-not (Get-TransportIdentity).IsTest})){
         if(-not $item){continue}
         $name=[string]$item.name
         if($names.ContainsKey($name)){throw 'lan: имена сетей повторяются'};$names[$name]=$true
@@ -712,7 +733,7 @@ function Get-TransportCandidates($Settings,[string]$Root) {
     $route=$t.serverRoute
     if($route -and $route.used -ne 'direct' -and -not $p.routeProxyCommand){
         try{
-        $proxyExe=[string]$route.proxyExecutable;if(-not $proxyExe){$proxyExe=Join-Path $Root 'RemoteAgents.exe'}
+        $proxyExe=[string]$route.proxyExecutable;if(-not $proxyExe){$proxyExe=Join-Path $Root (Get-TransportIdentity).ExeName}
         $routeOptions=@(New-TransportRouteOptions $route $p $proxyExe)
         if($route.used -eq 'hop'){
             if(-not $o.openSsh -and -not @($Settings.Channel.outbounds|Where-Object {$_.type -eq 'vless'}).Count){throw 'Для выбранного промежуточного сервера включите OpenSSH в настройках связи'}
@@ -857,7 +878,7 @@ function Get-TransportCandidates($Settings,[string]$Root) {
         try{
         if(-not $o.openSsh){throw 'Для выбранного локального прокси включите OpenSSH в настройках связи'}
         $port=[int]$o.socksPortBase+$tunnels.Count;$tag='openssh-proxy'
-        $proxyExe=[string]$route.proxyExecutable;if(-not $proxyExe){$proxyExe=Join-Path $Root 'RemoteAgents.exe'}
+        $proxyExe=[string]$route.proxyExecutable;if(-not $proxyExe){$proxyExe=Join-Path $Root (Get-TransportIdentity).ExeName}
         $routeOptions=@(New-TransportRouteOptions $route $p $proxyExe)
         $a=@(Get-TransportSshArguments $p (Get-TransportServerPort $p))|ForEach-Object {if($_ -eq 'ProxyCommand=none'){$routeOptions[1]}else{$_}}
         $a+=@('-N','-o','ExitOnForwardFailure=yes','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=2','-D',('127.0.0.1:'+$port))
@@ -928,7 +949,7 @@ function New-TransportConfig($Settings,$Paths,[string]$Secret,[string]$DefaultTa
     if($sync.Count -and ([int]$sync[0].override_port -lt 1 -or [int]$sync[0].override_port -gt 65535)){throw 'Неверный порт Syncthing канала'}
     $in=@();$rules=@();$ports=@{}
     $targets=New-Object Collections.ArrayList;[void]$targets.Add(@('ssh',[int]$o.sshPort,(Get-TransportServerPort $Settings.Profile)))
-    if($sync.Count){[void]$targets.Add(@('sync',[int]$o.syncPort,[int]$sync[0].override_port))}
+    if($sync.Count -and -not (Get-TransportIdentity).IsTest){[void]$targets.Add(@('sync',[int]$o.syncPort,[int]$sync[0].override_port))}
     $local=Get-TransportValue $Settings 'LocalWeb' $null
     if($local -and $local.enabled -and $local.available){[void]$targets.Add(@('happier-web',[int]$local.port,[int]$local.serverPort))}
     # Channel first (config.transport.channelFirst): a loopback SOCKS entry to the server's sshd through the active path,
@@ -1002,7 +1023,7 @@ function Get-TransportSecret([string]$Root) {
 function Get-TransportHelperSecret([string]$Root) {
     if(-not $Root){throw 'Не задан Home для секрета помощника'}
     $file=Join-Path $Root 'state/helper-socks.json'
-    $mutex=New-Object Threading.Mutex($false,('Global\RemoteAgentsHelperSocks-'+(Get-TransportFingerprint 'helper' (Get-TransportHome $Root).ToLowerInvariant())));$locked=$false
+    $mutex=New-Object Threading.Mutex($false,((Get-TransportIdentity).HelperSocksMutexPrefix+(Get-TransportFingerprint 'helper' (Get-TransportHome $Root).ToLowerInvariant())));$locked=$false
     try{
         try{$locked=$mutex.WaitOne(5000)}catch [Threading.AbandonedMutexException]{$locked=$true}
         if(-not $locked){throw 'Секрет помощника занят'}
@@ -1287,11 +1308,11 @@ function Test-TransportConfigFile([string]$Exe,[string]$File) {
 
 function Get-VpnOptions($Settings) {
     $v=Get-TransportValue $Settings 'Vpn' $null
-    $defaults=@{enabled=$false;excludeCidrs=@();interfaceName='RemoteAgents-TUN';address=@('172.31.255.1/30','fdfe:7261::1/126');probeAddress='198.18.0.1';checkUrl='https://example.com/';dnsServer='1.1.1.1'}
+    $defaults=@{enabled=$false;excludeCidrs=@();interfaceName=(Get-TransportIdentity).TunAdapter;address=@('172.31.255.1/30','fdfe:7261::1/126');probeAddress='198.18.0.1';checkUrl='https://example.com/';dnsServer='1.1.1.1'}
     $result=@{};foreach($key in $defaults.Keys){$result[$key]=Get-TransportValue $v $key $defaults[$key]}
     if(-not (Test-ProductVpnEnabled)){$result.enabled=$false}
     if($result.enabled -isnot [bool]){throw 'vpn.enabled должен быть boolean'}
-    if($result.interfaceName -notmatch '^RemoteAgents-[a-zA-Z0-9_-]{1,32}$'){throw 'Неверное имя нашего TUN'}
+    if($result.interfaceName -notmatch ('^'+[regex]::Escape((Get-TransportIdentity).AdapterPrefix)+'[a-zA-Z0-9_-]{1,32}$')){throw 'Неверное имя нашего TUN'}
     $uri=$null;if(-not [Uri]::TryCreate($result.checkUrl,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -ne 'https'){throw 'vpn.checkUrl должен быть HTTPS'}
     if($uri.HostNameType -ne [UriHostNameType]::Dns){throw 'vpn.checkUrl должен содержать домен для проверки защищённого DNS'}
     foreach($cidr in @($result.address)+@($result.excludeCidrs)){Assert-VpnCidr $cidr}
@@ -1334,7 +1355,7 @@ function Write-VpnStatus([string]$Root,[bool]$Ok,[bool]$Enabled,[string]$State,$
 }
 function Set-VpnEnabled([string]$Root,[bool]$Enabled) {
     $Enabled=$Enabled -and (Test-ProductVpnEnabled)
-    $mutex=New-Object Threading.Mutex($false,('Global\RemoteAgentsConfig-'+(Get-TransportFingerprint 'config' (Get-TransportHome $Root).ToLowerInvariant())));$locked=$false
+    $mutex=New-Object Threading.Mutex($false,((Get-TransportIdentity).ConfigMutexPrefix+(Get-TransportFingerprint 'config' (Get-TransportHome $Root).ToLowerInvariant())));$locked=$false
     try{
         try{$locked=$mutex.WaitOne(5000)}catch [Threading.AbandonedMutexException]{$locked=$true};if(-not $locked){throw 'Конфиг занят'}
         $file=Join-Path $Root 'config.json';$config=Read-TransportJson $file
@@ -1355,7 +1376,7 @@ function Save-TransportOwner([string]$Root,[string]$Component,$Child,[string]$Ex
 }
 function Get-VpnTaskNames([string]$Root) {
     $id=(Get-TransportFingerprint 'vpn' (Get-TransportHome $Root).ToLowerInvariant()).Substring(0,16)
-    @{Worker=('RemoteAgents-TUN-'+$id);Rollback=('RemoteAgents-TUN-Rollback-'+$id)}
+    @{Worker=((Get-TransportIdentity).TaskPrefix+$id);Rollback=((Get-TransportIdentity).TaskPrefix+'Rollback-'+$id)}
 }
 function Assert-VpnTunRoute([string]$Address,[int]$InterfaceIndex) {
     $routes=@(Find-NetRoute -RemoteIPAddress $Address -ErrorAction Stop|Where-Object {$_.DestinationPrefix})

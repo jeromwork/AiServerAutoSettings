@@ -46,7 +46,7 @@ namespace RemoteAgents.Launcher
         }
         internal static string KnownLabel(string name) { return Label(name); }
         static bool Match(string text, string pattern) { return Regex.IsMatch(text ?? "", pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
-        static bool Own(string name) { return (name ?? "").StartsWith("RemoteAgents-", StringComparison.OrdinalIgnoreCase); }
+        static bool Own(string name) { return (name ?? "").StartsWith(Identity.Current.AdapterPrefix, StringComparison.OrdinalIgnoreCase); }
         static bool Transition(string text) { return Match(text, "Teredo|ISATAP|6to4|IP-HTTPS"); }
         static bool Loopback(string text) { return Match(text, "Loopback"); }
         static bool VirtualAdapter(Dictionary<string, object> a)

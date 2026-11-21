@@ -32,6 +32,7 @@ namespace RemoteAgents.Launcher
         internal static void CleanupLegacyRun(string home)
         {
             using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) {
+                if (Identity.Current.IsTest) return;
                 string command = Convert.ToString(key.GetValue("RemoteVPN", ""));
                 if (command.IndexOf(Path.Combine(home, "RemoteVPN.exe"), StringComparison.OrdinalIgnoreCase) >= 0) key.DeleteValue("RemoteVPN", false);
             }

@@ -42,7 +42,7 @@ namespace RemoteAgents.Launcher
         internal LogShipper(string logsDir, string stateDir, ILogSender sender, Action<LogLevel, string, string[]> log, string device, string host, string version, Func<DateTime> utcNow = null)
         {
             this.logsDir = logsDir; cursorFile = Path.Combine(stateDir, "log-ship.json"); this.sender = sender; this.log = log;
-            this.device = string.IsNullOrWhiteSpace(device) ? "unknown" : device; this.host = host; this.version = version; this.utcNow = utcNow ?? (() => DateTime.UtcNow);
+            this.device = Identity.Current.LogDevice(string.IsNullOrWhiteSpace(device) ? "unknown" : device); this.host = host; this.version = version; this.utcNow = utcNow ?? (() => DateTime.UtcNow);
             nextAt = this.utcNow().AddSeconds(15);
         }
         internal int FailureCount { get { return failures; } }

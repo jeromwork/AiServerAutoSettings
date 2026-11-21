@@ -20,7 +20,8 @@
     "interfaceName": {
       "type": "string",
       "default": "RemoteAgents-TUN",
-      "pattern": "^RemoteAgents-[a-zA-Z0-9_-]{1,32}$"
+      "pattern": "^(RemoteAgents|RATest)-[a-zA-Z0-9_-]{1,32}$",
+      "$comment": "Main default shown; Test defaults to RATest-TUN. Runtime only accepts the current instance prefix."
     },
     "address": {
       "type": "array",

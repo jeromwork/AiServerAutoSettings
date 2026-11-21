@@ -22,7 +22,7 @@ namespace RemoteAgents.Launcher
             using (var stream = typeof(Product).Assembly.GetManifestResourceStream("RemoteAgents.ProductFeatures.json"))
             using (var reader = new StreamReader(stream)) return Json.Bool(Json.Map(Json.Parse(reader.ReadToEnd())), "vpnEnabled");
         }
-        public static string Name { get { return "RemoteAgents"; } }
+        public static string Name { get { return Identity.Current.Name; } }
         public static string ExeName { get { return Name + ".exe"; } }
         public static string BundleDirectory { get { return "bundle"; } }
         public static string StatusName { get { return "launcher.json"; } }
@@ -198,7 +198,7 @@ namespace RemoteAgents.Launcher
         Configuration(Dictionary<string, object> data) { Data = data; }
         public static Configuration ForUpdate(string json) { return new Configuration(new Dictionary<string, object> { { "update", Json.Parse(json) } }); }
         public Dictionary<string, object> Update { get { return Json.Map(Json.Get(Data, "update")); } }
-        public bool Enabled(Component c) { var map = Json.Map(Json.Get(Data, "components")); return Json.Bool(Json.Map(Json.Get(map, c.Name)), "enabled", c.Default); }
+        public bool Enabled(Component c) { var map = Json.Map(Json.Get(Data, "components")); return Identity.Current.AllowsComponent(c.Name) && Json.Bool(Json.Map(Json.Get(map, c.Name)), "enabled", c.Default); }
         // Required fields are the component's setup contract, independent of enabled intent.
         public bool Wanted(Component c)
         { return (Product.VpnEnabled || c.Name != "vpn") && Enabled(c) && Ready(Data,c.RequiredConfig); }
@@ -247,7 +247,7 @@ namespace RemoteAgents.Launcher
             public Lease(string path) {
                 string fingerprint;
                 using (var sha = SHA256.Create()) fingerprint = BitConverter.ToString(sha.ComputeHash(Files.Utf8.GetBytes("CONFIG\n" + System.IO.Path.GetDirectoryName(path).ToLowerInvariant()))).Replace("-", "").ToLowerInvariant();
-                mutex = new System.Threading.Mutex(false, "Global\\RemoteAgentsConfig-" + fingerprint);
+                mutex = new System.Threading.Mutex(false, Identity.Current.ConfigMutexPrefix + fingerprint);
                 bool owned; try { owned = mutex.WaitOne(5000); } catch (System.Threading.AbandonedMutexException) { owned = true; }
                 if (!owned) { mutex.Dispose(); throw new IOException("Конфиг занят"); }
             }

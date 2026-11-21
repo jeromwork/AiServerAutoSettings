@@ -37,6 +37,7 @@ namespace RemoteAgents.Launcher
 
         internal static Task<string> ResolveAsync(Dictionary<string, object> config, Dictionary<string, object> account, string home = null)
         {
+            if (!Identity.Current.HappierEnabled) return Task.FromResult("");
             string local = LocalUrl(config), cloud = CloudUrl(config, account);
             if (local.Length == 0) return Task.FromResult(cloud);
             // WebRequest is available in net48. The worker and abort timer bound headers AND a slow response body.

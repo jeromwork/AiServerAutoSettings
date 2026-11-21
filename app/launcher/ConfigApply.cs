@@ -68,6 +68,7 @@ namespace RemoteAgents.Launcher
         // Is the section described in the desired profile? Bridge and Disk also follow the server by default.
         internal static bool Present(Dictionary<string, object> p, string s)
         {
+            if (!Identity.Current.AllowsSection(s)) return false;
             var vpn = Json.Map(Json.Get(p, "vpn"));
             switch (s) {
                 case Bootstrap: return Json.Map(Json.Get(vpn, "bootstrap")).ContainsKey("channel"); // a public catalog alone needs no channel first
@@ -85,6 +86,7 @@ namespace RemoteAgents.Launcher
         // profile with a server describes the Disk too. components.disk.enabled = false opts out.
         internal static bool DiskDescribed(Dictionary<string, object> p)
         {
+            if (!Identity.Current.DiskEnabled) return false;
             var component = Json.Map(Json.Get(Json.Map(Json.Get(p, "components")), "disk"));
             if (component.ContainsKey("enabled") && !Json.Bool(component, "enabled", true)) return false;
             return p.ContainsKey("server") || p.ContainsKey("disk");
@@ -236,7 +238,7 @@ namespace RemoteAgents.Launcher
         internal static async Task<Dictionary<string, SectionOutcome>> Execute(IList<string> plan, Func<string, CancellationToken, Task<SectionOutcome>> run,
             Action<string, SectionState, string> report, CancellationToken token)
         {
-            plan = plan.Where(s => Product.VpnEnabled || s != ConfigSections.Vpn).ToList();
+            plan = plan.Where(s => Identity.Current.AllowsSection(s) && (Product.VpnEnabled || s != ConfigSections.Vpn)).ToList();
             var outcomes = new ConcurrentDictionary<string, SectionOutcome>();
             foreach (string s in plan) report(s, SectionState.Waiting, "в очереди");
             Func<string, Task<bool>> one = async s => {
@@ -297,6 +299,8 @@ namespace RemoteAgents.Launcher
     {
         internal static Dictionary<string, object> Run(string home, string bundle, string action, object request, CancellationToken token, Action<string> progress = null)
         {
+            if (Identity.Current.IsTest && new[] { "Bridge", "RollbackBridge", "Disk", "DiskNavPane", "Account", "AccountList", "ResumeAccount", "Lan", "LanRemove" }.Contains(action))
+                throw new InvalidOperationException("Компонент отключён в тестовой сборке");
             if (action == "Vpn" && !Product.VpnEnabled)
                 return new Dictionary<string, object> { { "ok", true }, { "enabled", false }, { "summary", "VPN отключено в этой версии" } };
             string requestFile = Path.Combine(home, "state", "wizard-request-" + Guid.NewGuid().ToString("N") + ".json"), output = requestFile + ".out", live = requestFile + ".progress";
@@ -369,7 +373,7 @@ namespace RemoteAgents.Launcher
         // (RemoteDisk\base.txt) wins over the configured disk.base, which only becomes real after the Disk section ran;
         // without both it is %USERPROFILE%\Disk. «installed» is a seam for tests.
         internal static string InstalledDiskBase()
-        { return Files.ReadLine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RemoteDisk", "base.txt")); }
+        { return Files.ReadLine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Identity.Current.DiskHomeName, "base.txt")); }
         internal static string DefaultDiskBase()
         { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Disk"); }
         internal static string DiskRoot(Dictionary<string, object> profile, string installed = null)
@@ -385,7 +389,7 @@ namespace RemoteAgents.Launcher
                 Json.Write(AppliedFile(home), new Dictionary<string, object> { { "schema", 1 }, { "sections", all.ToDictionary(p => p.Key, p => (object)p.Value) } });
             }
         }
-        internal static string DeviceName(Dictionary<string, object> profile) { return Json.Str(Json.Map(Json.Get(profile, "device")), "name").Trim(); }
+        internal static string DeviceName(Dictionary<string, object> profile) { return Identity.Current.LogDevice(Json.Str(Json.Map(Json.Get(profile, "device")), "name").Trim()); }
         internal static Dictionary<string, object> WithDeviceName(Dictionary<string, object> profile, string name)
         {
             var p = new Dictionary<string, object>(profile); var device = new Dictionary<string, object>(Json.Map(Json.Get(p, "device")));
@@ -925,6 +929,7 @@ namespace RemoteAgents.Launcher
         }
         SectionOutcome RunSection(string s, CancellationToken token)
         {
+            if (!Identity.Current.AllowsSection(s)) throw new InvalidOperationException("Компонент отключён в тестовой сборке");
             if (s == ConfigSections.Disk && !DiskStillCurrent()) return DiskApplyWait.Superseded();
             var p = ConfigProfile.Load(home); var config = new Configuration(home).Data; string hash = ConfigSections.Hash(p, s);
             // «·» lines are the detailed trace (each SSH run, probes): journal only, the row keeps the current step.

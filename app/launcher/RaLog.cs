@@ -128,7 +128,7 @@ namespace RemoteAgents.Launcher
             lock (gate) {
                 Mutex mutex = null; bool held = false;
                 try {
-                    try { mutex = new Mutex(false, "Local\\RemoteAgents-log-" + stream); held = mutex.WaitOne(200); }
+                    try { mutex = new Mutex(false, Identity.Current.LogMutexPrefix + stream); held = mutex.WaitOne(200); }
                     catch (AbandonedMutexException) { held = true; }
                     catch { mutex = null; }
                     string pending = "";

@@ -11,6 +11,7 @@ namespace RemoteAgents.Launcher
         internal bool HasKey, Visible;
         internal static HappierAccountModel From(Dictionary<string, object> config, Func<string, bool> hasSecret)
         {
+            if (!Identity.Current.HappierEnabled) return new HappierAccountModel();
             var profile = Json.Map(Json.Get(config, "profile"));
             var h = Json.Map(Json.Get(profile, "happier"));
             var saved = Json.Map(Json.Get(config, "happier"));

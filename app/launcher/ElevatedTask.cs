@@ -23,7 +23,7 @@ namespace RemoteAgents.Launcher
         public void Register()
         {
             if (name == "vpn" && !Product.VpnEnabled) return;
-            string target = Path.Combine(home, "RemoteAgents.exe");
+            string target = Path.Combine(home, Product.ExeName);
             if (!File.Exists(target)) throw new IOException("Сначала установите лаунчер");
             string xml = Path.Combine(directory, name + ".task.xml");
             const string ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
@@ -66,7 +66,7 @@ namespace RemoteAgents.Launcher
             var c = BundleDefinition.Load(bundle).Components.Single(x => x.Name == name && x.Elevated);
             var request = Json.Read(Path.Combine(directory, name + ".request.json"));
             using (var parent = Process.GetProcessById(Json.Int(request, "pid", 0))) {
-                if (parent.StartTime.ToUniversalTime().Ticks.ToString() != Json.Str(request, "startedTicks") || !parent.MainModule.FileName.Equals(Path.Combine(home, "RemoteAgents.exe"), StringComparison.OrdinalIgnoreCase)) return 1;
+                if (parent.StartTime.ToUniversalTime().Ticks.ToString() != Json.Str(request, "startedTicks") || !parent.MainModule.FileName.Equals(Path.Combine(home, Product.ExeName), StringComparison.OrdinalIgnoreCase)) return 1;
                 Func<string, string> expand = s => Environment.ExpandEnvironmentVariables(s.Replace("{bundle}", bundle).Replace("{home}", home).Replace("{pid}", parent.Id.ToString()));
                 using (var job = new NativeJob()) using (var child = job.Start(expand(c.Exe), c.Args.Select(expand).ToArray(), expand(c.Cwd))) {
                     while (!parent.HasExited && !child.WaitForExit(250) && !File.Exists(Path.Combine(directory, name + ".stop"))) { }

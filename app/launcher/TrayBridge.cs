@@ -15,6 +15,7 @@ namespace RemoteAgents.Launcher
         // components.control.enabled; with no control key at all the bridge counts as on.
         internal static bool Enabled(Dictionary<string, object> config)
         {
+            if (!Identity.Current.BridgeEnabled) return false;
             var bridge = Json.Map(Json.Get(config, "bridge"));
             if (Json.Get(bridge, "enabled") is bool) return Json.Bool(bridge, "enabled");
             var control = Json.Map(Json.Get(Json.Map(Json.Get(config, "components")), "control"));

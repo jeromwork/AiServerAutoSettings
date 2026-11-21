@@ -47,6 +47,7 @@ namespace RemoteAgents.Launcher
         // iconPath is the program's icon exported as a .ico file. Without it the items fall back to the program file's own icon.
         internal void Register(string exePath, string root, IEnumerable<DiskFolderState> folders, string launcherHome = null, string iconPath = null)
         {
+            if (!Identity.Current.DiskEnabled) return;
             dirty = false;
             if (!SafePath(exePath) || !SafePath(root) || (launcherHome != null && !SafePath(launcherHome)) || (iconPath != null && !SafePath(iconPath))) throw new ArgumentException("Недопустимый путь оформления Проводника");
             var rows = folders.Where(f => SafePath(f.Path) && IsChild(f.Path, Plain(root))).ToArray();
@@ -87,7 +88,7 @@ namespace RemoteAgents.Launcher
         { string trimmed = path.TrimEnd('\\', '/'); return trimmed.Length == 0 ? path : trimmed.Length == 2 && trimmed[1] == ':' ? trimmed + "\\" : trimmed; }
         static bool IsChild(string path, string root)
         { int cut = path.LastIndexOfAny(new[] { '\\', '/' }); return cut > 0 && string.Equals(Plain(path.Substring(0, cut + 1)), root, StringComparison.OrdinalIgnoreCase); }
-        internal void Cleanup() { dirty = false; foreach (string action in Actions) Remove(Prefix + action); if (dirty) changed(); }
+        internal void Cleanup() { if (!Identity.Current.DiskEnabled) return; dirty = false; foreach (string action in Actions) Remove(Prefix + action); if (dirty) changed(); }
         void Set(string key, string name, string value) { if (store.Read(key, name) != value) { store.Write(key, name, value); dirty = true; } }
         void Remove(string key) { if (store.Exists(key) && store.Read(key, "RemoteAgentsOwner") == DiskExplorerService.Owner) { store.DeleteTree(key); dirty = true; } }
         static bool SafePath(string path) { return !string.IsNullOrWhiteSpace(path) && path.IndexOfAny(new[] { '"', '\r', '\n', '\0' }) < 0; }

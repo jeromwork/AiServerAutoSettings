@@ -1,5 +1,8 @@
 using System;
 using System.ComponentModel;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -20,8 +23,18 @@ namespace RemoteAgents.Launcher
             if (!SetInformationJobObject(handle, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits)))) { var error = new Win32Exception(); Dispose(); throw error; }
         }
         static readonly object inheritGate = new object();
-        public Process Start(string exe, string[] args, string cwd)
-        { return StartCore(exe, args, cwd, new StartupInfo { cb = Marshal.SizeOf(typeof(StartupInfo)) }, false); }
+        public Process Start(string exe, string[] args, string cwd, IDictionary<string, string> environment = null)
+        { return StartCore(exe, args, cwd, new StartupInfo { cb = Marshal.SizeOf(typeof(StartupInfo)) }, false, environment); }
+        // A private environment block avoids changing concurrent children or the launcher's environment.
+        internal static string EnvironmentBlock(IDictionary<string, string> overrides)
+        {
+            var values = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DictionaryEntry item in Environment.GetEnvironmentVariables()) values[(string)item.Key] = (string)item.Value;
+            foreach (var item in overrides) {
+                if (item.Value == null) values.Remove(item.Key); else values[item.Key] = item.Value;
+            }
+            return string.Join("\0", values.Select(p => p.Key + "=" + p.Value)) + "\0\0";
+        }
         public Process StartRedirected(string exe, string[] args, string cwd, string output)
         {
             // Inheritable handles exist only while this lock is held; parallel commands cannot
@@ -60,11 +73,11 @@ namespace RemoteAgents.Launcher
             if (file == new IntPtr(-1)) throw new Win32Exception();
             return file;
         }
-        Process StartCore(string exe, string[] args, string cwd, StartupInfo startup, bool inherit)
+        Process StartCore(string exe, string[] args, string cwd, StartupInfo startup, bool inherit, IDictionary<string, string> environment = null)
         {
             exe = Files.Executable(exe); ProcessInfo info;
             bool pinned = false, initialized = false;
-            IntPtr attributes = IntPtr.Zero, jobs = IntPtr.Zero, handles = IntPtr.Zero;
+            IntPtr attributes = IntPtr.Zero, jobs = IntPtr.Zero, handles = IntPtr.Zero, environmentBlock = IntPtr.Zero;
             try {
                 // Keep the native handle valid while building the attribute list, even
                 // when the independent fail-open lease disposes this Job concurrently.
@@ -91,7 +104,9 @@ namespace RemoteAgents.Launcher
                 var extended = new StartupInfoEx { Startup = startup, Attributes = attributes };
                 // CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT.
                 // No unowned child exists, even if this process is killed inside CreateProcess.
-                if (!CreateProcess(null, new StringBuilder(Files.Quote(exe) + " " + Files.Arguments(args)), IntPtr.Zero, IntPtr.Zero, inherit, 0x08080004, IntPtr.Zero, cwd, ref extended, out info)) throw new Win32Exception();
+                if (environment != null) environmentBlock = Marshal.StringToHGlobalUni(EnvironmentBlock(environment));
+                if (!CreateProcess(null, new StringBuilder(Files.Quote(exe) + " " + Files.Arguments(args)), IntPtr.Zero, IntPtr.Zero, inherit,
+                    0x08080004u | (environment != null ? 0x400u : 0u), environmentBlock, cwd, ref extended, out info)) throw new Win32Exception();
                 Process process = null;
                 try {
                     if (Volatile.Read(ref disposed) != 0) throw new ObjectDisposedException("NativeJob");
@@ -102,7 +117,7 @@ namespace RemoteAgents.Launcher
                 finally { CloseHandle(info.thread); CloseHandle(info.process); }
             } finally {
                 if (initialized) DeleteProcThreadAttributeList(attributes);
-                foreach (var memory in new[] { attributes, jobs, handles }) if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
+                foreach (var memory in new[] { attributes, jobs, handles, environmentBlock }) if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
                 if (pinned) handle.DangerousRelease();
             }
         }

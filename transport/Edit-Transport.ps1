@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 [CmdletBinding(DefaultParameterSetName='List')]
-param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA 'RemoteAgents'),
+param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'})),
     [Parameter(ParameterSetName='List')][switch]$List,
     [Parameter(Mandatory=$true,ParameterSetName='Entry')][string]$AddEntry,
     [Parameter(Mandatory=$true,ParameterSetName='Relay')][string]$AddRelay,
@@ -18,7 +18,7 @@ param([Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA 'Remote
     [Parameter(ParameterSetName='Entry')][string[]]$Kinds=@())
 . (Join-Path $PSScriptRoot 'Transport.Common.ps1')
 # Межпроцессная блокировка предотвращает потерю двух одновременных команд трея.
-$root=(Get-TransportHome $TransportHome);$mutex=New-Object Threading.Mutex($false,('Global\RemoteAgentsConfig-'+(Get-TransportFingerprint 'config' $root.ToLowerInvariant())));$locked=$false
+$root=(Get-TransportHome $TransportHome);$mutex=New-Object Threading.Mutex($false,((Get-TransportIdentity).ConfigMutexPrefix+(Get-TransportFingerprint 'config' $root.ToLowerInvariant())));$locked=$false
 try{
     try{$locked=$mutex.WaitOne(5000)}catch [Threading.AbandonedMutexException]{$locked=$true};if(-not $locked){throw 'Конфиг занят'}
     $file=Join-Path $root 'config.json';$config=Read-TransportJson $file;$t=$config.transport;if(-not $t){throw 'Нет transport'}

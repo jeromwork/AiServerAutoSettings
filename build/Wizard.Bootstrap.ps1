@@ -232,7 +232,7 @@ function Start-WizardBootstrap([string]$Root,[string]$Bundle,$Request,[int]$Time
 # A daemon already running for this Home (an earlier installation, maybe older code) holds the per-Home mutex,
 # so a new one would exit at once. Ask it to stop (state/transport.stop, read by the daemon) and wait for the mutex.
 function Stop-WizardOldTransport([string]$Root) {
-    $name='Global\RemoteAgentsTransport-'+(Get-TransportFingerprint 'local' ((Get-TransportHome $Root).ToLowerInvariant()))
+    $name=(Get-TransportIdentity).TransportMutexPrefix+(Get-TransportFingerprint 'local' ((Get-TransportHome $Root).ToLowerInvariant()))
     $mutex=New-Object Threading.Mutex($false,$name);$stop=Join-Path $Root 'state/transport.stop'
     try{
         $free=$false;try{$free=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$free=$true}

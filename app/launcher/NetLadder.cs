@@ -141,14 +141,14 @@ namespace RemoteAgents.Launcher
         internal static Entry[] Entries(System.Collections.Generic.Dictionary<string, object> transport, bool vpnOn, bool channelFirst = false)
         {
             var ports = Json.Map(Json.Get(transport, "ports"));
-            var list = new List<Entry> { new Entry { Name = "ssh", Host = "127.0.0.1", Port = Port(ports, "sshPort", 2222) } };
+            var list = new List<Entry> { new Entry { Name = "ssh", Host = "127.0.0.1", Port = Port(ports, "sshPort", Identity.Current.Ports["sshPort"]) } };
             if (channelFirst) {
-                list.Add(new Entry { Name = "channel-ssh", Host = Host(ports, "channelSshAddress", "127.0.0.2"), Port = Port(ports, "serverPort", 22) });
-                list.Add(new Entry { Name = "channel-socks", Host = "127.0.0.1", Port = Port(ports, "channelSocksPort", 2223) });
+                list.Add(new Entry { Name = "channel-ssh", Host = Host(ports, "channelSshAddress", Identity.Current.ChannelSshAddress), Port = Port(ports, "serverPort", 22) });
+                list.Add(new Entry { Name = "channel-socks", Host = "127.0.0.1", Port = Port(ports, "channelSocksPort", Identity.Current.Ports["channelSocksPort"]) });
             }
-            if (vpnOn) list.Add(new Entry { Name = "vpn-in", Host = "127.0.0.1", Port = Port(ports, "vpnInPort", 17881) });
+            if (vpnOn) list.Add(new Entry { Name = "vpn-in", Host = "127.0.0.1", Port = Port(ports, "vpnInPort", Identity.Current.Ports["vpnInPort"]) });
             var web = Json.Map(Json.Get(transport, "localWeb"));
-            if (Json.Bool(web, "enabled") && Json.Bool(web, "available") && Port(web, "port", 0) > 0)
+            if (Identity.Current.HappierEnabled && Json.Bool(web, "enabled") && Json.Bool(web, "available") && Port(web, "port", 0) > 0)
                 list.Add(new Entry { Name = "happier-web", Host = "127.0.0.1", Port = Port(web, "port", 0) });
             return list.ToArray();
         }

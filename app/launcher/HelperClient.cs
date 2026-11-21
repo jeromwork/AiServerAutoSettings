@@ -77,6 +77,7 @@ namespace RemoteAgents.Launcher
         internal bool Installed { get { return NetHelperInstall.InstalledVersion.Length > 0; } }
         internal void UpdateLan(Dictionary<string, object> config, Dictionary<string, object> transport)
         {
+            if (!Identity.Current.LanEnabled) return;
             try {
                 var request = LanTunNetwork.Request(Json.Map(Json.Get(config, "profile")), Json.Int(Json.Map(Json.Get(transport, "helper")), "lanInPort", 0));
                 // Wait for the effective port; never guess it from a default or send invalid input.
@@ -86,6 +87,7 @@ namespace RemoteAgents.Launcher
         }
         internal Dictionary<string, object> LanStatus(Dictionary<string, object> config)
         {
+            if (!Identity.Current.LanEnabled) return new Dictionary<string, object> { { "enabled", false } };
             lock (gate) {
                 if (Connected && lanState.Count > 0 && (DateTime.UtcNow - lanUpdated).TotalSeconds <= 15) return lanState;
                 try {
@@ -214,7 +216,7 @@ namespace RemoteAgents.Launcher
         {
             if (disposed) return;
             if (notice == null || notice.IsDisposed) {
-                notice = new Form { Text = "RemoteAgents — сетевой помощник", ClientSize = new Size(510, 155), StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, AutoScaleMode = AutoScaleMode.Dpi };
+                notice = new Form { Text = Product.Name + " — сетевой помощник", ClientSize = new Size(510, 155), StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, AutoScaleMode = AutoScaleMode.Dpi };
                 summary = new Label { Location = new Point(16, 16), Size = new Size(478, 78) };
                 install = new Button { Location = new Point(260, 108), Size = new Size(234, 30) };
                 install.Click += async (s, e) => {
@@ -267,7 +269,7 @@ namespace RemoteAgents.Launcher
         }
         internal static void UninstallElevated()
         {
-            if (!NetHelperInstall.Exists() && !Directory.Exists(NetHelperInstall.InstallDirectory) && !Directory.Exists(NetHelperInstall.DataDirectory)) return;
+            if (!Identity.Current.IsTest && !NetHelperInstall.Exists() && !Directory.Exists(NetHelperInstall.InstallDirectory) && !Directory.Exists(NetHelperInstall.DataDirectory)) return;
             int code = NetHelperInstall.IsAdministrator ? NetHelperInstall.Uninstall() : Elevated(new[] { "--net-helper-uninstall" });
             if (code != 0) throw new IOException("Сетевой помощник не удалён");
         }

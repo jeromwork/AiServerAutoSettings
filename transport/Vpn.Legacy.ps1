@@ -4,16 +4,16 @@ function Get-VpnLegacySnapshot {
     [pscustomobject]@{
         Adapters=@(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
         Processes=@(Get-CimInstance Win32_Process -ErrorAction Stop)
-        Tasks=@(Get-ScheduledTask -ErrorAction Stop | Where-Object {$_.TaskName -like 'RemoteAgents-TUN-*'})
+        Tasks=@(Get-ScheduledTask -ErrorAction Stop | Where-Object {$_.TaskName -like ((Get-TransportIdentity).TaskPrefix+'*')})
     }
 }
 function Get-VpnLegacyInterfaces([string]$Root) {
-    'RemoteAgents-TUN'
+    (Get-TransportIdentity).TunAdapter
     try {
         $config=Read-TransportJson (Join-Path $Root 'config.json')
         $name=[string]$config.vpn.interfaceName
         # Keep the ownership contract of Get-VpnOptions; never accept Happ/OpenVPN names.
-        if($name -match '^RemoteAgents-[a-zA-Z0-9_-]{1,32}$' -and $name -ne 'RemoteAgents-TUN'){$name}
+        if($name -match ('^'+[regex]::Escape((Get-TransportIdentity).AdapterPrefix)+'[a-zA-Z0-9_-]{1,32}$') -and $name -ne (Get-TransportIdentity).TunAdapter){$name}
     }catch{}
 }
 function Test-VpnLegacyProcess([string]$Root,$Process) {
@@ -32,7 +32,7 @@ function Find-VpnRemnants([string]$Root,$Snapshot) {
     $names=@(Get-VpnLegacyInterfaces $Root)
     $adapters=@($Snapshot.Adapters | Where-Object {$_.Name -in $names})
     $processes=@($Snapshot.Processes | Where-Object {Test-VpnLegacyProcess $Root $_})
-    $tasks=@($Snapshot.Tasks | Where-Object {$_.TaskName -like 'RemoteAgents-TUN-*'})
+    $tasks=@($Snapshot.Tasks | Where-Object {$_.TaskName -like ((Get-TransportIdentity).TaskPrefix+'*')})
     @{found=($adapters.Count -gt 0 -or $processes.Count -gt 0 -or $tasks.Count -gt 0);adapters=$adapters;processes=$processes;tasks=$tasks}
 }
 function Remove-VpnLegacyAdapter($Adapter) {

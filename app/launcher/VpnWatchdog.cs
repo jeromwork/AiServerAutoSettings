@@ -8,7 +8,7 @@ namespace RemoteAgents.Launcher
     // Transport evidence is status only; it never grants or revokes the core lifetime.
     internal sealed class VpnWatchdog
     {
-        internal const string OwnerMutex = @"Global\RemoteAgents-VpnHost";
+        internal const string OwnerMutex = InstanceIdentity.VpnHost;
         internal const int ProbeTimeoutMs = 3000, PollMs = 50;
         internal static bool TransportReady(Dictionary<string, object> status, DateTime now, string tag = null)
         {

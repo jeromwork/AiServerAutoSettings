@@ -29,7 +29,7 @@ namespace RemoteAgents.Launcher
         internal static UpdateEnvironment TryReserve()
         {
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            var lease = new UpdateEnvironment(Path.Combine(local, "RemoteAgents", "environment"), "Global\\RemoteAgents.Environment." + WindowsIdentity.GetCurrent().User.Value);
+            var lease = new UpdateEnvironment(Path.Combine(local, Identity.Current.Name, "environment"), Identity.Current.EnvironmentMutexPrefix + WindowsIdentity.GetCurrent().User.Value);
             if (!lease.Enter()) { lease.mutex.Dispose(); return null; }
             bool reserved = false;
             try {

@@ -5,7 +5,7 @@
 #   -Mode probe-loopback  which loopback address can be used for port 53 while Happ is on
 param(
     [ValidateSet('check','probe-loopback')][string]$Mode = 'check',
-    [string]$Home_ = (Join-Path $env:LOCALAPPDATA 'RemoteAgents'),
+    [string]$Home_ = (Join-Path $env:LOCALAPPDATA $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'})),
     [string]$Name = 'portal.eastclinic.ru',
     [string]$Ip = '192.168.88.167',
     [string]$ClinicDns = '192.168.88.11',
@@ -167,7 +167,8 @@ function Test-TcpConnect([string]$Addr, [int]$Port, [int]$Ms = 3000) {
 }
 
 function Get-TunIp {
-    $a = Get-NetIPAddress -InterfaceAlias 'RemoteAgents-LAN' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+    . (Join-Path $PSScriptRoot 'Transport.Common.ps1')
+    $a = Get-NetIPAddress -InterfaceAlias (Get-TransportIdentity).LanAdapter -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($a) { [string]$a.IPAddress }
 }
 

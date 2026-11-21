@@ -21,7 +21,7 @@ namespace RemoteAgents.Launcher
                 .Where(path => Path.GetFileName(path) != "NetHelperSetup.cs")
                 .Select(path => "app/launcher/" + Path.GetFileName(path));
             return service.Concat(new[] {
-                "app/launcher/Data.cs", "app/launcher/EntryPoint.cs", "app/launcher/NativeJob.cs",
+                "app/launcher/Identity.cs", "app/launcher/WindowsIntegration.cs", "app/launcher/Data.cs", "app/launcher/EntryPoint.cs", "app/launcher/NativeJob.cs",
                 "app/launcher/PinnedTransport.cs", "app/launcher/Program.cs", "app/launcher/StatusView.cs",
                 "app/launcher/TickFailureLog.cs", "app/launcher/TrayMenuModel.cs", "app/launcher/RaLog.cs", "app/launcher/LogMask.cs",
                 "app/launcher/RemoteAgents.Launcher.csproj", "build/bundle-binaries.json",
@@ -58,13 +58,18 @@ namespace RemoteAgents.Launcher
             throw new Exception("NetHelperVersion guard accepted " + scenario);
         }
 
-        internal static void Run([CallerFilePath] string caller = "")
+        internal static void CheckSources([CallerFilePath] string caller = "")
         {
             string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(caller), "../../.."));
             var pin = Json.Read(Path.Combine(root, "app", "launcher", "NetHelperSources.json"));
             string[] sources = Sources(root);
             string actual = Fingerprint(sources, path => File.ReadAllText(Path.Combine(root, path)));
             RequireMatch(NetHelperInstall.HelperVersion, actual, Json.Str(pin, "helperVersion"), Json.Str(pin, "sha256"));
+
+        }
+        internal static void Run([CallerFilePath] string caller = "")
+        {
+            CheckSources(caller);
 
             // Regression checks run in memory; the real source tree is never modified.
             var fixture = new Dictionary<string, string> { { "NetHelper.cs", "service\n" }, { "NetHelperProtocol.cs", "protocol\n" } };
@@ -80,7 +85,7 @@ namespace RemoteAgents.Launcher
             MustReject(() => RequireMatch("6", Fingerprint(names.Take(1), path => fixture[path]), "6", original), "a removed source");
             if (original != Fingerprint(names, path => "\uFEFF" + fixture[path].Replace("\n", "\r\n")))
                 throw new Exception("NetHelperVersion fingerprint depends on checkout line endings/BOM");
-            Console.WriteLine("PASS: NetHelperVersion source/version pin (" + sources.Length + " files), service/protocol mutation regressions");
+            Console.WriteLine("PASS: NetHelperVersion source/version pin (" + Sources(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(caller), "../../.."))).Length + " files), service/protocol mutation regressions");
         }
     }
 }

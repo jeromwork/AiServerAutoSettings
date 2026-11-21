@@ -5,8 +5,11 @@
     <StartupObject>RemoteAgents.Launcher.EntryPoint</StartupObject>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <UseWindowsForms>true</UseWindowsForms>
-    <ProductName>RemoteAgents</ProductName>
-    <AssemblyName>RemoteAgents</AssemblyName>
+    <Instance Condition="'$(Instance)' == ''">Main</Instance>
+    <ProductName Condition="'$(Instance)' == 'Main'">RemoteAgents</ProductName>
+    <ProductName Condition="'$(Instance)' == 'Test'">RemoteAgentsTest</ProductName>
+    <AssemblyName>$(ProductName)</AssemblyName>
+    <Product>$(ProductName)</Product>
     <RootNamespace>RemoteAgents.Launcher</RootNamespace>
     <LangVersion>7.3</LangVersion>
     <Version>1.6.0</Version>
@@ -17,6 +20,16 @@
     <DebugType>none</DebugType>
     <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
     <BundlePath Condition="'$(BundlePath)' == ''">$(MSBuildThisFileDirectory)../../build/out/initial-bundle.zip</BundlePath>
+  </PropertyGroup>
+  <PropertyGroup>
+    <DefineConstants Condition="'$(Instance)' == 'Test'">$(DefineConstants);INSTANCE_TEST</DefineConstants>
+  </PropertyGroup>
+  <Target Name="ValidateInstance" BeforeTargets="CoreCompile">
+    <Error Condition="'$(Instance)' != 'Main' And '$(Instance)' != 'Test'" Text="Unknown Instance: $(Instance)" />
+  </Target>
+  <PropertyGroup Condition="'$(Instance)' == 'Test'">
+    <IntermediateOutputPath>obj/$(Configuration)/instance-test/</IntermediateOutputPath>
+    <OutputPath>bin/$(Configuration)/instance-test/</OutputPath>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../build/bundle-binaries.json" LogicalName="RemoteAgents.BundleBinaries.json" />

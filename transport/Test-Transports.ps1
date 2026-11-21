@@ -18,7 +18,7 @@ param(
     [int]$SpeedSeconds=10,
     [string[]]$Only=@(),                        # проверить только эти пути (маски, например 'ws-*')
     [string]$OutFile='',
-    [Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA 'RemoteAgents')
+    [Alias('Home')][string]$TransportHome=(Join-Path $env:LOCALAPPDATA $(if($env:RA_INSTANCE -ceq 'Test'){'RemoteAgentsTest'}else{'RemoteAgents'}))
 )
 . (Join-Path $PSScriptRoot 'Transport.Common.ps1')
 $ErrorActionPreference='Stop'

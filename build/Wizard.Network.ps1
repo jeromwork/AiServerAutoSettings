@@ -10,7 +10,7 @@ $script:WizardNetDir='.local/share/remoteagents-net/server'
 if(-not $script:WizardNetBin){$script:WizardNetBin='/usr/local/lib/remoteagents'}
 function Read-WizardRelay([string]$Name) {
     # One line from the window's in-memory relay (current Windows user only); never stored.
-    if(-not $Name.StartsWith('RemoteAgents.Password.')){throw 'Неверный канал пароля'}
+    if(-not $Name.StartsWith((Get-TransportIdentity).PasswordPipePrefix)){throw 'Неверный канал пароля'}
     $pipe=New-Object IO.Pipes.NamedPipeClientStream('.',$Name,[IO.Pipes.PipeDirection]::In)
     try{$pipe.Connect(5000);$reader=New-Object IO.StreamReader($pipe,(New-Object Text.UTF8Encoding($false)));$line=$reader.ReadLine();if($null -eq $line){throw 'Пароль не получен'};return $line}finally{$pipe.Dispose()}
 }

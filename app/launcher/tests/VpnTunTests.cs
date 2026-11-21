@@ -261,7 +261,7 @@ namespace RemoteAgents.Launcher
             var strict = VpnTun.DnsPolicy(snapshot);
             var config = Json.Map(Json.Parse(Json.Encode(settings.Config("ra-helper", Convert.ToBase64String(new byte[32]), new[] { "198.51.100.7", "2001:db8::9" }, new[] { "192.168.77.0/24" }, snapshot, strict))));
             var tun = Json.Map(Json.Array(config["inbounds"])[0]);
-            Check(Json.Bool(tun, "auto_route") && Json.Bool(tun, "strict_route") && Json.Str(tun, "interface_name") == "RemoteAgents-VPN", "default TUN route and strict DNS policy");
+            Check(Json.Bool(tun, "auto_route") && Json.Bool(tun, "strict_route") && Json.Str(tun, "interface_name") == Identity.Main.VpnAdapter, "default TUN route and strict DNS policy");
             var exclusions = Json.Strings(tun["route_exclude_address"]);
             foreach (var cidr in new[] { "10.0.0.0/8", "203.0.113.0/24", "192.168.77.0/24", "192.168.9.0/24", "198.51.100.7/32", "2001:db8::9/128" }) Check(exclusions.Contains(cidr), "excluded " + cidr);
             var socks = Json.Map(Json.Array(config["outbounds"])[0]);
@@ -278,7 +278,7 @@ namespace RemoteAgents.Launcher
             Check(VpnTun.Conflict(Snapshot("OpenVPN", "TAP OpenVPN", "0.0.0.0/1", "128.0.0.0/1")).Length > 0, "OpenVPN split default conflicts");
             Check(VpnTun.Conflict(Snapshot("OpenVPN", "OpenVPN", "::/1", "8000::/1")).Length > 0, "IPv6 split default conflicts");
             Check(VpnTun.Conflict(Snapshot("Teredo", "Microsoft Teredo", "::/0")).Length == 0, "Teredo IPv6 default is ignored");
-            Check(VpnTun.Conflict(Snapshot("RemoteAgents-LAN", "Wintun", "0.0.0.0/0")).Length == 0, "our LAN is independent");
+            Check(VpnTun.Conflict(Snapshot(Identity.Main.LanAdapter, "Wintun", "0.0.0.0/0")).Length == 0, "our LAN is independent");
             var physical = Snapshot("Ethernet", "Physical", "0.0.0.0/0");
             Json.Map(Json.Array(physical["Adapters"])[0])["Virtual"] = false;
             Json.Map(Json.Array(physical["Adapters"])[0])["HardwareInterface"] = true;
