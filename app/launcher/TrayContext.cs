@@ -87,9 +87,11 @@ namespace RemoteAgents.Launcher
             }
             readyForCommands = true;
             timer.Tick += (s, e) => Tick(); timer.Start();
-            updateListener = new WindowsIntegration.UpdateListener(sid, () => {
-                try { dispatch.BeginInvoke(new Action(() => { if (!closing) CheckUpdates(); })); } catch (InvalidOperationException) { }
-            });
+            try {
+                updateListener = new WindowsIntegration.UpdateListener(sid, () => {
+                    try { dispatch.BeginInvoke(new Action(() => { if (!closing) CheckUpdates(); })); } catch (InvalidOperationException) { }
+                });
+            } catch (Exception error) { log.Write("update.listener.failed " + error.GetType().Name); }
             // The folder choice keeps applying after its window closed; the tray reports the result.
             BackgroundWork.Disk.Changed += () => { try { dispatch.BeginInvoke(new Action(DiskFinished)); } catch (InvalidOperationException) { } };
             dispatch.BeginInvoke(new Action(() => {

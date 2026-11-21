@@ -34,7 +34,7 @@ namespace RemoteAgents.Launcher
                     started = now;
                     if (Definition.Elevated) { elevated = new ElevatedTask(home, Definition.Name); elevated.Start(); }
                     else { job = new NativeJob(); process = job.Start(Expand(Definition.Exe), Definition.Args.Select(Expand).ToArray(), Expand(Definition.Cwd),
-                        Definition.Name == "transport" ? Identity.Current.TransportEnvironment(new Configuration(home).Data) : null); }
+                        Definition.Name == "transport" ? Identity.Current.TransportEnvironment(() => new Configuration(home).Data) : null); }
                     log.Write("component." + Definition.Name + ".start");
                 } catch { if (elevated != null) elevated.Dispose(); elevated = null; if (job != null) job.Dispose(); job = null; process = null; next = now.AddSeconds(delay); delay = Math.Min(60, delay * 2); log.Write("component." + Definition.Name + ".start.failed"); }
             }

@@ -71,10 +71,28 @@ namespace RemoteAgents.Launcher
                 foreach (string section in new[] { "disk", "bridge", "account", "lan" }) Check(!test.AllowsSection(section) && main.AllowsSection(section), "section gate " + section);
                 Check(test.AllowsComponent("transport") && test.AllowsComponent("vpn"), "Test transport and VPN enabled");
                 Check(test.LogDevice("original") == "Ноут-TEST" && main.LogDevice("original") == "original", "log device");
+                var namedProfile = new Dictionary<string, object> { { "device", new Dictionary<string, object> { { "name", "  Рабочий компьютер  " } } } };
+                Check(ConfigProfile.DeviceName(namedProfile) == "Рабочий компьютер", "profile device name preserved in both builds");
+                var shipper = new LogShipper("unused", "unused", null, null, ConfigProfile.DeviceName(namedProfile), "host", "1", () => DateTime.MinValue);
+                Check((string)typeof(LogShipper).GetField("device", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(shipper) ==
+                    (Identity.Current.IsTest ? "Ноут-TEST" : "Рабочий компьютер"), "only log shipping substitutes Test device name");
+                string[] taskArgs = null; int taskCalls = 0;
+                NetHelperInstall.RemoveInstanceTasks(args => { taskCalls++; taskArgs = args; });
+                Check(taskCalls == (Identity.Current.IsTest ? 1 : 0), "Main uninstall never enumerates or removes scheduled tasks");
+                if (Identity.Current.IsTest) {
+                    Check(taskArgs.Take(3).SequenceEqual(new[] { "-NoProfile", "-NonInteractive", "-Command" }) && taskArgs.Length == 4, "Test uninstall PowerShell arguments");
+                    Check(taskArgs[3].Contains("-like 'RATest-TUN-*'") && taskArgs[3].Contains("-like 'RemoteAgentsTest settings rollback *'") &&
+                        !taskArgs[3].Contains("RemoteAgents-TUN-") && !taskArgs[3].Contains("'RemoteAgents settings rollback "), "Test uninstall selects only Test tasks");
+                }
                 Check(Product.Name == Identity.Current.Name && Product.ExeName == Identity.Current.ExeName && NetHelperInstall.ServiceName == Identity.Current.ServiceName && NetHelperProtocol.PipeName == Identity.Current.PipeName, "consumers use build identity");
                 Check(VpnTun.InterfaceName == Identity.Current.VpnAdapter && LanTun.InterfaceName == Identity.Current.LanAdapter, "adapter consumers");
                 Check(NetPorts.Entries(new Dictionary<string, object>(), false, true).Single(p => p.Name == "channel-ssh").Host == Identity.Current.ChannelSshAddress, "probe channel address uses identity");
                 var diagConfig = new Dictionary<string, object> { { "transport", new Dictionary<string, object> { { "diag", "no-revision,gc-collect" } } } };
+                Check(main.TransportEnvironment(() => { throw new Exception("Main constructed Configuration"); })["RA_TRANSPORT_DIAG"] == null, "Main transport never invokes config factory");
+                int configReads = 0;
+                Check(test.TransportEnvironment(() => { configReads++; return diagConfig; })["RA_TRANSPORT_DIAG"] == "no-revision,gc-collect" && configReads == 1, "Test transport reads config once");
+                Check(Identity.Current.TransportEnvironment(() => { if (!Identity.Current.IsTest) throw new Exception("Main constructed Configuration"); return diagConfig; })["RA_INSTANCE"] ==
+                    (Identity.Current.IsTest ? "Test" : "Main"), "supervisor lazy config path follows build identity");
                 Check(main.TransportEnvironment(diagConfig)["RA_TRANSPORT_DIAG"] == null, "Main ignores transport.diag");
                 Check(test.TransportEnvironment(diagConfig)["RA_TRANSPORT_DIAG"] == "no-revision,gc-collect", "Test forwards transport.diag verbatim");
                 Check(main.TransportEnvironment(diagConfig)["RA_INSTANCE"] == "Main" && test.TransportEnvironment(diagConfig)["RA_INSTANCE"] == "Test", "child instance comes from build");

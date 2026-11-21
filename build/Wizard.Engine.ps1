@@ -47,10 +47,11 @@ function Start-WizardWorkingTransport([string]$Root,[string]$Bundle) {
         # job (as Start-SetupDetached does), hidden. Its diagnostics are logs/transport.log; the pipes are not captured.
         # Like the tray's own daemon (components.json -ParentPid), it is bound to the launcher (the step's RemoteAgents*.exe
         # ancestor) and ends with the program: an orphan daemon outlived a closed window on the owner's PC.
+        $ownerMask=if((Get-TransportIdentity).IsTest){'RemoteAgentsTest*.exe'}else{'RemoteAgents*.exe'}
         $owner=0;$id=$PID
         for($i=0;$i -lt 4 -and $id -gt 0;$i++){
             $self=Get-CimInstance Win32_Process -Filter ('ProcessId='+$id) -ErrorAction SilentlyContinue;if(-not $self){break};$id=[int]$self.ParentProcessId
-            $up=Get-CimInstance Win32_Process -Filter ('ProcessId='+$id) -ErrorAction SilentlyContinue;if($up -and $up.Name -ieq (Get-TransportIdentity).ExeName){$owner=$id;break}
+            $up=Get-CimInstance Win32_Process -Filter ('ProcessId='+$id) -ErrorAction SilentlyContinue;if($up -and $up.Name -like $ownerMask){$owner=$id;break}
         }
         $parts=@((Get-TransportPowerShell),'-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',(Join-Path $Bundle 'transport/Transport.Daemon.ps1'),'-Home',$Root)
         if($owner){$parts+=@('-ParentPid',[string]$owner)}

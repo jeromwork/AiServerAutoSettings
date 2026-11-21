@@ -46,20 +46,31 @@ try{
     $config.transport.diag="no-network$([char]0)RA_INSTANCE=Main"
     Assert-Identity (-not @((Get-TransportChildEnvironment $config)|Where-Object {$_ -like 'RA_TRANSPORT_DIAG=*'}).Count) 'NUL cannot inject child environment'
     # Only fakes below: inspect the WMI request without creating a Windows process or accessing a network.
-    function Get-CimInstance {param($ClassName,$Filter,$ErrorAction) [pscustomobject]@{ParentProcessId=1;Name=(Get-TransportIdentity).ExeName}}
+    function Get-CimInstance {param($ClassName,$Filter,$ErrorAction) [pscustomobject]@{ParentProcessId=1;Name=$script:ancestorName}}
     function New-CimInstance {param($ClassName,$Property,[switch]$ClientOnly) $Property}
-    function Invoke-CimMethod {param($ClassName,$MethodName,$Arguments) $script:startup=$Arguments.ProcessStartupInformation;[pscustomobject]@{ReturnValue=0;ProcessId=[int]::MaxValue}}
+    function Invoke-CimMethod {param($ClassName,$MethodName,$Arguments) $script:startup=$Arguments.ProcessStartupInformation;$script:commandLine=$Arguments.CommandLine;[pscustomobject]@{ReturnValue=0;ProcessId=[int]::MaxValue}}
     function Get-TransportPowerShell {'powershell.exe'}
     [void][IO.Directory]::CreateDirectory($root)
     [IO.File]::WriteAllText((Join-Path $root 'config.json'),'{"transport":{"diag":"no-network"}}')
     $env:OS='Windows_NT'
     foreach($instance in @('Main','Test')){
         $env:RA_INSTANCE=$instance
-        $daemon=Start-WizardWorkingTransport $root (Split-Path $PSScriptRoot -Parent)
-        Assert-Identity ($script:startup.EnvironmentVariables -ccontains ('RA_INSTANCE='+$instance)) ('WMI instance '+$instance)
-        if($instance -ceq 'Test'){Assert-Identity ($script:startup.EnvironmentVariables -ccontains 'RA_TRANSPORT_DIAG=no-network') 'WMI Test diagnostic'}
-        else{Assert-Identity (-not @($script:startup.EnvironmentVariables|Where-Object {$_ -like 'RA_TRANSPORT_DIAG=*'}).Count) 'WMI Main diagnostic removed'}
-        $daemon.Process.Dispose()
+        # Main keeps its historical broad mask, including versioned/renamed executables.
+        $owners=if($instance -ceq 'Main'){
+            @(@{Name='RemoteAgents.exe';Match=$true},@{Name='remoteagents-1.6.0.EXE';Match=$true},@{Name='RemoteAgentsTest-dev.exe';Match=$true},@{Name='other.exe';Match=$false})
+        }else{
+            @(@{Name='RemoteAgentsTest.exe';Match=$true},@{Name='remoteagentstest-dev.EXE';Match=$true},@{Name='RemoteAgents.exe';Match=$false},@{Name='RemoteAgents-dev.exe';Match=$false})
+        }
+        foreach($owner in $owners){
+            $script:ancestorName=$owner.Name
+            $daemon=Start-WizardWorkingTransport $root (Split-Path $PSScriptRoot -Parent)
+            Assert-Identity (($script:commandLine.Contains('-ParentPid')) -eq $owner.Match) ('WMI owner mask '+$instance+' '+$owner.Name)
+            if($owner.Match){Assert-Identity ($script:commandLine -match '-ParentPid"?\s+"?1"?(?:\s|$)') ('WMI parent PID '+$instance+' '+$owner.Name)}
+            Assert-Identity ($script:startup.EnvironmentVariables -ccontains ('RA_INSTANCE='+$instance)) ('WMI instance '+$instance)
+            if($instance -ceq 'Test'){Assert-Identity ($script:startup.EnvironmentVariables -ccontains 'RA_TRANSPORT_DIAG=no-network') 'WMI Test diagnostic'}
+            else{Assert-Identity (-not @($script:startup.EnvironmentVariables|Where-Object {$_ -like 'RA_TRANSPORT_DIAG=*'}).Count) 'WMI Main diagnostic removed'}
+            $daemon.Process.Dispose()
+        }
     }
     # Evaluate only the parameter/default-home preamble; none of Vpn.Tun's Windows operations run.
     $env:LOCALAPPDATA=$root

@@ -19,7 +19,7 @@ namespace RemoteAgents.Launcher
         // NetHelperVersionTests (LanTests in app/launcher/tests/run.sh --full) checks the version/source SHA-256 pin.
         // It detects source changes without a pin update, but cannot decide whether HelperVersion must increase.
         // Reviewers must bump HelperVersion for every change to installed service behavior, then update the pin.
-        internal const string HelperVersion = "12";
+        internal const string HelperVersion = "13";
         internal static readonly string ServiceName = Identity.Current.ServiceName;
         internal static readonly string DisplayName = Identity.Current.Name + ": локальные сети и VPN";
         internal static bool NeedsInstall(string installed)
@@ -54,6 +54,13 @@ namespace RemoteAgents.Launcher
             return new[] { existing ? "config" : "create", ServiceName, "binPath=", Files.Quote(exe) + " " + Files.Arguments(ServiceArguments(home, sid)), "start=", "demand", "obj=", "LocalSystem", "DisplayName=", DisplayName };
         }
         internal static string[] FailureArguments() { return new[] { "failure", ServiceName, "reset=", "60", "actions=", "" }; }
+        internal static void RemoveInstanceTasks(Action<string[]> run)
+        {
+            // Main's historical uninstall leaves scheduled tasks alone.
+            if (!Identity.Current.IsTest) return;
+            run(new[] { "-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference='Stop'; Get-ScheduledTask | Where-Object { $_.TaskName -like '" + Identity.Current.TransportTaskPrefix + "*' -or $_.TaskName -like '" + Identity.Current.Name + " settings rollback *' } | ForEach-Object { Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }" });
+        }
 #if !PORTABLE_TEST
         internal static string InstallDirectory { get { return Identity.Current.HelperInstallDirectory; } }
         internal static string DataDirectory { get { return Identity.Current.HelperDataDirectory; } }
@@ -108,9 +115,7 @@ namespace RemoteAgents.Launcher
             if (Path.GetFullPath(Program.Exe).StartsWith(InstallDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new IOException("Удалите помощник из основной программы");
             StopService();
             if (Exists()) Sc(new[] { "delete", ServiceName });
-            // The instance owns only this reserved task prefix, never another product's tasks.
-            RunSystem(@"WindowsPowerShell\v1.0\powershell.exe", new[] { "-NoProfile", "-NonInteractive", "-Command",
-                "$ErrorActionPreference='Stop'; Get-ScheduledTask | Where-Object { $_.TaskName -like '" + Identity.Current.TransportTaskPrefix + "*' -or $_.TaskName -like '" + Identity.Current.Name + " settings rollback *' } | ForEach-Object { Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }" }, 20000);
+            RemoveInstanceTasks(args => RunSystem(@"WindowsPowerShell\v1.0\powershell.exe", args, 20000));
             RemoveNrpt();
             try { if (Identity.Current.LanEnabled) WindowsLanHosts.RemoveBlock(); } catch { /* A busy hosts file must not block removal; the block only maps private LAN names. */ }
             // Run this command from the program's EXE, never the service image being removed.

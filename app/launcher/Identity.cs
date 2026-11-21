@@ -68,6 +68,9 @@ namespace RemoteAgents.Launcher
                     throw new InvalidDataException("Test cannot use Main home");
             }
         }
+        // Main must not construct Configuration: its constructor locks and may write defaults.
+        internal Dictionary<string, string> TransportEnvironment(Func<Dictionary<string, object>> readConfig)
+        { return TransportEnvironment(IsTest ? readConfig() : new Dictionary<string, object>()); }
         // Only Test forwards config.json transport.diag. Inherited diagnostics never select a mode.
         internal Dictionary<string, string> TransportEnvironment(Dictionary<string, object> config)
         {

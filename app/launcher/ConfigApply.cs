@@ -389,7 +389,7 @@ namespace RemoteAgents.Launcher
                 Json.Write(AppliedFile(home), new Dictionary<string, object> { { "schema", 1 }, { "sections", all.ToDictionary(p => p.Key, p => (object)p.Value) } });
             }
         }
-        internal static string DeviceName(Dictionary<string, object> profile) { return Identity.Current.LogDevice(Json.Str(Json.Map(Json.Get(profile, "device")), "name").Trim()); }
+        internal static string DeviceName(Dictionary<string, object> profile) { return Json.Str(Json.Map(Json.Get(profile, "device")), "name").Trim(); }
         internal static Dictionary<string, object> WithDeviceName(Dictionary<string, object> profile, string name)
         {
             var p = new Dictionary<string, object>(profile); var device = new Dictionary<string, object>(Json.Map(Json.Get(p, "device")));
