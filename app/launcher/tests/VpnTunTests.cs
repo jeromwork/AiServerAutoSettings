@@ -17,6 +17,9 @@ namespace RemoteAgents.Launcher
         // Focused executable: the default runs every VpnTun check, without unrelated suites.
         static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--vpn-core-exit-only") {
+                LoggingTests.CoreFailureChecks(); VpnReadyTests.Run(); MainScreenModelTests.Run(); NetHelperVersionTests.Run(); return 0;
+            }
             if (args.Length == 1 && args[0] == "--vpn-route-watch-only") { RouteWatchChecks(); RebindRouteWatchChecks(); return 0; }
             if (args.Length == 1 && args[0] == "--vpn-scan-events-only") { ScanEventChecks(); RebindChecks(); NetHelperVersionTests.Run(); return 0; }
             string root = Path.Combine(Path.GetTempPath(), "vpn-tun-tests-" + Guid.NewGuid().ToString("N"));

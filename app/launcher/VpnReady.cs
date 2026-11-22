@@ -58,14 +58,22 @@ namespace RemoteAgents.Launcher
 
         // Ждёт первое из: готовность ядра, fatal, выход процесса, выключение, предохранитель. Порядок при одновременности:
         // выключение, fatal, выход процесса, готовность (ядро, которое сказало «started» и тут же упало, готовым не считается).
-        internal VpnGateOutcome AwaitCore(Func<bool> coreExited, Func<bool> cancelled, Action pulse, Func<bool> fuse, int sliceMs = VpnWatchdog.PollMs)
+        internal VpnGateOutcome AwaitCore(Func<bool> coreExited, Func<bool> cancelled, Action pulse, Func<bool> fuse, int sliceMs = VpnWatchdog.PollMs, WaitHandle outputEof = null)
         {
             var handles = new WaitHandle[] { ready, fatal, off };
             while (true) {
                 if (cancelled()) return VpnGateOutcome.Off;
                 off.Reset(); // vpn.off без реальной отмены этой попытки (устаревшее событие прошлого Disable) игнорируется
                 var outcome = CoreStatus(coreExited());
-                if (outcome.HasValue) return outcome.Value;
+                if (outcome.HasValue) {
+                    // Выход процесса и EOF pipe — разные события. Дочитать последнюю (в том числе
+                    // неполную) строку до ответа; тот же предохранитель готовности ограничивает ожидание.
+                    // Fatal не ждёт EOF: живое ядро немедленно откатывается.
+                    if (outcome.Value != VpnGateOutcome.CoreExited || outputEof == null || outputEof.WaitOne(0) || fuse()) return outcome.Value;
+                    pulse();
+                    WaitHandle.WaitAny(new[] { outputEof, off }, sliceMs);
+                    continue;
+                }
                 if (fuse()) return VpnGateOutcome.Fuse;
                 pulse();
                 WaitHandle.WaitAny(handles, sliceMs); // пульс аренды, не условие готовности

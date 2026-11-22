@@ -318,6 +318,33 @@ namespace RemoteAgents.Launcher
         }
     }
 
+    // Один снимок отказа, без очередей/таймеров: последние 20 строк, максимум 4 КиБ UTF-8.
+    // Маскирование предшествует усечению, чтобы обрезанный секрет не обошёл LogMask.
+    internal sealed class VpnCoreFailure
+    {
+        internal const int MaxLines = 20, MaxBytes = 4096;
+        internal readonly string Code, Tail;
+        internal readonly bool Complete;
+        internal VpnCoreFailure(string code, string output, bool complete)
+        {
+            int exitCode; Code = int.TryParse(code, NumberStyles.Integer, CultureInfo.InvariantCulture, out exitCode) ? exitCode.ToString(CultureInfo.InvariantCulture) : "?"; Complete = complete;
+            var lines = LogMask.Clean(output ?? "").Replace("\r", "").Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+            string text = string.Join("\n", lines.Skip(Math.Max(0, lines.Length - MaxLines)));
+            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            int start = Math.Max(0, bytes.Length - MaxBytes);
+            while (start < bytes.Length && (bytes[start] & 0xc0) == 0x80) start++; // не разрывать UTF-8
+            Tail = Encoding.UTF8.GetString(bytes, start, bytes.Length - start);
+        }
+        internal void Apply(Dictionary<string, object> status)
+        {
+            status["coreExitCode"] = Code; status["coreTail"] = Tail; status["coreTailComplete"] = Complete;
+        }
+        internal string[] Fields()
+        {
+            return new[] { "code", Code, "tail", Tail, "tail_bytes", Encoding.UTF8.GetByteCount(Tail).ToString(CultureInfo.InvariantCulture), "tail_complete", Complete ? "true" : "false" };
+        }
+    }
+
     // Строки vpn-core.log (вывод sing-box) переносятся в helper-events как core.line со своим seq.
     internal sealed class CoreLogPump
     {

@@ -525,6 +525,7 @@ namespace RemoteAgents.Launcher
         NativeJob coreJob, preparationJob;
         Process core;
         string coreRunId = "";
+        VpnCoreFailure lastCoreFailure;
         // Журнал помощника (helper-events) и перенос вывода ядра; задаются службой, в тестах могут быть null.
         internal HelperEventLog Events;
         internal CoreLogPump CorePump;
@@ -583,7 +584,7 @@ namespace RemoteAgents.Launcher
             lock (gate) {
                 if (disposed) throw new ObjectDisposedException("VpnTunSession");
                 if (coreJob != null || pending || Json.Str(status, "state") == "starting") return;
-                generation++; requested = options; pending = true; Set("starting", "prepare");
+                generation++; requested = options; pending = true; lastCoreFailure = null; Set("starting", "prepare");
             }
             wake.Set();
         }
@@ -597,12 +598,15 @@ namespace RemoteAgents.Launcher
         }
         void CloseJobs()
         { lock (gate) { if (coreJob != null) { coreJob.Dispose(); coreJob = null; } if (preparationJob != null) { preparationJob.Dispose(); preparationJob = null; } } }
-        void Set(string state, string stage, string name = "", Dictionary<string, object> policy = null)
+        void Set(string state, string stage, string name = "", Dictionary<string, object> policy = null, VpnCoreFailure failure = null)
         {
             var bus = Bus;
             if (bus != null) bus.Publish(BusTopics.VpnState, BusTopics.Sources.Helper, "state", state, "reason", stage, "enabled", state == "on" || state == "starting" ? "true" : "false", "ok", state == "on" ? "true" : "false", "name", name);
-            lock (gate) status = VpnTun.D("ok", state == "on", "enabled", state == "on" || state == "starting", "state", state, "stage", stage,
+            lock (gate) {
+                status = VpnTun.D("ok", state == "on", "enabled", state == "on" || state == "starting", "state", state, "stage", stage,
                 "summary", state == "on" ? "VPN включён" : state == "off" ? "VPN выключен" : state == "starting" ? "Включается…" : VpnWatchdog.FailureSummary(state, name.Length > 0 ? name : stage), "dnsPolicy", policy, "conflictName", state == "conflict" ? name : "", "suspects", suspects, "updatedAt", DateTime.UtcNow.ToString("o"));
+                if (failure != null) failure.Apply(status);
+            }
         }
         Dictionary<string, object> Read(string relative)
         { Dictionary<string, object> result = null; asOwner(() => result = Json.Read(Path.Combine(home, relative))); return result; }
@@ -691,12 +695,12 @@ namespace RemoteAgents.Launcher
             } catch (OperationCanceledException) { lastPreparationCode = "cancel"; throw;
             } finally { job.Dispose(); lock (gate) if (preparationJob == job) preparationJob = null; }
         }
-        void Stop(string reason, string stage, int epoch, string name = "")
+        void Stop(string reason, string stage, int epoch, string name = "", VpnCoreFailure failure = null)
         {
             CloseJobs(); // Must precede state and log I/O.
             lock (gate) {
                 if (generation != epoch) return;
-                Set(reason, stage, name);
+                Set(reason, stage, name, failure: failure);
             }
             log("vpn-" + reason + "-" + stage, 1);
             Ev(LogLevel.Warn, "vpn.stop", "reason", reason, "stage", stage, "name", name);
@@ -815,7 +819,11 @@ namespace RemoteAgents.Launcher
                 var monitor = new VpnTunMonitor(clock.ElapsedMilliseconds, transport, policy,
                     value => {
                         value["suspects"] = suspects;
-                        lock (gate) if (epoch == generation && !lease.Expired) status = value;
+                        lock (gate) if (epoch == generation && !lease.Expired) {
+                            if (Json.Str(value, "state") == "on") lastCoreFailure = null;
+                            else if (lastCoreFailure != null) lastCoreFailure.Apply(value);
+                            status = value;
+                        }
                         string key = Json.Str(value, "state") + "/" + Json.Str(Json.Map(Json.Get(value, "reason")), "code");
                         if (key != lastMonitor) { lastMonitor = key; var monitorBus = Bus; if (monitorBus != null) monitorBus.Publish(BusTopics.VpnState, BusTopics.Sources.Helper, "state", Json.Str(value, "state"), "reason", Json.Str(Json.Map(Json.Get(value, "reason")), "code"), "enabled", "true", "ok", Json.Str(value, "state") == "on" ? "true" : "false", "name", ""); Ev(Json.Str(value, "state") == "on" ? LogLevel.Info : LogLevel.Warn, "vpn.monitor", "state", Json.Str(value, "state"), "reason", Json.Str(Json.Map(Json.Get(value, "reason")), "code"), "text", Json.Str(Json.Map(Json.Get(value, "reason")), "text")); }
                     },
@@ -842,7 +850,14 @@ namespace RemoteAgents.Launcher
                     () => VpnReadyGate.ProbeRoute(NetRoute.BestInterface, NetRoute.IndexByName, NetRoute.NameOf,
                         IPAddress.Parse(options.ProbeAddress), VpnTun.InterfaceName),
                     () => { rebind.RequestScan(); scan.RequestScan(); },
-                    reason => Stop("error", reason, epoch), () => wake.Set());
+                    reason => {
+                        VpnCoreFailure failure = null;
+                        if (reason == "core-exited" || reason == "core-not-ready") {
+                            string code = "?"; try { if (core != null && core.WaitForExit(0)) code = core.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture); } catch { }
+                            failure = CaptureCoreFailure(code); LogCoreFailure(failure);
+                        }
+                        Stop("error", reason, epoch, failure: failure);
+                    }, () => wake.Set());
                 Func<bool> coreIsAlive = () => core != null && !core.WaitForExit(0);
                 long nextRead = 0;
                 stage = "monitor"; step.Restart();
@@ -893,7 +908,8 @@ namespace RemoteAgents.Launcher
             Func<bool> exited = () => { var c = core; try { return c == null || c.WaitForExit(0); } catch { return true; } };
             lock (gate) if (epoch == generation) Set("starting", "wait-core");
             // Предохранитель (конституция 4а): singbox.started недоступно, если ядро зависло внутри Start; при срабатывании — остановить ядро, error/core-not-ready, успех не объявляет.
-            var coreOutcome = ready.AwaitCore(exited, cancelled, lease.Pulse, VpnReadyGate.FuseAfter(VpnReadyGate.CoreReadyFuseMs));
+            var output = CoreReader;
+            var coreOutcome = ready.AwaitCore(exited, cancelled, lease.Pulse, VpnReadyGate.FuseAfter(VpnReadyGate.CoreReadyFuseMs), outputEof: output == null ? null : output.Eof);
             string ms = Ms(watch);
             if (coreOutcome == VpnGateOutcome.Off) { Ev(LogLevel.Info, "vpn.on.step", "step", "ready", "ms", ms, "result", "cancel", "reason", "off"); return false; }
             if (coreOutcome == VpnGateOutcome.Ready) Ev(LogLevel.Info, "vpn.on.step", "step", "ready", "ms", ms, "result", "ok", "line", ready.ReadyLine);
@@ -901,8 +917,10 @@ namespace RemoteAgents.Launcher
                 string code = "?"; try { var c = core; if (c != null && c.WaitForExit(0)) code = c.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture); } catch { }
                 string fatalLine = ready.FatalLine; if (fatalLine.Length > 500) fatalLine = fatalLine.Substring(0, 500);
                 string reason = coreOutcome == VpnGateOutcome.Fuse ? "core-not-ready" : "core-exited";
-                Ev(LogLevel.Warn, "vpn.on.step", "step", "ready", "ms", ms, "result", "fail", "reason", reason, "code", code, "fatal", fatalLine);
-                if (coreOutcome == VpnGateOutcome.Fuse) Stop("error", "core-not-ready", epoch); else Stop("core-exited", "ready", epoch);
+                var failure = CaptureCoreFailure(code);
+                Ev(LogLevel.Warn, "vpn.on.step", new[] { "step", "ready", "ms", ms, "result", "fail", "reason", reason, "fatal", fatalLine }.Concat(failure.Fields()).ToArray());
+                LogCoreFailure(failure);
+                if (coreOutcome == VpnGateOutcome.Fuse) Stop("error", "core-not-ready", epoch, failure: failure); else Stop("core-exited", "ready", epoch, failure: failure);
                 return false;
             }
             watch.Restart();
@@ -929,15 +947,35 @@ namespace RemoteAgents.Launcher
             foreach (var x in result.Suspects) Ev(LogLevel.Info, "conflict.suspect", "name", x.Name, "kind", x.Kind);
             if (result.Conflicts.Count == 0 && result.Suspects.Count == 0) Ev(LogLevel.Info, "conflict.clear");
         }
+        VpnCoreFailure CaptureCoreFailure(string code)
+        {
+            var reader = CoreReader; var pump = CorePump;
+            if (reader != null) reader.Drain(Events);
+            bool complete = reader != null && reader.Eof.WaitOne(0); // EOF проверяется ДО снимка ring.
+            return new VpnCoreFailure(code, reader != null ? reader.Tail(VpnCoreFailure.MaxLines) : pump == null ? "" : pump.Tail(VpnCoreFailure.MaxLines), complete);
+        }
+        void LogCoreFailure(VpnCoreFailure failure)
+        {
+            // Отдельные ограниченные строки обходят общий лимит RaLog.MaxLine для целой записи:
+            // tail в core.exit/vpn.on.step может быть усечён после JSON-экранирования.
+            int n = 0;
+            foreach (string line in failure.Tail.Split('\n')) {
+                if (line.Length == 0) continue;
+                Ev(LogLevel.Warn, "core.failure.tail", "part", (++n).ToString(System.Globalization.CultureInfo.InvariantCulture), "code", failure.Code, "text", line);
+            }
+        }
         void LogCoreExit(Process exited)
         {
             try {
-                var pump = CorePump; var reader = CoreReader;
-                if (reader != null) reader.Drain(Events);
                 string code = "?"; try { code = exited.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture); } catch { }
+                var failure = CaptureCoreFailure(code);
                 long alive = (long)Math.Max(0, (DateTime.UtcNow - coreStarted).TotalMilliseconds);
-                Ev(LogLevel.Warn, "core.exit", "code", code, "ms_alive", alive.ToString(System.Globalization.CultureInfo.InvariantCulture), "tail", reader != null ? reader.Tail(15) : pump == null ? "" : pump.Tail(15));
-                if (reader != null) reader.WriteStats(Events);
+                Ev(LogLevel.Warn, "core.exit", new[] { "ms_alive", alive.ToString(System.Globalization.CultureInfo.InvariantCulture) }.Concat(failure.Fields()).ToArray());
+                if (code != "0") {
+                    LogCoreFailure(failure);
+                    lock (gate) { lastCoreFailure = failure; failure.Apply(status); }
+                }
+                var reader = CoreReader; if (reader != null) reader.WriteStats(Events);
             } catch { }
         }
         void Loop()

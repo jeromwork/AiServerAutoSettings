@@ -10,6 +10,15 @@ namespace RemoteAgents.Launcher
 {
     internal static class VpnStatus
     {
+        internal static string CoreFailureDetail(Dictionary<string, object> status)
+        {
+            string code = Json.Str(status, "coreExitCode");
+            if (code.Length == 0) return "";
+            var failure = new VpnCoreFailure(code, Json.Str(status, "coreTail"), Json.Bool(status, "coreTailComplete"));
+            return "Ядро VPN: код выхода " + failure.Code + (failure.Code == "?" ? " (процесс ещё не завершился или код недоступен)" : "") +
+                "\nПоследний вывод ядра" + (failure.Complete ? ":" : " (снимок, чтение не завершено):") +
+                "\n" + (failure.Tail.Length == 0 ? "(нет строк)" : failure.Tail);
+        }
         internal static string DnsSummary(Dictionary<string, object> status)
         {
             var policy = Json.Map(Json.Get(status, "dnsPolicy"));

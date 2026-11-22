@@ -321,7 +321,8 @@ namespace RemoteAgents.Launcher
             var view = Build(facts);
             var transport = facts.Transport ?? Json.Map(null);
             var report = new StringBuilder();
-            if (!string.IsNullOrWhiteSpace(technical)) report.AppendLine(technical);
+            string diagnostics = DiagnosticTechnical(facts, technical);
+            if (!string.IsNullOrWhiteSpace(diagnostics)) report.AppendLine(diagnostics);
             report.AppendLine(TrayMenuModel.Connection(transport));
             AppendCard(report, view.Vpn.Title, view.Vpn.State, view.Vpn.Detail, view.Vpn.Visible);
             string dns = VpnStatus.DnsDetail(facts.Vpn ?? Json.Map(null));
@@ -342,6 +343,13 @@ namespace RemoteAgents.Launcher
             report.AppendLine(ServerHealthView.Detail(facts.Health ?? Json.Map(null)));
             // Clean the complete result: labels, path names and server errors are also untrusted text.
             return CleanSecrets(report.ToString());
+        }
+
+        // Одинаковая диагностика в «Подробнее» и скопированном отчёте.
+        internal static string DiagnosticTechnical(MainScreenFacts facts, string technical)
+        {
+            string core = VpnStatus.CoreFailureDetail(facts.Vpn ?? Json.Map(null));
+            return CleanSecrets((technical ?? "") + (core.Length > 0 ? "\n" + core : ""));
         }
 
         static void AppendCard(StringBuilder report, string title, string state, string detail, bool visible)

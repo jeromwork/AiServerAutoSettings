@@ -156,7 +156,7 @@ namespace RemoteAgents.Launcher
             var view = MainScreenModel.Build(facts);
             RenderCards(view, facts);
             apply.Enabled = !running && string.IsNullOrEmpty(facts.Operation);
-            SetText(technicalStatus, technical);
+            SetText(technicalStatus, MainScreenModel.DiagnosticTechnical(facts, technical));
             SetText(serverHealthDetails, ServerHealthView.Detail(health));
             var candidates = StatusView.Candidates(transport);
             var switches = TrayMenuModel.SwitchLines(transport);

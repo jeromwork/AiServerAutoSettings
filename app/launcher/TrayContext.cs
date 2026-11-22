@@ -740,6 +740,7 @@ namespace RemoteAgents.Launcher
                 log.Write(LogLevel.Info, "vpn", "vpn.on.step", "att", att, "step", "request", "ms", requestWatch.ElapsedMilliseconds.ToString(), "result", Json.Str(status, "state"));
                 log.Write(Json.Str(status, "state") == "on" ? LogLevel.Info : LogLevel.Warn, "vpn", "vpn.on.response", "att", att, "state", Json.Str(status, "state"), "stage", Json.Str(status, "stage"),
                     "conflict", Json.Str(status, "conflictName"), "suspects", Json.Str(status, "suspects"), "summary", MainScreenModel.CleanSecrets(Json.Str(status, "summary")),
+                    "coreExitCode", Json.Str(status, "coreExitCode"), "coreTailComplete", Json.Str(status, "coreTailComplete"), "coreTail", Json.Str(status, "coreTail"),
                     "helperVersion", NetHelperInstall.InstalledVersion, "ms", vpnWatch.ElapsedMilliseconds.ToString());
                 LogNetSnapshot("vpn.on.after", att);
                 if (closing) return;

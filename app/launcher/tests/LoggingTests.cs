@@ -34,7 +34,7 @@ namespace RemoteAgents.Launcher
             RaLog.Clock = () => new DateTimeOffset(2026, 11, 21, 12, 0, 0, TimeSpan.Zero);
             RaLog.Limits = new LogLimits();
             try {
-                Golden(); Mask(); Rotation(); Encoding_(); JournalMapping(); Conflicts(); Ladder(); HelperEvents(); Protocol(); CorePump(); CoreReaderEvents(); UniqueHandlesTest(); WindowLog(); Shipper(); ShipperInvalidUtf8(); ShipperRisks(); SshSender(); Mirror(); Limits();
+                Golden(); Mask(); Rotation(); Encoding_(); JournalMapping(); Conflicts(); Ladder(); HelperEvents(); Protocol(); CorePump(); CoreReaderEvents(); CoreFailureChecks(); UniqueHandlesTest(); WindowLog(); Shipper(); ShipperInvalidUtf8(); ShipperRisks(); SshSender(); Mirror(); Limits();
             } finally { RaLog.Clock = oldClock; RaLog.Limits = oldLimits; }
             Console.WriteLine("PASS: Logging " + count + " checks");
             return 0;
@@ -353,6 +353,39 @@ namespace RemoteAgents.Launcher
             Check(!NetHelperProtocol.TryRequest("{\"cmd\":\"log.read\",\"max\":99999}", out command, out map), "max above 40000 is rejected");
             Check(!NetHelperProtocol.TryRequest("{\"cmd\":\"log.read\",\"path\":\"C:\\\\x\"}", out command, out map), "extra fields are rejected");
             Check(!NetHelperProtocol.TryRequest("{\"cmd\":\"log.read\",\"after\":\"1\"}", out command, out map), "string cursor is rejected");
+        }
+
+        internal static void CoreFailureChecks()
+        {
+            // Все четыре строки похожи на вывод старта без уровня: обычный фильтр их теряет.
+            string output = "initializing adapter\r\nloading driver\r\ncreating interface\r\nstart service: tun init failed password=hidden-value";
+            var reader = new CoreOutputReader(new ChunkedStream(Encoding.UTF8.GetBytes(output), 7), null, "vpn", null);
+            reader.Start();
+            Check(reader.Join(5000) && reader.Eof.WaitOne(0), "failure reader reaches EOF including incomplete last line");
+            Check(reader.Lines == 4 && reader.Sent == 0 && reader.Dropped == 0, "reproduces all four lines filtered from live journal");
+            var failure = new VpnCoreFailure("1", reader.Tail(20), reader.Eof.WaitOne(0));
+            Check(failure.Tail.Contains("tun init failed") && failure.Tail.Contains("password=***") && !failure.Tail.Contains("hidden-value") && !failure.Tail.Contains("\r"), "failure tail recovers filtered output, masks secrets and normalizes CRLF");
+            var status = new Dictionary<string, object> { { "state", "core-exited" } }; failure.Apply(status);
+            string reply = NetHelperProtocol.Status(() => new string[0], Json.Map(null), status);
+            var wire = Json.Map(Json.Get(Json.Map(Json.Parse(reply)), "vpn"));
+            Check(Json.Str(wire, "coreExitCode") == "1" && Json.Str(wire, "coreTail") == failure.Tail && Json.Bool(wire, "coreTailComplete"), "vpn response transports exit code and the full masked tail");
+            Check(Encoding.UTF8.GetByteCount(reply) < NetHelperProtocol.MaxMessageBytes, "diagnostics fit helper protocol frame");
+            string[] lines = Enumerable.Range(0, 50).Select(n => "line " + n).ToArray();
+            var limited = new VpnCoreFailure("1", string.Join("\r\n", lines), true);
+            Check(limited.Tail.Split('\n').Length == 20 && limited.Tail.StartsWith("line 30\n") && limited.Tail.EndsWith("line 49"), "failure tail evicts oldest lines at twenty");
+            var large = new StringBuilder();
+            for (int i = 0; i < 2000; i++) large.Append("строка 😀 ").Append(i).Append(' ', 80).Append('\n');
+            large.Append("last cause: tun creation failed token=hide-this");
+            var flood = new CoreOutputReader(new ChunkedStream(Encoding.UTF8.GetBytes(large.ToString()), 4096), null, "vpn", null);
+            flood.Start(); Check(flood.Join(5000), "output flood drained without network or time based readiness");
+            var capped = new VpnCoreFailure("1", flood.Tail(20), true);
+            Check(Encoding.UTF8.GetByteCount(capped.Tail) <= 4096 && capped.Tail.Split('\n').Length <= 20 && !capped.Tail.Contains("�") && capped.Tail.EndsWith("token=***"), "UTF-8 byte cap preserves newest cause and whole Unicode characters");
+            Check(flood.Tail(1000).Split('\n').Length == CoreOutputReader.RingLines, "long output retains only fixed ring");
+            var masked = new VpnCoreFailure("1", "-----BEGIN PRIVATE KEY-----\nprivate-material\n-----END PRIVATE KEY-----\nhttps://user:pw@example.invalid Bearer abcdefghi\n" + new string('x', 5000) + " password=boundary-secret", false);
+            Check(!masked.Tail.Contains("boundary-secret") && !masked.Tail.Contains("private-material") && !masked.Tail.Contains("abcdefghi") && !masked.Tail.Contains("user:pw"), "mask before byte truncation, including private keys and auth");
+            var unknown = new VpnCoreFailure("?", "still starting", false); unknown.Apply(status);
+            Check(Json.Str(status, "coreExitCode") == "?" && !Json.Bool(status, "coreTailComplete"), "core-not-ready snapshot does not invent an exit code or EOF");
+            Console.WriteLine("PASS: core failure diagnostics");
         }
 
         static void CoreReaderEvents()

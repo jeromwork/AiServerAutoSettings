@@ -40,6 +40,18 @@ namespace RemoteAgents.Launcher
             Check(Core(b => b.Publish(BusTopics.SingboxStarted, BusTopics.Sources.VpnCore, "core", "vpn", "line", "s"), No, Yes, No, out g) == VpnGateOutcome.Off, "off has priority over ready");
             g.Dispose();
 
+            // Событие выхода может опередить дочитывание pipe. Без настоящих ожиданий:
+            // pulse вручную подаёт EOF, а предохранитель/отмена — делегаты.
+            using (var eof = new System.Threading.ManualResetEvent(false))
+            using (var exitedGate = new VpnReadyGate(new EventBus(true))) {
+                int pulses = 0;
+                Check(exitedGate.AwaitCore(Yes, No, () => { pulses++; eof.Set(); }, No, 0, eof) == VpnGateOutcome.CoreExited && pulses == 1,
+                    "exit awaits output EOF and pulses lease, never reports ready");
+                eof.Reset();
+                Check(exitedGate.AwaitCore(Yes, No, Nop, Yes, 0, eof) == VpnGateOutcome.CoreExited, "same ready fuse bounds EOF drain without replacing exit reason");
+                Check(exitedGate.AwaitCore(Yes, Yes, Nop, No, 0, eof) == VpnGateOutcome.Off, "cancel wins while waiting for output");
+            }
+
             // Маршрут: ProbeRoute на подставных функциях.
             var probe = IPAddress.Parse("198.18.0.1");
             Func<IPAddress, int> bestTun = a => 7, bestOther = a => a.ToString() == "1.1.1.1" ? 7 : 3;

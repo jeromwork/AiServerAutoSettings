@@ -429,6 +429,13 @@ namespace RemoteAgents.Launcher
             Check(MainScreenModel.CleanSecrets("https:///path").Contains("path"), "URL without authority does not throw");
             facts = Healthy(); facts.VpnError = "Не получено разрешение";
             Check(MainScreenModel.Report(facts, "").Contains(MainScreenModel.Build(facts).Banner.Text), "active banner is included");
+            facts.Vpn = Data("{\"state\":\"core-exited\",\"coreExitCode\":\"1\",\"coreTail\":\"start service: failed password=do-not-show\",\"coreTailComplete\":true}");
+            string detail = MainScreenModel.DiagnosticTechnical(facts, "Версия: test");
+            Check(detail.Contains("код выхода 1") && detail.Contains("start service: failed") && !detail.Contains("do-not-show"), "Подробнее includes exit code and masked core cause");
+            Check(MainScreenModel.Report(facts, "Версия: test").Contains(detail), "copied report uses same core diagnostics as Подробнее");
+            facts.Vpn["coreExitCode"] = "?"; facts.Vpn["coreTailComplete"] = false;
+            Check(VpnStatus.CoreFailureDetail(facts.Vpn).Contains("код недоступен") && VpnStatus.CoreFailureDetail(facts.Vpn).Contains("чтение не завершено"), "ready fuse details honestly show unknown code and unfinished output");
+            Check(VpnStatus.CoreFailureDetail(Data("{\"state\":\"off\"}")) == "", "old helper status needs no diagnostics fields");
             string before = Json.Encode(facts.Transport); MainScreenModel.Build(facts); MainScreenModel.Report(facts, "");
             Check(Json.Encode(facts.Transport) == before, "presentation does not mutate input facts");
         }
