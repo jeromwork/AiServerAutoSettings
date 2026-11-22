@@ -75,6 +75,7 @@ namespace RemoteAgents.Launcher
         readonly EventBus bus;
         readonly List<IDisposable> subs = new List<IDisposable>();
         string att = ""; bool e2eStarted, rolledBack, e2eDeferred, e2eRetried;
+        bool transportReady; // последнее известное состояние транспорта по событиям; между попытками не сбрасывается (статусы не повторяются)
 
         internal VpnAttemptGuard(EventBus bus, Action<string> startE2E, Action<string, int, string, string> rollback, Action<string, string[]> log, Action<string> note)
         {
@@ -83,7 +84,7 @@ namespace RemoteAgents.Launcher
             subs.Add(bus.Subscribe(BusTopics.NetE2E, OnE2E));
             subs.Add(bus.Subscribe(BusTopics.TransportStatus, OnTransport));
             subs.Add(bus.Subscribe(BusTopics.TransportEpisode, OnTransportEpisode));
-            subs.Add(bus.Subscribe(BusTopics.BlockReady, e => { if (e.Get("block") != "transport") return; string c; lock (gate) c = att; if (c.Length > 0) TransportReady(c); }));
+            subs.Add(bus.Subscribe(BusTopics.BlockReady, e => { if (e.Get("block") != "transport") return; string c; lock (gate) { transportReady = true; c = att; } if (c.Length > 0) TransportReady(c); }));
             subs.Add(bus.Subscribe(BusTopics.BlockFailed, e => OnBlock(e, true)));
             subs.Add(bus.Subscribe(BusTopics.BlockDegraded, e => OnBlock(e, false)));
         }
@@ -153,8 +154,12 @@ namespace RemoteAgents.Launcher
             // Провал ступеней 3-5 — транспорт на момент проверки не готов (переповерка пути), это не вердикт о VPN: попытку не закрываем,
             // проверку повторяем один раз по событию «транспорт готов» (TransportGood); отказ транспорта откатит VPN сам (OnTransport/OnBlock/эпизод).
             if (result == "fail" && stage >= 3 && stage <= 5) {
-                bool defer; lock (gate) { defer = !e2eRetried && !rolledBack && att == current; if (defer) e2eDeferred = true; }
-                if (defer) { Log("vpn.e2e.deferred", "att", current, "stage", stage.ToString(CultureInfo.InvariantCulture)); return; }
+                bool defer, ready; lock (gate) { defer = !e2eRetried && !rolledBack && att == current; ready = transportReady; if (defer) e2eDeferred = true; }
+                if (defer) {
+                    Log("vpn.e2e.deferred", "att", current, "stage", stage.ToString(CultureInfo.InvariantCulture), "ready", ready ? "1" : "0");
+                    if (ready) TransportReady(current); // готовность пришла раньше результата e2e и не повторится: повторяем сразу
+                    return;
+                }
             }
             if (result == "fail" && stage >= 6 && stage <= 8) {
                 string reason = VpnReasons.IsRoutesNotOurs(e.Get("reason")) ? VpnReasons.RoutesNotOurs : VpnReasons.E2eFail;
@@ -172,7 +177,11 @@ namespace RemoteAgents.Launcher
         // Таймеров нет (раздел 4а Конституции).
         void OnTransport(BusEvent e)
         {
-            string current; lock (gate) current = att;
+            string current; lock (gate) {
+                current = att;
+                if (e.Get("phase") == "failed" || string.Equals(e.Get("ok"), "false", StringComparison.OrdinalIgnoreCase)) transportReady = false;
+                else if (string.Equals(e.Get("ok"), "true", StringComparison.OrdinalIgnoreCase)) transportReady = true;
+            }
             if (current.Length == 0) return;
             if (e.Get("phase") == "failed") { Rollback(current, 0, VpnReasons.BrokeTransport, e.Get("reason")); return; }
             // Мост шины отдаёт булевы как "True"/"False": сравнение без учёта регистра.
@@ -183,7 +192,7 @@ namespace RemoteAgents.Launcher
         // Транспорт снова готов: если e2e отложен (ступени 3-5), повторяем его один раз.
         void TransportReady(string current)
         {
-            lock (gate) { if (!e2eDeferred || e2eRetried || rolledBack || att != current) return; e2eDeferred = false; e2eRetried = true; }
+            lock (gate) { transportReady = true; if (!e2eDeferred || e2eRetried || rolledBack || att != current) return; e2eDeferred = false; e2eRetried = true; }
             Log("vpn.e2e.retry", "att", current);
             startE2E(current);
         }

@@ -95,6 +95,12 @@ namespace RemoteAgents.Launcher
                 r.Pub(BusTopics.NetE2E, "att", "c1", "result", "fail", "stage", "5", "reason", "channel-no-banner");
                 Check(r.Rollbacks.Count == 0 && !r.Guard.Active, "second early-stage failure closes the attempt as before");
             }
+            using (var r = new Rig()) { // готовность пришла раньше результата e2e и не повторится — повтор сразу
+                r.Guard.Begin("c3");
+                r.Pub(BusTopics.TransportStatus, "ok", "True", "phase", "ok");
+                r.Pub(BusTopics.NetE2E, "att", "c3", "result", "fail", "stage", "3", "reason", "transport-down");
+                Check(r.E2E.Count == 1 && r.Guard.Active, "ready before the e2e result: retried immediately");
+            }
             using (var r = new Rig()) {
                 r.Guard.Begin("c2");
                 r.Pub(BusTopics.NetE2E, "att", "c2", "result", "fail", "stage", "4", "reason", "port-closed");
