@@ -209,6 +209,7 @@ namespace RemoteAgents.Launcher
         void OnBlock(BusEvent e, bool failed)
         {
             string block = e.Get("block");
+            if (block == "transport") lock (gate) transportReady = false; // degraded/failed транспорта: готовность устарела (и вне попытки)
             // block.degraded важен только для транспорта (блок публикует «не готов» именно так); диск и мост — при block.failed.
             string reason = VpnReasons.ForBlock(block);
             // block.degraded транспорта — «не готов», не отказ (см. OnTransport); диск и мост — при block.failed.
