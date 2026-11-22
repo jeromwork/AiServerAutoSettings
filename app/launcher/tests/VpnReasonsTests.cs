@@ -13,6 +13,7 @@ namespace RemoteAgents.Launcher
         {
             Console.WriteLine("Starting VpnReasonsTests...");
             TransportFailDuringAttemptRollsBackOnce();
+            TransportEpisodeServerUnavailableRollsBack();
             E2eFailRollsBack();
             E2eStage9AndOkDoNothing();
             DiskFailureRollsBack();
@@ -44,20 +45,38 @@ namespace RemoteAgents.Launcher
             public void Dispose() { Guard.Dispose(); Bus.Dispose(); }
         }
 
+        // Откат по транспорту — только по факту отказа (phase=failed, block.failed, эпизод закрыт как server-unavailable).
+        // «Не готов» (ok=false, block.degraded, переповерка) — состояние: живой отказ 22.11.2026, откат через 9 с, хотя связь была.
         static void TransportFailDuringAttemptRollsBackOnce()
         {
             using (var r = new Rig()) {
-                r.Pub(BusTopics.TransportStatus, "ok", "false"); // вне попытки — ничего
+                r.Pub(BusTopics.TransportStatus, "ok", "False", "phase", "failed"); // вне попытки — ничего
                 Check(r.Rollbacks.Count == 0, "transport fail without attempt is ignored");
                 r.Guard.Begin("a1");
-                r.Pub(BusTopics.TransportStatus, "ok", "true");
+                r.Pub(BusTopics.TransportStatus, "ok", "True", "phase", "ok");
                 Check(r.Rollbacks.Count == 0, "transport ok is not a failure");
-                r.Pub(BusTopics.TransportStatus, "ok", "false");
-                r.Pub(BusTopics.TransportStatus, "ok", "false");
+                r.Pub(BusTopics.TransportStatus, "ok", "False", "phase", "searching", "reason", "нет проверенного пути");
                 r.Pub(BusTopics.BlockDegraded, "block", "transport");
-                Check(r.Rollbacks.Count == 1 && r.Rollbacks[0] == "a1|0|broke-transport", "transport.status fail -> one rollback broke-transport");
+                r.Pub(BusTopics.TransportEpisode, "phase", "open", "reason", "ok");
+                r.Pub(BusTopics.TransportEpisode, "phase", "close", "reason", "local-network-down");
+                r.Pub(BusTopics.TransportEpisode, "phase", "close", "reason", "ok");
+                Check(r.Rollbacks.Count == 0, "not-ready, degraded and ordinary episode events are states, not a failure");
+                Check(r.Log.Contains("vpn.transport.pending"), "not-ready is logged");
+                r.Pub(BusTopics.TransportStatus, "ok", "False", "phase", "failed");
+                r.Pub(BusTopics.TransportStatus, "ok", "False", "phase", "failed");
+                r.Pub(BusTopics.TransportEpisode, "phase", "close", "reason", "server-unavailable");
+                Check(r.Rollbacks.Count == 1 && r.Rollbacks[0] == "a1|0|broke-transport", "phase=failed -> one rollback broke-transport");
                 Check(r.Notes.Count == 1 && r.Notes[0].Contains("транспорт"), "owner note in plain words");
                 Check(r.Log.Contains("vpn.rollback") && r.Log.Contains("vpn.rollback.ignored"), "rollback logged; repeats logged as ignored");
+            }
+        }
+
+        static void TransportEpisodeServerUnavailableRollsBack()
+        {
+            using (var r = new Rig()) {
+                r.Guard.Begin("b1");
+                r.Pub(BusTopics.TransportEpisode, "phase", "close", "reason", "server-unavailable");
+                Check(r.Rollbacks.Count == 1 && r.Rollbacks[0] == "b1|0|broke-transport", "episode closed as server-unavailable -> rollback");
             }
         }
 
@@ -133,7 +152,7 @@ namespace RemoteAgents.Launcher
                 r.Guard.Begin("d1");
                 r.Pub(BusTopics.NetE2E, "att", "d1", "result", "fail", "stage", "7", "reason", "dns");
                 r.Pub(BusTopics.BlockFailed, "block", "disk");
-                r.Pub(BusTopics.BlockDegraded, "block", "transport");
+                r.Pub(BusTopics.BlockFailed, "block", "transport");
                 Check(r.Rollbacks.Count == 1 && r.Rollbacks[0] == "d1|7|e2e-fail", "two signals of one attempt -> one rollback");
                 Check(r.Log.Contains("vpn.rollback.ignored"), "repeat signal logged as ignored");
             }
@@ -154,13 +173,13 @@ namespace RemoteAgents.Launcher
         {
             using (var r = new Rig()) {
                 r.Guard.Begin("g1");
-                r.Pub(BusTopics.BlockDegraded, "block", "transport", "reason", "x");
+                r.Pub(BusTopics.BlockFailed, "block", "transport", "reason", "x");
                 r.Guard.VpnOn("g1"); // помощник ответил on уже после отката
                 Check(r.E2E.Count == 0, "e2e does not start after rollback");
                 Check(r.Rollbacks.Count == 1 && r.Rollbacks[0] == "g1|0|broke-transport", "exactly one rollback");
                 Check(r.Guard.RolledBack("g1") && !r.Guard.RolledBack("other"), "RolledBack tells CheckVpn not to write intent=true");
-                r.Pub(BusTopics.BlockDegraded, "block", "transport");
-                Check(r.Rollbacks.Count == 1, "late degraded after rollback does not roll back again");
+                r.Pub(BusTopics.BlockFailed, "block", "transport");
+                Check(r.Rollbacks.Count == 1, "late failure after rollback does not roll back again");
             }
         }
 
@@ -188,7 +207,7 @@ namespace RemoteAgents.Launcher
         {
             using (var r = new Rig()) {
                 r.Guard.Begin("s1");
-                r.Pub(BusTopics.BlockDegraded, "block", "transport", "reason", "x");
+                r.Pub(BusTopics.BlockFailed, "block", "transport", "reason", "x");
                 Check(r.Guard.RolledBack("s1"), "rolled back before End");
                 bool snapshot = r.Guard.RolledBack("s1");
                 r.Guard.End("s1", "error");

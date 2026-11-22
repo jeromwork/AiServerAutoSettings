@@ -82,6 +82,7 @@ namespace RemoteAgents.Launcher
             subs.Add(bus.Subscribe(BusTopics.VpnState, OnVpnState));
             subs.Add(bus.Subscribe(BusTopics.NetE2E, OnE2E));
             subs.Add(bus.Subscribe(BusTopics.TransportStatus, OnTransport));
+            subs.Add(bus.Subscribe(BusTopics.TransportEpisode, OnTransportEpisode));
             subs.Add(bus.Subscribe(BusTopics.BlockFailed, e => OnBlock(e, true)));
             subs.Add(bus.Subscribe(BusTopics.BlockDegraded, e => OnBlock(e, false)));
         }
@@ -158,14 +159,26 @@ namespace RemoteAgents.Launcher
             End(current, "e2e-" + result);
         }
 
+        // Транспорт «не готов» (ok=false, переповерка пути при смене маршрутов) — это состояние, а не отказ: журнал, без отката
+        // (живой отказ 22.11.2026: откат через 9 с после включения, хотя связь была). Откат — только по факту отказа:
+        // phase=failed здесь, block.failed в OnBlock, закрытие эпизода с server-unavailable ниже; сквозной сбой трафика ловит e2e (стадии 6-8).
+        // Таймеров нет (раздел 4а Конституции).
         void OnTransport(BusEvent e)
         {
-            // Сбой транспорта: ok=false или state=fail.
-            bool bad = e.Get("ok") == "false" || e.Get("state") == "fail";
-            if (!bad) return;
             string current; lock (gate) current = att;
             if (current.Length == 0) return;
-            Rollback(current, 0, VpnReasons.BrokeTransport, e.Get("reason"));
+            if (e.Get("phase") == "failed") { Rollback(current, 0, VpnReasons.BrokeTransport, e.Get("reason")); return; }
+            // Мост шины отдаёт булевы как "True"/"False": сравнение без учёта регистра.
+            if (string.Equals(e.Get("ok"), "false", StringComparison.OrdinalIgnoreCase)) Log("vpn.transport.pending", "att", current, "phase", e.Get("phase"), "reason", e.Get("reason"));
+        }
+
+        // Решение транспорта «ни один путь не жив» — факт отказа. Остальные закрытия эпизода (ok, replaced, local-network-down) нет.
+        void OnTransportEpisode(BusEvent e)
+        {
+            if (e.Get("phase") != "close" || e.Get("reason") != "server-unavailable") return;
+            string current; lock (gate) current = att;
+            if (current.Length == 0) return;
+            Rollback(current, 0, VpnReasons.BrokeTransport, "server-unavailable");
         }
 
         void OnBlock(BusEvent e, bool failed)
@@ -173,7 +186,8 @@ namespace RemoteAgents.Launcher
             string block = e.Get("block");
             // block.degraded важен только для транспорта (блок публикует «не готов» именно так); диск и мост — при block.failed.
             string reason = VpnReasons.ForBlock(block);
-            if (reason.Length == 0 || !failed && block != "transport") return;
+            // block.degraded транспорта — «не готов», не отказ (см. OnTransport); диск и мост — при block.failed.
+            if (reason.Length == 0 || !failed) return;
             string current; lock (gate) current = att;
             if (current.Length == 0) return;
             Rollback(current, 0, reason, e.Get("reason"));
