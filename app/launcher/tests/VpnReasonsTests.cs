@@ -14,6 +14,7 @@ namespace RemoteAgents.Launcher
             Console.WriteLine("Starting VpnReasonsTests...");
             TransportFailDuringAttemptRollsBackOnce();
             TransportEpisodeServerUnavailableRollsBack();
+            E2eFailBeforeVpnStagesIsDeferredUntilTransportReady();
             E2eFailRollsBack();
             E2eStage9AndOkDoNothing();
             DiskFailureRollsBack();
@@ -77,6 +78,28 @@ namespace RemoteAgents.Launcher
                 r.Guard.Begin("b1");
                 r.Pub(BusTopics.TransportEpisode, "phase", "close", "reason", "server-unavailable");
                 Check(r.Rollbacks.Count == 1 && r.Rollbacks[0] == "b1|0|broke-transport", "episode closed as server-unavailable -> rollback");
+            }
+        }
+
+        // Ревью 22.11.2026: e2e упал на ступени 3 (транспорт в переповерке) — попытка не закрывается, проверка повторяется по событию.
+        static void E2eFailBeforeVpnStagesIsDeferredUntilTransportReady()
+        {
+            using (var r = new Rig()) {
+                r.Guard.Begin("c1");
+                r.Pub(BusTopics.NetE2E, "att", "c1", "result", "fail", "stage", "3", "reason", "transport-down");
+                Check(r.Rollbacks.Count == 0 && r.Guard.Active && r.Log.Contains("vpn.e2e.deferred"), "stage 3 fail: no rollback, attempt stays open");
+                r.Pub(BusTopics.TransportStatus, "ok", "True", "phase", "ok");
+                Check(r.E2E.Count == 1 && r.Log.Contains("vpn.e2e.retry"), "transport ready -> e2e retried once");
+                r.Pub(BusTopics.BlockReady, "block", "transport");
+                Check(r.E2E.Count == 1, "no second retry");
+                r.Pub(BusTopics.NetE2E, "att", "c1", "result", "fail", "stage", "5", "reason", "channel-no-banner");
+                Check(r.Rollbacks.Count == 0 && !r.Guard.Active, "second early-stage failure closes the attempt as before");
+            }
+            using (var r = new Rig()) {
+                r.Guard.Begin("c2");
+                r.Pub(BusTopics.NetE2E, "att", "c2", "result", "fail", "stage", "4", "reason", "port-closed");
+                r.Pub(BusTopics.TransportStatus, "ok", "False", "phase", "failed");
+                Check(r.Rollbacks.Count == 1 && r.Rollbacks[0] == "c2|0|broke-transport", "deferred e2e + transport failure -> rollback");
             }
         }
 

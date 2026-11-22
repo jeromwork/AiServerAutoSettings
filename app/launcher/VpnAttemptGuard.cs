@@ -74,7 +74,7 @@ namespace RemoteAgents.Launcher
         readonly Action<string> note;
         readonly EventBus bus;
         readonly List<IDisposable> subs = new List<IDisposable>();
-        string att = ""; bool e2eStarted, rolledBack;
+        string att = ""; bool e2eStarted, rolledBack, e2eDeferred, e2eRetried;
 
         internal VpnAttemptGuard(EventBus bus, Action<string> startE2E, Action<string, int, string, string> rollback, Action<string, string[]> log, Action<string> note)
         {
@@ -83,6 +83,7 @@ namespace RemoteAgents.Launcher
             subs.Add(bus.Subscribe(BusTopics.NetE2E, OnE2E));
             subs.Add(bus.Subscribe(BusTopics.TransportStatus, OnTransport));
             subs.Add(bus.Subscribe(BusTopics.TransportEpisode, OnTransportEpisode));
+            subs.Add(bus.Subscribe(BusTopics.BlockReady, e => { if (e.Get("block") != "transport") return; string c; lock (gate) c = att; if (c.Length > 0) TransportReady(c); }));
             subs.Add(bus.Subscribe(BusTopics.BlockFailed, e => OnBlock(e, true)));
             subs.Add(bus.Subscribe(BusTopics.BlockDegraded, e => OnBlock(e, false)));
         }
@@ -92,7 +93,7 @@ namespace RemoteAgents.Launcher
         // Нажали «Включить»: новая попытка (прежняя, если была, закрыта).
         internal void Begin(string attempt)
         {
-            lock (gate) { att = attempt ?? ""; e2eStarted = rolledBack = false; }
+            lock (gate) { att = attempt ?? ""; e2eStarted = rolledBack = e2eDeferred = e2eRetried = false; }
             Log("vpn.attempt.begin", "att", attempt);
         }
 
@@ -149,6 +150,12 @@ namespace RemoteAgents.Launcher
             if (current.Length == 0 || a != current) { if (a.Length > 0) Log("vpn.attempt.e2e-stale", "att", a, "current", current); return; }
             string result = e.Get("result"); int stage;
             int.TryParse(e.Get("stage"), NumberStyles.Integer, CultureInfo.InvariantCulture, out stage);
+            // Провал ступеней 3-5 — транспорт на момент проверки не готов (переповерка пути), это не вердикт о VPN: попытку не закрываем,
+            // проверку повторяем один раз по событию «транспорт готов» (TransportGood); отказ транспорта откатит VPN сам (OnTransport/OnBlock/эпизод).
+            if (result == "fail" && stage >= 3 && stage <= 5) {
+                bool defer; lock (gate) { defer = !e2eRetried && !rolledBack && att == current; if (defer) e2eDeferred = true; }
+                if (defer) { Log("vpn.e2e.deferred", "att", current, "stage", stage.ToString(CultureInfo.InvariantCulture)); return; }
+            }
             if (result == "fail" && stage >= 6 && stage <= 8) {
                 string reason = VpnReasons.IsRoutesNotOurs(e.Get("reason")) ? VpnReasons.RoutesNotOurs : VpnReasons.E2eFail;
                 Rollback(current, stage, reason, e.Get("detail"));
@@ -170,6 +177,15 @@ namespace RemoteAgents.Launcher
             if (e.Get("phase") == "failed") { Rollback(current, 0, VpnReasons.BrokeTransport, e.Get("reason")); return; }
             // Мост шины отдаёт булевы как "True"/"False": сравнение без учёта регистра.
             if (string.Equals(e.Get("ok"), "false", StringComparison.OrdinalIgnoreCase)) Log("vpn.transport.pending", "att", current, "phase", e.Get("phase"), "reason", e.Get("reason"));
+            else if (string.Equals(e.Get("ok"), "true", StringComparison.OrdinalIgnoreCase)) TransportReady(current);
+        }
+
+        // Транспорт снова готов: если e2e отложен (ступени 3-5), повторяем его один раз.
+        void TransportReady(string current)
+        {
+            lock (gate) { if (!e2eDeferred || e2eRetried || rolledBack || att != current) return; e2eDeferred = false; e2eRetried = true; }
+            Log("vpn.e2e.retry", "att", current);
+            startE2E(current);
         }
 
         // Решение транспорта «ни один путь не жив» — факт отказа. Остальные закрытия эпизода (ok, replaced, local-network-down) нет.
