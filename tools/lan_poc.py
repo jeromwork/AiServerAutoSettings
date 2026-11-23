@@ -2,11 +2,12 @@
 """Прототип: доходит ли ПК до ЛВС клиники через sparfum и наш сервер, без изменения системной сети.
 Свой sing-box только с SOCKS на 127.0.0.1, outbound из настроек RemoteAgents (auto: entry/relay/hop), TCP-проверки через SOCKS.
 Стандартная библиотека, Python 3.8+. Выход: 0 - вся ЛВС OK хотя бы в одном режиме, 1 - нет, 2 - ошибка настройки/запуска."""
-import argparse, copy, glob, json, os, re, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import argparse, collections, copy, glob, json, os, re, select, shutil, socket, ssl, struct, subprocess, sys, tempfile, threading, time
 SECRET_KEYS = ('uuid', 'password', 'private_key', 'short_id', 'public_key', 'private_key_passphrase', 'path')
 NOWIN = 0x08000000 if os.name == 'nt' else 0  # CREATE_NO_WINDOW
 SOCKS_ERR = {1: 'сбой сервера', 2: 'запрещено', 3: 'сеть недоступна', 4: 'узел недоступен', 5: 'отказ в соединении', 6: 'TTL истёк'}
-KINDS = ['hy2', 'hy2obfs', 'tuic', 'trojan', 'reality', 'shadowtls', 'ws-direct']
+KINDS = ['hy2', 'hy2obfs', 'tuic', 'trojan', 'reality', 'shadowtls', 'ws-direct', 'ws-cdn']
+PROTO = {22: 'ssh', 443: 'tls', 8443: 'tls', 80: 'http', 8080: 'http', 8090: 'http'}  # чем подтверждать обмен с целью
 
 class Fail(Exception): pass
 
@@ -28,10 +29,10 @@ def load_settings(args):
         raise Fail('нет файла настроек (%s): укажите --settings, --home или --outbound-json' % (path or 'LOCALAPPDATA не задан'))
     d, cfg = read_json(path), {}
     if 'outbounds' not in d:  # это config.json: transport.channelPath -> channel.json, transport.profilePath -> SSH-профиль
-        cfg = d
-        if not (d.get('transport') or {}).get('channelPath'):
+        cfg, cp = d, (d.get('transport') or {}).get('channelPath')
+        if not cp:
             raise Fail('в %s нет transport.channelPath (программа не настроена)' % path)
-        d = read_json(d['transport']['channelPath'])
+        d = read_json(cp)
     pp = (cfg.get('transport') or {}).get('profilePath')
     return list(d.get('outbounds') or []), (read_json(pp) if pp and os.path.isfile(pp) else {}), cfg
 
@@ -48,10 +49,7 @@ def find_singbox(args, cfg):
 
 def set_algs(ssh):
     """sing-box 1.14 берёт host_key_algorithms до проверки host_key (Set-TransportHostKeyAlgorithms)."""
-    algs = []
-    for k in ssh.get('host_key') or []:
-        t = k.split()[0]
-        algs += ['rsa-sha2-512', 'rsa-sha2-256'] if t == 'ssh-rsa' else [t]
+    algs = [a for k in ssh.get('host_key') or [] for a in (['rsa-sha2-512', 'rsa-sha2-256'] if k.split()[0] == 'ssh-rsa' else [k.split()[0]])]
     return dict(ssh, host_key_algorithms=algs) if algs else ssh
 
 def entry_outbounds(e, name):
@@ -68,37 +66,78 @@ def entry_outbounds(e, name):
          'reality': {'type': 'vless', 'server_port': p['reality'], 'uuid': x['vless_uuid'], 'flow': 'xtls-rprx-vision',
                      'tls': dict(cover, reality={'enabled': True, 'public_key': x['reality_public'], 'short_id': x['short_id']})}}
     if x.get('ws_path'):
-        d = e.get('domain') or e['sni']
-        ws = {'type': 'ws', 'path': x['ws_path'], 'max_early_data': 2048, 'early_data_header_name': 'Sec-WebSocket-Protocol', 'headers': {'Host': d}}
-        r['ws-direct'] = {'type': 'vless', 'server_port': 443, 'uuid': x['ws_uuid'], 'transport': ws,
-                          'tls': dict(tls, server_name=d, insecure=True, alpn=['http/1.1'], utls=u)}
-    out = {k: ([dict(o, tag=k + '-' + name, server=s, server_port=int(o['server_port']))], k + '-' + name) for k, o in r.items()}
+        def wsv(srv, d, insecure):
+            tl = dict({'enabled': True, 'server_name': d, 'alpn': ['http/1.1'], 'utls': u}, **({'insecure': True} if insecure else {}))
+            return {'type': 'vless', 'server': srv, 'server_port': 443, 'uuid': x['ws_uuid'], 'tls': tl, 'transport': {
+                'type': 'ws', 'path': x['ws_path'], 'max_early_data': 2048, 'early_data_header_name': 'Sec-WebSocket-Protocol', 'headers': {'Host': d}}}
+        r['ws-direct'] = wsv(s, e.get('domain') or e['sni'], True)
+        if e.get('domain'):
+            r['ws-cdn'] = wsv(e['domain'], e['domain'], False)
+    out = {k: ([dict(o, tag=k + '-' + name, server=o.get('server', s), server_port=int(o['server_port']))], k + '-' + name) for k, o in r.items()}
     st = {'type': 'shadowtls', 'tag': 'stls-' + name, 'server': s, 'server_port': int(p['shadowtls']), 'version': 3, 'password': x['shadowtls'], 'tls': cover}
     ss = {'type': 'shadowsocks', 'tag': 'shadowtls-' + name, 'method': '2022-blake3-aes-128-gcm', 'password': x['ss'], 'detour': st['tag']}
     out['shadowtls'] = ([st, ss], ss['tag'])
     return out
 
-def hop_outbound(hop):
-    """SSH-переход (sparfum): OpenSSH-конфиг hop.configPath от мастера (HostName/Port/User/IdentityFile) + hop.hostKey."""
-    g = {}
-    if hop.get('configPath') and os.path.isfile(hop['configPath']):
-        with open(hop['configPath'], encoding='utf-8-sig') as f:
-            for m in re.finditer(r'^\s*(HostName|Port|User|IdentityFile)\s+(.+?)\s*$', f.read(), re.M | re.I):
-                g.setdefault(m.group(1).lower(), m.group(2).strip('"'))
-    key = hop.get('keyFile') or g.get('identityfile')
-    if not (g.get('hostname') and g.get('user') and key and hop.get('hostKey')):
-        raise KeyError('у SSH-перехода нет host/user/ключа/hostKey')
-    return set_algs({'type': 'ssh', 'tag': 'hop-' + hop['name'], 'server': g['hostname'], 'server_port': int(g.get('port', 22)),
-                     'user': g['user'], 'private_key_path': key, 'host_key': list(hop['hostKey'])})
+def run_text(cmd):
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, creationflags=NOWIN).stdout.decode('utf-8', 'replace')
+    except (OSError, subprocess.SubprocessError):
+        raise Fail('не запустить ' + os.path.basename(cmd[0]))
+
+def hop_outbound(hop, prof, home):
+    """SSH-переход (sparfum) как в программе (Transport.Common.ps1 ~764-780): параметры из локального `ssh -G`, ключи хоста из known_hosts/hostKey."""
+    ssh = next((c for c in (prof.get('sshExecutable'), os.path.join(home or '', 'transport-bin', 'openssh', 'ssh.exe'), shutil.which('ssh'))
+                if c and os.path.isfile(c)), None)
+    kh, addr = hop.get('knownHostsPath'), str(hop.get('ssh') or hop.get('alias') or '')
+    if not ssh or (kh and not os.path.isfile(kh)):
+        raise Fail('нет ssh.exe или known_hosts SSH-перехода')
+    a = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ForwardAgent=no', '-o', 'StrictHostKeyChecking=yes']
+    a += ['-F', hop['configPath']] if hop.get('configPath') else []
+    a += ['-i', hop['keyFile'], '-o', 'IdentitiesOnly=yes'] if hop.get('keyFile') else []
+    a += ['-o', 'UserKnownHostsFile="%s"' % kh.replace('\\', '/'), '-o', 'GlobalKnownHostsFile=none'] if kh else []
+    m = re.match(r'^(?:([a-z_][a-z0-9_-]{0,31})@)?([a-zA-Z0-9][a-zA-Z0-9.-]{0,252}):(\d{1,5})$', addr)
+    if m:  # "[user@]host:port" - порт и пользователь отдельными параметрами
+        a += (['-l', m.group(1)] if m.group(1) else []) + ['-p', m.group(3)]
+        addr = m.group(2)
+    if not addr or addr.startswith('-') or '\n' in addr:
+        raise Fail('неверный SSH-алиас')
+    g, uh = {}, os.environ.get('USERPROFILE') or os.path.expanduser('~')
+    for line in run_text([ssh, '-n', '-G'] + a + [addr]).splitlines():
+        g.setdefault(line.partition(' ')[0], line.partition(' ')[2].strip().strip('"'))  # первая директива побеждает, как в Convert-TransportHop
+    ex = lambda p: re.sub(r'^~(?=[\\/]|$)', lambda _: uh, p.replace('%d', uh))
+    if not all(g.get(k) for k in ('hostname', 'user', 'identityfile', 'port')):
+        raise Fail('неполный SSH-алиас (ssh -G)')
+    name = g['hostname'] if g['port'] == '22' else '[%s]:%s' % (g['hostname'], g['port'])
+    if kh or not hop.get('hostKey'):
+        kg = os.path.join(os.path.dirname(ssh), 'ssh-keygen.exe' if os.name == 'nt' else 'ssh-keygen')
+        known = kh or ex((g.get('userknownhostsfile') or '~/.ssh/known_hosts').split()[0].strip('"'))
+        text = run_text([kg if os.path.isfile(kg) else 'ssh-keygen', '-F', name, '-f', known])
+        keys = [m.group(1) for m in re.finditer(r'^\S+\s+((?:ssh-|ecdsa-)[^ ]+\s+[A-Za-z0-9+/=]+)', text, re.M)]
+    else:
+        keys = [hop['hostKey']] if isinstance(hop['hostKey'], str) else [k for k in hop['hostKey'] if isinstance(k, str)]
+    if not keys:
+        raise Fail('нет закреплённого ключа хоста SSH-перехода')
+    return set_algs({'type': 'ssh', 'tag': 'hop-' + hop['name'], 'server': g['hostname'], 'server_port': int(g['port']), 'user': g['user'],
+                     'private_key_path': hop.get('keyFile') or ex(g['identityfile']), 'host_key': keys})
 
 def build_modes(outs, prof, cfg, args, home):
     """-> ({метка: (outbounds, final)}, {метка: причина пропуска}). auto = только пути через sparfum, прямые - по явному --mode."""
-    t, srv = cfg.get('transport') or {}, ({'server': args.server or prof.get('serverAddress')} if (args.server or prof.get('serverAddress')) else {})
+    t, sv = cfg.get('transport') or {}, args.server or prof.get('serverAddress')
+    srv = {'server': sv} if sv else {}
     vl, modes, miss = next((o for o in outs if o.get('type') == 'vless'), None), {}, {}
+    hops = list(t.get('hops') or [])
+    route = t.get('serverRoute') or (cfg.get('wizard') or {}).get('serverRoute') or {}  # сохранённый маршрут мастера (Transport.Common.ps1 ~712)
+    if route.get('used') == 'hop' and route.get('hop'):
+        h = dict(route['hop'], name='wizard-server-route', enabled=True, configPath=prof.get('configPath'))
+        if not h.get('knownHostsPath') and prof.get('knownHostsPath'):
+            h['knownHostsPath'] = os.path.join(os.path.dirname(prof['knownHostsPath']), 'known_hosts-hop')
+        hops = [x for x in hops if x.get('name') != h['name']] + [h]
+
     def vless(tag, **kw):  # копия VLESS канала (как $v в Get-TransportCandidates), без detour
         return dict({k: v for k, v in copy.deepcopy(vl).items() if k != 'detour'}, tag=tag, **kw)
-    for kind, key in (('entry', 'entries'), ('relay', 'relays'), ('hop', 'hops')):
-        for it in (t.get(key) or []) if args.mode in ('auto', kind) else []:
+    for kind, items in (('entry', t.get('entries')), ('relay', t.get('relays')), ('hop', hops)):
+        for it in (items or []) if args.mode in ('auto', kind) else []:
             if not it or it.get('enabled') is False:
                 continue
             try:
@@ -114,7 +153,7 @@ def build_modes(outs, prof, cfg, args, home):
                 if kind == 'relay':
                     modes['relay:' + n] = ([vless('vless-relay-' + n, server=it.get('host') or it['server'], server_port=int(it['port']))], 'vless-relay-' + n)
                 else:
-                    h = hop_outbound(it)
+                    h = hop_outbound(it, prof, home)
                     modes['hop:' + n] = ([h, vless('vless-sshhop-' + n, detour=h['tag'], **srv)], 'vless-sshhop-' + n)
             except (KeyError, TypeError, ValueError, Fail) as e:
                 miss['%s:%s' % (kind, it.get('name'))] = 'пропущен: ' + (str(e.args[0]) if e.args else e.__class__.__name__)
@@ -127,39 +166,74 @@ def build_modes(outs, prof, cfg, args, home):
         miss[args.mode] = 'в настройках нет такого outbound'
     return modes, miss
 
-def make_config(outs, final, port):
-    return {'log': {'level': 'warn'}, 'inbounds': [{'type': 'mixed', 'tag': 'poc-in', 'listen': '127.0.0.1', 'listen_port': port}],
+def make_config(outs, final, port):  # log.level=info: строка "sing-box started" - событие готовности (при warn её нет)
+    return {'log': {'level': 'info'}, 'inbounds': [{'type': 'mixed', 'tag': 'poc-in', 'listen': '127.0.0.1', 'listen_port': port}],
             'outbounds': copy.deepcopy(outs), 'route': {'final': final}}
 
+def strings(o):
+    if isinstance(o, str):
+        yield o
+    for v in (o.values() if isinstance(o, dict) else o if isinstance(o, list) else ()):
+        yield from strings(v)
+
 def mask(o, found=None):
-    """Копия с секретами -> '***'; найденные значения секретов складываются в found (для чистки вывода sing-box)."""
+    """Копия, где секретные поля скрыты целиком (любого типа: строка, список, объект); их строки попадают в found для чистки вывода."""
     if isinstance(o, dict):
-        r = {}
-        for k, v in o.items():
-            if k in SECRET_KEYS and isinstance(v, str):
-                found is not None and v and found.add(v)
-                r[k] = '***'
-            else:
-                r[k] = mask(v, found)
-        return r
+        for k in SECRET_KEYS:
+            if found is not None and k in o:
+                found.update(p for x in strings(o[k]) for p in [x] + x.splitlines() if len(p.strip()) >= 4)
+        return {k: '***' if k in SECRET_KEYS else mask(v, found) for k, v in o.items()}
     return [mask(x, found) for x in o] if isinstance(o, list) else o
 
-def recvn(s, n, dl):
+def scrub(text, secrets):
+    for x in sorted(secrets, key=len, reverse=True):
+        text = text.replace(x, '***')
+    return text
+
+def recv_until(s, dl, done, step=4096):
+    """Накапливает данные до done(buf) или конца потока; весь приём - в пределах одного deadline dl (предохранитель от зависания цели)."""
     buf = b''
-    while len(buf) < n:
+    while not done(buf):
         if dl - time.time() <= 0:
             raise socket.timeout()
         s.settimeout(dl - time.time())
-        c = s.recv(n - len(buf))
+        c = s.recv(step)
         if not c:
-            raise EOFError()
+            break
         buf += c
     return buf
 
+def recvn(s, n, dl):
+    b = recv_until(s, dl, lambda x: len(x) >= n, 1)  # по байту: не съесть данные цели, идущие сразу за ответом SOCKS
+    if len(b) < n:
+        raise EOFError()
+    return b
+
+def tls_probe(s, dl, ms):
+    """ClientHello без проверки сертификата; OK только по завершённому рукопожатию, ожидание - select до deadline."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    w = ctx.wrap_socket(s, do_handshake_on_connect=False)
+    try:
+        w.setblocking(False)
+        while True:
+            try:
+                w.do_handshake()
+                return True, ms(), 'TLS ' + str(w.version())
+            except (ssl.SSLWantReadError, ssl.SSLWantWriteError) as e:
+                want = ([w], []) if isinstance(e, ssl.SSLWantReadError) else ([], [w])
+                if not any(select.select(want[0], want[1], [], max(dl - time.time(), 0))):
+                    raise socket.timeout()
+            except ssl.SSLError as e:
+                return False, ms(), 'TLS: ' + str(getattr(e, 'reason', None) or e)[:40]
+    finally:
+        w.close()
+
 def check(proxy_port, target, timeout):
-    """SOCKS5 CONNECT через локальный sing-box; для :22 ещё баннер SSH-. -> (ok, мс, причина)."""
+    """SOCKS5 CONNECT через локальный sing-box + обмен с целью (22: баннер SSH-, 443: TLS, HTTP-порты: GET /). Один deadline на всё.
+    -> (True|False|None, мс, причина); None - соединение есть, но ответ цели не подтверждён (протокол порта неизвестен)."""
     host, _, port = target.rpartition(':')
-    t0 = time.time()
+    port, t0, stage = int(port), time.time(), ['SOCKS']
     dl, s = t0 + timeout, None
     ms = lambda: int((time.time() - t0) * 1000)
     try:
@@ -167,31 +241,29 @@ def check(proxy_port, target, timeout):
         s.sendall(b'\x05\x01\x00')
         if recvn(s, 2, dl) != b'\x05\x00':
             return False, 0, 'SOCKS: отказ'
-        try:
-            a = b'\x01' + socket.inet_aton(host)
-        except OSError:
-            a = b'\x03' + bytes([len(host.encode())]) + host.encode()
-        s.sendall(b'\x05\x01\x00' + a + struct.pack('>H', int(port)))
+        a = b'\x01' + socket.inet_aton(host) if re.match(r'^\d+\.\d+\.\d+\.\d+$', host) else b'\x03' + bytes([len(host)]) + host.encode()
+        s.sendall(b'\x05\x01\x00' + a + struct.pack('>H', port))
         head = recvn(s, 4, dl)
         if head[1] != 0:
             return False, ms(), SOCKS_ERR.get(head[1], 'код SOCKS %d' % head[1])
         recvn(s, {1: 6, 4: 18}.get(head[3]) or recvn(s, 1, dl)[0] + 2, dl)  # адрес в ответе не нужен
-        if port == '22':
-            s.settimeout(timeout)
-            d = s.recv(64)
-            if d.startswith(b'SSH-'):
-                return True, ms(), 'баннер ' + d.split(b'\n')[0].decode('ascii', 'replace').strip()[:40]
-            return False, ms(), 'нет баннера SSH-' if d else 'закрыто сервером без данных'
-        m = ms()
-        s.settimeout(0.7)  # VLESS отвечает на CONNECT сразу: ждём, не закроет ли сервер соединение
-        try:
-            if s.recv(1) == b'':
-                return False, m, 'закрыто сервером (цель недоступна?)'
-        except socket.timeout:
-            pass
-        return True, m, 'соединение установлено'
+        stage[0], kind = 'ответ цели', PROTO.get(port)
+        if kind == 'ssh':
+            b = recv_until(s, dl, lambda x: b'\n' in x)
+            if b.startswith(b'SSH-') and b'\n' in b:
+                return True, ms(), 'баннер ' + b.split(b'\n')[0].decode('ascii', 'replace').strip()[:40]
+            return False, ms(), 'нет баннера SSH-' if b else 'закрыто без ответа'
+        if kind == 'http':
+            s.sendall(b'GET / HTTP/1.0\r\nHost: ' + host.encode() + b'\r\n\r\n')
+            b = recv_until(s, dl, lambda x: b'\n' in x or len(x) >= 12)
+            if b.startswith(b'HTTP/'):
+                return True, ms(), 'ответ ' + b.split(b'\r')[0].split(b'\n')[0].decode('ascii', 'replace')[:30]
+            return False, ms(), 'ответ не HTTP' if b else 'закрыто без ответа'
+        if kind == 'tls':
+            return tls_probe(s, dl, ms)
+        return None, ms(), 'соединение есть, ответ не подтверждён'
     except socket.timeout:
-        return False, int(timeout * 1000), 'таймаут'
+        return False, ms(), 'таймаут (%s)' % stage[0]
     except (EOFError, ConnectionResetError):
         return False, ms(), 'соединение сброшено'
     except OSError as e:
@@ -200,44 +272,53 @@ def check(proxy_port, target, timeout):
         s and s.close()
 
 def run_mode(label, outs, final, singbox, args):
-    """-> (строки результата, запущен ли sing-box). Всегда убирает процесс и временную папку."""
-    tmp, proc, secrets = tempfile.mkdtemp(prefix='lanpoc-'), None, set()
+    tmp, proc, pt, secrets = tempfile.mkdtemp(prefix='lanpoc-'), None, None, set()
     mask(outs, secrets)
+    fail = lambda why: ([(label, 'запуск sing-box', False, 0, why)], False)
     try:
         with socket.socket() as sk:
             sk.bind(('127.0.0.1', 0))
             port = sk.getsockname()[1]
-        cfg, err = os.path.join(tmp, 'config.json'), os.path.join(tmp, 'stderr.txt')
+        cfg = os.path.join(tmp, 'config.json')
         with os.fdopen(os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
             json.dump(make_config(outs, final, port), f)
-        with open(err, 'wb') as ef:
+        try:
+            proc = subprocess.Popen([singbox, 'run', '-c', cfg], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                    cwd=tmp, creationflags=NOWIN)
+        except OSError as e:
+            return fail(e.__class__.__name__)
+        tail, started, ready = collections.deque(maxlen=6), [], threading.Event()
+
+        def pump():  # события: строка запуска sing-box и конец потока (процесс вышел); журнал чистится построчно, до любой обрезки
+            for raw in iter(proc.stderr.readline, b''):
+                line = scrub(raw.decode('utf-8', 'replace'), secrets).strip()
+                tail.append(line)
+                if 'sing-box started' in line:
+                    started.append(1)
+                    ready.set()
+            ready.set()
+        pt = threading.Thread(target=pump, daemon=True)
+        pt.start()
+        # Предохранитель: других событий готовности у sing-box нет; 3 с только прекращают ожидание, успех объявляет строка запуска
+        # (или прямая проверка порта, если формат строки изменится), но не истечение времени.
+        ready.wait(3)
+        if not started:
             try:
-                proc = subprocess.Popen([singbox, 'run', '-c', cfg], stdin=subprocess.DEVNULL, stdout=ef, stderr=ef, cwd=tmp, creationflags=NOWIN)
-            except OSError as e:
-                return [(label, 'запуск sing-box', False, 0, e.__class__.__name__)], False
-        up, end = False, time.time() + 3
-        while not up and time.time() < end and proc.poll() is None:
-            try:
-                socket.create_connection(('127.0.0.1', port), 0.2).close()
-                up = True
+                socket.create_connection(('127.0.0.1', port), 0.5).close()
             except OSError:
-                time.sleep(0.1)
-        if not up:
-            tail = open(err, encoding='utf-8', errors='replace').read()[-300:]
-            for sec in sorted(secrets, key=len, reverse=True):
-                tail = tail.replace(sec, '***')
-            return [(label, 'запуск sing-box', False, 0, tail.strip().replace('\n', ' | ') or 'порт не открылся за 3 с')], False
+                return fail(' | '.join(tail)[-300:] or 'sing-box не запустился')
         names, res = args.targets + [args.control], [None] * (len(args.targets) + 1)
-        def work(i):
-            res[i] = check(port, names[i], args.timeout)
-        th = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(len(names))]
+        th = [threading.Thread(target=lambda i=i: res.__setitem__(i, check(port, names[i], args.timeout)), daemon=True) for i in range(len(names))]
         [t.start() for t in th]
-        [t.join(args.timeout * 2 + 2) for t in th]
+        [t.join(args.timeout + 2) for t in th]  # предохранитель: сами проверки уже ограничены общим deadline
         return [(label, ('контроль ' if i == len(args.targets) else '') + n) + (res[i] or (False, 0, 'не завершено')) for i, n in enumerate(names)], True
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()  # нечего корректно завершать: временный конфиг и SOCKS без состояния
             proc.wait(3)
+        if proc is not None:
+            pt and pt.join(2)  # поток чтения получил конец потока после завершения процесса
+            proc.stderr.close()
         shutil.rmtree(tmp, ignore_errors=True)
 
 def main(argv=None):
@@ -252,7 +333,7 @@ def main(argv=None):
     ap.add_argument('--kinds', type=lambda v: v.split(','), help='виды entry: ' + ','.join(KINDS))
     ap.add_argument('--targets', type=lambda v: [x.strip() for x in v.split(',') if x.strip()], default='192.168.88.244:22,192.168.87.188:443,192.168.88.245:8090')
     ap.add_argument('--control', default='1.1.1.1:443')
-    ap.add_argument('--timeout', type=float, default=3)
+    ap.add_argument('--timeout', type=float, default=3, help='общий срок на проверку одной цели, с')
     ap.add_argument('--print-config', action='store_true', help='показать конфиги с замаскированными секретами и выйти')
     args = ap.parse_args(argv)
     try:
@@ -275,24 +356,23 @@ def main(argv=None):
         for n, (o, final) in modes.items():
             r, started = run_mode(n, o, final, singbox, args)
             rows, ran = rows + r, ran or started
-            if started and all(x[2] for x in r if not x[1].startswith('контроль ')):
+            if started and all(x[2] is True for x in r if not x[1].startswith('контроль ')):
                 passed.append(n)
     except KeyboardInterrupt:
         print('Прервано (Ctrl+C), sing-box остановлен.')
         return 2
     rows += [(n, '-', False, 0, why) for n, why in miss.items()]
     w = max(len(x[0]) for x in rows), max(len(x[1]) for x in rows)
-    print('%-*s | %-*s | %-4s | %5s | %s' % (w[0], 'режим', w[1], 'цель', 'итог', 'мс', 'причина'))
+    print('%-*s | %-*s | %-5s | %5s | %s' % (w[0], 'режим', w[1], 'цель', 'итог', 'мс', 'причина'))
     for m, tgt, ok, ms, why in rows:
-        print('%-*s | %-*s | %-4s | %5d | %s' % (w[0], m, w[1], tgt, 'OK' if ok else 'FAIL', ms, why))
+        print('%-*s | %-*s | %-5s | %5d | %s' % (w[0], m, w[1], tgt, {True: 'OK', False: 'FAIL', None: 'СОЕД.'}[ok], ms, why))
     if passed:
         print('ИТОГ: ЛВС клиники достижима (режимы: %s).' % ', '.join(passed))
         return 0
     if not ran:
-        print('ИТОГ: sing-box не удалось запустить ни в одном режиме - см. причины выше.')
-        return 2
-    ctl = any(x[1].startswith('контроль ') and x[2] for x in rows)
-    print('ИТОГ: ЛВС не достижима. ' + ('Туннель работает (контроль OK), но адреса клиники не отвечают: проверьте маршрут ЛВС на сервере.'
+        return print('ИТОГ: sing-box не удалось запустить ни в одном режиме - см. причины выше.') or 2
+    ctl = any(x[1].startswith('контроль ') and x[2] is True for x in rows)
+    print('ИТОГ: ЛВС не достижима (СОЕД. = соединение есть, ответ цели не подтверждён: не успех). ' + ('Туннель работает (контроль OK), но адреса клиники не отвечают: проверьте маршрут ЛВС на сервере.'
           if ctl else 'Туннель не работает ни в одном режиме (контрольный адрес тоже недоступен).'))
     return 1
 
