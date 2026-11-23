@@ -1,5 +1,5 @@
 """Тест сборки конфига и маскировки lan_poc.py: без сети и без sing-box."""
-import contextlib, io, json, os, socket, stat, sys, tempfile, threading, time, unittest
+import contextlib, io, json, os, socket, stat, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -35,7 +35,9 @@ class LanPocTest(unittest.TestCase):
             json.dump(dict(ENTRY, domain='cdn.example'), f)
         # подставной ssh: печатает вывод `ssh -G` и пишет свои аргументы в файл
         self.argfile = os.path.join(d, 'ssh-args.txt')
-        self.ssh = self.script('ssh', "import sys\nopen(%r, 'w').write(' '.join(sys.argv[1:]))\nprint('user hopper\\nhostname 192.0.2.9\\nport 2222\\nidentityfile %%d/k1\\nidentityfile k2')\n" % self.argfile)
+        self.ssh = self.script('ssh', "import sys\nopen(%r, 'w').write(' '.join(sys.argv[1:]))\nprint('user hopper\\nhostname 192.0.2.9\\nport 2222\\nidentityfile %%d/k1\\nidentityfile k2\\nuserknownhostsfile \"/home/A B/known_hosts\" /other')\n" % self.argfile)
+        self.kgfile = os.path.join(d, 'keygen-args.txt')
+        self.script('ssh-keygen', "import sys\nopen(%r, 'w').write(' '.join(sys.argv[1:]))\nprint('[192.0.2.9]:2222 ssh-ed25519 KEYDATA')\n" % self.kgfile)
         self.prof = {'sshExecutable': self.ssh, 'serverAddress': '203.0.113.1', 'configPath': os.path.join(d, 'ssh.conf'),
                      'knownHostsPath': os.path.join(d, 'known_hosts')}
         self.cfg = {'transport': {'cacheRoot': d, 'entries': [{'name': 'rd-entry'}], 'relays': [{'name': 'r1', 'host': '192.0.2.5', 'port': 8443}],
@@ -139,8 +141,23 @@ class LanPocTest(unittest.TestCase):
         self.assertNotIn(secret[-60:], rows[0][4])
         self.assertIn('***', rows[0][4])
 
+    def test_hop_known_hosts_path_with_spaces_is_kept_whole(self):
+        hop = {'name': 'h2', 'ssh': 'hopper@192.0.2.9:2222', 'keyFile': os.path.join(self.tmp.name, 'key')}  # ни knownHostsPath, ни hostKey
+        out = lan_poc.hop_outbound(hop, self.prof, self.tmp.name)
+        self.assertEqual(out['host_key'], ['ssh-ed25519 KEYDATA'])
+        with open(self.kgfile) as f:
+            self.assertEqual(f.read(), '-F [192.0.2.9]:2222 -f /home/A B/known_hosts')
+
+    def test_short_secrets_are_scrubbed_as_whole_tokens(self):
+        found = set()
+        text = json.dumps(lan_poc.mask({'type': 'vless', 'tls': {'reality': {'short_id': 'a7'}}, 'password': 'pw'}, found))
+        self.assertEqual(found, {'a7', 'pw'})
+        self.assertNotIn('a7', text)
+        self.assertEqual(lan_poc.scrub('short_id a7, pw=pw; data a7x pwd ba7', found), 'short_id ***, ***=***; data a7x pwd ba7')
+
 
 class FakeSock:
+    """Подставной сокет с заготовленными порциями (фрагментация); дальше - конец потока."""
     def __init__(self, chunks):
         self.chunks = list(chunks)
 
@@ -151,82 +168,85 @@ class FakeSock:
         return self.chunks.pop(0) if self.chunks else b''
 
 
-class StreamSock(FakeSock):
-    def __init__(self, data):
-        self.data = data
+class Conn:
+    """Подставной сокет: отдаёт заготовленные байты, затем конец потока или socket.timeout (цель молчит) - без реальных ожиданий."""
+    def __init__(self, data=b'', silent=False):
+        self.data, self.silent = data, silent
+
+    def settimeout(self, t):
+        pass
+
+    def sendall(self, b):
+        pass
+
+    def close(self):
+        pass
 
     def recv(self, n):
+        if not self.data and self.silent:
+            raise socket.timeout()
         chunk, self.data = self.data[:n], self.data[n:]
         return chunk
 
 
-def fake_socks(after, reply=0):
-    """Подставной SOCKS5 на loopback (без внешней сети): после CONNECT вызывает after(conn); -> порт."""
-    srv = socket.socket()
-    srv.bind(('127.0.0.1', 0))
-    srv.listen(1)
+SOCKS_OK = b'\x05\x00' + b'\x05\x00\x00\x01' + b'\x00' * 6  # ответ на приветствие + успех CONNECT
 
-    def exact(c, n):
-        b = b''
-        while len(b) < n:
-            b += c.recv(n - len(b))
-        return b
 
-    def serve():
-        c, _ = srv.accept()
-        with c:
-            exact(c, 3)
-            c.sendall(b'\x05\x00')
-            exact(c, 10)
-            c.sendall(b'\x05' + bytes([reply]) + b'\x00\x01' + b'\x00' * 6)
-            if reply == 0:
-                after(c)
-        srv.close()
-    threading.Thread(target=serve, daemon=True).start()
-    return srv.getsockname()[1]
+def probe(port, after=b'', silent=False, reply=0):
+    conn = Conn(b'\x05\x00' + b'\x05' + bytes([reply]) + b'\x00\x01' + b'\x00' * 6 + after, silent)
+    with mock.patch.object(socket, 'create_connection', return_value=conn):
+        return lan_poc.check(1, '192.0.2.1:%d' % port, 3)
+
+
+def probe_tls(after, no_events=False):
+    """TLS поверх настоящей пары сокетов; no_events - select ничего не сообщает (цель молчит), без реального ожидания."""
+    a, b = socket.socketpair()
+    try:
+        b.sendall(SOCKS_OK + after)
+        with mock.patch.object(socket, 'create_connection', return_value=a), \
+                mock.patch.object(lan_poc.select, 'select', return_value=([], [], [])) if no_events else contextlib.nullcontext():
+            return lan_poc.check(1, '192.0.2.1:443', 3)
+    finally:
+        b.close()
 
 
 class CheckTest(unittest.TestCase):
     def test_banner_is_accumulated_across_fragments(self):
-        got = lan_poc.recv_until(FakeSock([b'S', b'SH-2.0-X\r', b'\n']), time.time() + 5, lambda b: b'\n' in b)
+        got = lan_poc.recv_until(FakeSock([b'S', b'SH-2.0-X\r', b'\n']), float('inf'), lambda b: b'\n' in b)
         self.assertEqual(got, b'SSH-2.0-X\r\n')
 
     def test_socks_reply_does_not_swallow_target_data(self):
-        sock = StreamSock(b'\x05\x00\x00\x01SSH-')
-        self.assertEqual(lan_poc.recvn(sock, 4, time.time() + 5), b'\x05\x00\x00\x01')
-        self.assertEqual(sock.data, b'SSH-')
+        conn = Conn(b'\x05\x00\x00\x01SSH-')
+        self.assertEqual(lan_poc.recvn(conn, 4, float('inf')), b'\x05\x00\x00\x01')
+        self.assertEqual(conn.data, b'SSH-')
 
     def test_recv_stops_at_eof_and_at_deadline(self):
-        self.assertEqual(lan_poc.recv_until(FakeSock([b'SS']), time.time() + 5, lambda b: b'\n' in b), b'SS')
+        self.assertEqual(lan_poc.recv_until(FakeSock([b'SS']), float('inf'), lambda b: b'\n' in b), b'SS')
         with self.assertRaises(socket.timeout):
-            lan_poc.recv_until(FakeSock([b'x']), time.time() - 1, lambda b: False)
+            lan_poc.recv_until(FakeSock([b'x']), 0, lambda b: False)  # срок уже прошёл
 
     def test_ssh_banner_ok_and_garbage_fails(self):
-        ok = lan_poc.check(fake_socks(lambda c: c.sendall(b'SSH-2.0-OpenSSH_9\r\n')), '192.0.2.1:22', 2)
-        self.assertEqual(ok[0], True)
-        self.assertEqual(lan_poc.check(fake_socks(lambda c: c.sendall(b'HELLO\n')), '192.0.2.1:22', 2)[0], False)
+        self.assertEqual(probe(22, b'SSH-2.0-OpenSSH_9\r\n')[0], True)
+        self.assertEqual(probe(22, b'HELLO\n')[0], False)
 
     def test_http_needs_http_answer(self):
-        def answer(c):
-            c.recv(4096)
-            c.sendall(b'HTTP/1.0 200 OK\r\n\r\n')
-        self.assertEqual(lan_poc.check(fake_socks(answer), '192.0.2.1:8090', 2)[0], True)
-        self.assertEqual(lan_poc.check(fake_socks(lambda c: None), '192.0.2.1:8090', 2)[0], False)  # соединение закрыто без ответа
+        self.assertEqual(probe(8090, b'HTTP/1.0 200 OK\r\n\r\n')[0], True)
+        self.assertEqual(probe(8090, b'<html>\n')[0], False)
+        self.assertEqual(probe(8090)[0], False)  # соединение закрыто без ответа
 
     def test_connect_without_answer_is_never_ok(self):
-        stop = threading.Event()
-        for port in (8090, 22, 443):  # SOCKS-успех есть, цель молчит: только FAIL по deadline (предохранитель), не OK
-            res = lan_poc.check(fake_socks(lambda c: stop.wait(5)), '192.0.2.1:%d' % port, 0.3)
-            self.assertEqual((res[0], 'таймаут' in res[2]), (False, True), port)
-        stop.set()
+        for port in (8090, 22):  # SOCKS-успех есть, цель молчит: socket.timeout отдаётся сразу - только FAIL, не OK
+            res = probe(port, silent=True)
+            self.assertEqual((res[0], res[2]), (False, 'таймаут (ответ цели)'), port)
+        res = probe_tls(b'', no_events=True)
+        self.assertEqual((res[0], res[2]), (False, 'таймаут (ответ цели)'))
 
     def test_unknown_protocol_is_unconfirmed_not_ok(self):
-        res = lan_poc.check(fake_socks(lambda c: None), '192.0.2.1:9999', 2)
-        self.assertIsNone(res[0])
+        self.assertIsNone(probe(9999)[0])
 
     def test_tls_garbage_and_socks_error_fail(self):
-        self.assertEqual(lan_poc.check(fake_socks(lambda c: c.sendall(b'garbage-not-tls\n' * 10)), '192.0.2.1:443', 2)[0], False)
-        res = lan_poc.check(fake_socks(None, reply=5), '192.0.2.1:22', 2)
+        self.assertEqual(probe_tls(b'garbage-not-tls\n' * 10)[0], False)
+        res = probe(22, reply=5)
         self.assertEqual((res[0], res[2]), (False, 'отказ в соединении'))
 
 

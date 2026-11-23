@@ -104,14 +104,14 @@ def hop_outbound(hop, prof, home):
         raise Fail('неверный SSH-алиас')
     g, uh = {}, os.environ.get('USERPROFILE') or os.path.expanduser('~')
     for line in run_text([ssh, '-n', '-G'] + a + [addr]).splitlines():
-        g.setdefault(line.partition(' ')[0], line.partition(' ')[2].strip().strip('"'))  # первая директива побеждает, как в Convert-TransportHop
+        g.setdefault(line.partition(' ')[0], next((a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', line.partition(' ')[2])), ''))  # первая директива и первое значение (с учётом кавычек) побеждают
     ex = lambda p: re.sub(r'^~(?=[\\/]|$)', lambda _: uh, p.replace('%d', uh))
     if not all(g.get(k) for k in ('hostname', 'user', 'identityfile', 'port')):
         raise Fail('неполный SSH-алиас (ssh -G)')
     name = g['hostname'] if g['port'] == '22' else '[%s]:%s' % (g['hostname'], g['port'])
     if kh or not hop.get('hostKey'):
         kg = os.path.join(os.path.dirname(ssh), 'ssh-keygen.exe' if os.name == 'nt' else 'ssh-keygen')
-        known = kh or ex((g.get('userknownhostsfile') or '~/.ssh/known_hosts').split()[0].strip('"'))
+        known = kh or ex(g.get('userknownhostsfile') or '~/.ssh/known_hosts')
         text = run_text([kg if os.path.isfile(kg) else 'ssh-keygen', '-F', name, '-f', known])
         keys = [m.group(1) for m in re.finditer(r'^\S+\s+((?:ssh-|ecdsa-)[^ ]+\s+[A-Za-z0-9+/=]+)', text, re.M)]
     else:
@@ -181,13 +181,13 @@ def mask(o, found=None):
     if isinstance(o, dict):
         for k in SECRET_KEYS:
             if found is not None and k in o:
-                found.update(p for x in strings(o[k]) for p in [x] + x.splitlines() if len(p.strip()) >= 4)
+                found.update(p for x in strings(o[k]) for p in [x] + x.splitlines() if p.strip())
         return {k: '***' if k in SECRET_KEYS else mask(v, found) for k, v in o.items()}
     return [mask(x, found) for x in o] if isinstance(o, list) else o
 
 def scrub(text, secrets):
     for x in sorted(secrets, key=len, reverse=True):
-        text = text.replace(x, '***')
+        text = text.replace(x, '***') if len(x) >= 4 else re.sub(r'(?<![\w-])%s(?![\w-])' % re.escape(x), '***', text)  # короткие - только целыми токенами
     return text
 
 def recv_until(s, dl, done, step=4096):
