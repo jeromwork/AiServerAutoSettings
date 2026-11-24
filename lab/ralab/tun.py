@@ -1,18 +1,21 @@
 """TUN-адаптер ralab-tun только для сетей клиники (route_address), второй sing-box (ralab-core) -> постоянный lanProxy.
 По умолчанию ВЫКЛЮЧЕН: включается разделом lab-конфига tun {enabled: true, routes: [...]} (routes - для опытов, например один адрес /32).
 Подсети, пересекающиеся с адресами самого ПК (домашняя сеть), не берутся - иначе TUN перехватил бы локальный трафик.
-Маршруты живут, пока жив процесс (auto_route); умер Python - Job Object гасит sing-box, маршруты снимаются.
+Маршруты и DNS-адрес адаптера (.2, отвечает сам sing-box) живут, пока жив процесс (auto_route); умер Python - Job Object гасит sing-box, маршруты снимаются.
 Отключение: tun.enabled=false или ra-lab exec 'Stop-Process -Name ralab-core' (только лабораторный TUN-процесс называется tun в procs).
 """
 import ipaddress, json, os, re, subprocess, threading, time
 
 from . import journal, procs
+from .forward import parse_nets
 from .bus import bus
 
 NAME = 'tun'
 # Формат PnPDeviceID не угадываем: допускаем оба известных вида, строго fullmatch; дополнительно фильтр по InterfaceDescription.
 WINTUN_ID = re.compile(r'ROOT\\(?:WINTUN|NET)\\\d{1,4}|SWD\\WINTUN\\\{[0-9A-Fa-f-]{36}\}', re.IGNORECASE)
 OUR_NAME = re.compile(r'ralab-tun.*')  # главная защита: чужие sing-box-адаптеры (happ-tun) имеют то же описание, но другое имя
+FAKEIP = '198.18.0.0/15'  # ответы DNS для доменов канала; живут только в памяти sing-box
+DNS_UP = ['1.1.1.1', '9.9.9.9']  # остальные имена - напрямую мимо канала (не через 172.19.0.2, иначе петля)
 GUID = re.compile(r'\{?[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}?')
 
 
@@ -197,6 +200,8 @@ class Tun:
             if w.is_alive():
                 journal.log('tun', 'stop.worker_busy', {}, 'поток старта ещё занят; очистку всё равно выполняем, новый старт отменён')
         self.ctx.forward.tun_nets = []
+        if procs.WIN:  # кэш Windows не должен держать fake-IP после выгрузки (это не настройка, только сброс кэша)
+            _run(['ipconfig', '/flushdns'], 3)
         self._clean_ghost(CLEANUP_BUDGET)
 
     def _start(self, t, gen):
@@ -222,11 +227,24 @@ class Tun:
             self.fails = 0  # это не сбой запуска
             return
         self.routes = routes
+        dns = self._dns_rule(st.cfg) if t.get('dns') is not False else None
         cfg = {'log': {'level': 'info'},
                'inbounds': [{'type': 'tun', 'tag': 'tun-in', 'interface_name': 'ralab-tun', 'address': [t.get('address') or '172.19.0.1/30'], 'mtu': 1400,
-                             'auto_route': True, 'strict_route': False, 'route_address': routes, 'stack': 'system'}],
-               'outbounds': [{'type': 'socks', 'tag': 'chan', 'server': '127.0.0.1', 'server_port': self.socks, 'version': '5'}],
+                             'auto_route': True, 'strict_route': False, 'route_address': routes + ([FAKEIP] if dns else []), 'stack': 'system'}],
+               'outbounds': [{'type': 'socks', 'tag': 'chan', 'server': '127.0.0.1', 'server_port': self.socks, 'version': '5'},
+                             {'type': 'direct', 'tag': 'direct'}],
                'route': {'final': 'chan', 'auto_detect_interface': True}}
+        if dns:
+            # DNS ПК: sing-box сам ставит адаптеру ralab-tun DNS-адрес (.2) и снимает его вместе с адаптером; в Windows мы ничего не пишем.
+            # Домены канала -> fake-IP из FAKEIP (маршрут в TUN), sing-box по нему знает имя и отдаёт lanProxy SOCKS5 по имени.
+            # Прочие имена -> DNS_UP напрямую. TTL 10 с: после выгрузки fake-IP в кэше Windows не живут дольше.
+            cfg['dns'] = {'servers': [{'type': 'udp', 'tag': 'up%d' % i, 'server': a, 'detour': 'direct'} for i, a in enumerate(DNS_UP)] +
+                                     [{'type': 'fakeip', 'tag': 'fake', 'inet4_range': FAKEIP}],
+                          'rules': [dict(dns, query_type=['AAAA'], action='predefined', rcode='NOERROR'),
+                                    dict(dns, query_type=['A'], action='route', server='fake', rewrite_ttl=10)],
+                          'final': 'up0'}
+            cfg['route']['rules'] = [{'port': 53, 'action': 'hijack-dns'}, {'ip_cidr': DNS_UP, 'outbound': 'direct'}]
+            cfg['route']['default_domain_resolver'] = 'up0'  # без него sing-box 1.14 не стартует при разделе dns
         d = os.path.join(self.ctx.home, 'private')
         path = os.path.join(d, 'tun.json')
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
@@ -243,7 +261,8 @@ class Tun:
             if gen != self.gen or self.closing or self.cancel.is_set():
                 return
             self.before = before
-            self.ctx.forward.tun_nets = [{'name': 'tun', 'nets': [ipaddress.ip_network(r) for r in routes], 'domains': []}]
+            # FAKEIP тоже в канал: если имя по fake-IP не восстановилось, lanProxy не должен идти «напрямую» обратно в TUN (петля)
+            self.ctx.forward.tun_nets = [{'name': 'tun', 'nets': [ipaddress.ip_network(r) for r in routes + ([FAKEIP] if dns else [])], 'domains': []}]
             try:
                 p = procs.start(NAME, [exe, 'run', '-c', path], src='tun', cwd=d, graceful=True)
             except (OSError, ValueError) as e:
@@ -251,8 +270,26 @@ class Tun:
                 return
         self.started = time.monotonic()
         self.last = 'запущен, маршруты: %s' % ', '.join(routes)
-        journal.log('tun', 'start', {'routes': routes, 'socks': self.socks}, 'TUN ralab-tun запускается')
+        journal.log('tun', 'start', {'routes': routes, 'socks': self.socks, 'dns': dns}, 'TUN ralab-tun запускается')
         self._remember(p, gen)
+
+    @staticmethod
+    def _dns_rule(cfg):
+        """Домены канала (lan[].share.domains, happier.viaChannel) -> условие правила DNS sing-box или None."""
+        exact, suffix = set(), set()
+        for n in parse_nets(cfg):
+            for d in n['domains']:
+                d = d.strip().rstrip('.')
+                if d.startswith('*.') and '*' not in d[2:] and '?' not in d[2:]:
+                    suffix.add(d[2:])
+                elif d and '*' not in d and '?' not in d:
+                    exact.add(d)
+        rule = {}
+        if exact:
+            rule['domain'] = sorted(exact)
+        if suffix:
+            rule['domain_suffix'] = sorted(suffix)
+        return rule or None
 
     def _snapshot(self, timeout, cancel=None):
         """Wintun-адаптеры (включая скрытые): {pnp: {pnp, guid, status}} или None, если спросить не удалось."""
