@@ -238,7 +238,7 @@ class Tun:
             # DNS ПК: sing-box сам ставит адаптеру ralab-tun DNS-адрес (.2) и снимает его вместе с адаптером; в Windows мы ничего не пишем.
             # Домены канала -> fake-IP из FAKEIP (маршрут в TUN), sing-box по нему знает имя и отдаёт lanProxy SOCKS5 по имени.
             # Прочие имена -> DNS_UP напрямую. TTL 10 с: после выгрузки fake-IP в кэше Windows не живут дольше.
-            cfg['dns'] = {'servers': [{'type': 'udp', 'tag': 'up%d' % i, 'server': a, 'detour': 'direct'} for i, a in enumerate(DNS_UP)] +
+            cfg['dns'] = {'servers': [{'type': 'udp', 'tag': 'up%d' % i, 'server': a} for i, a in enumerate(DNS_UP)] +
                                      [{'type': 'fakeip', 'tag': 'fake', 'inet4_range': FAKEIP}],
                           'rules': [dict(dns, query_type=['AAAA'], action='predefined', rcode='NOERROR'),
                                     dict(dns, query_type=['A'], action='route', server='fake', rewrite_ttl=10)],
