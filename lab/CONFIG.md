@@ -18,7 +18,7 @@
   "vpn": {"mode": "off", "bridges": [], "direct": {"domains": []}},
   "lan": [{"name": "Клиника", "host": "192.0.2.7", "port": 1194,
            "share": {"enabled": true, "subnets": ["192.168.87.0/24"], "domains": ["eastclinic.local"]}}],
-  "tun": {"enabled": true},
+  "tun": {},
   "happier": {"localWeb": {"enabled": true, "port": 47831, "serverPort": 47831}},
   "disk": {"home": "%LOCALAPPDATA%\\RemoteDisk"}
 }
@@ -44,7 +44,7 @@
 | `autostart` | запускать при входе в Windows | нет | `false` |
 | `vpn.mode` | режим VPN: `off`, `auto`, `only` (другое отвергается; пишется в состояние при применении); остальные поля `vpn` (`bridges`, `direct.domains`) читает код VPN | нет | `off` |
 | `lan` | сети ЛВС: `name`, `host`, `port`, `share{enabled, subnets, domains}` | нет | нет |
-| `tun` | `{"enabled": true}`: по умолчанию TUN выключен, включается только так | нет | выключен |
+| `tun` | `{"enabled": false}` выключает TUN; без поля TUN включён (поднимается, если есть сети `lan` с подсетями) | нет | включён |
 | `happier.localWeb` | `{enabled, port, serverPort}`: `enabled: true` включает проброс Happier, `port` на ПК, `serverPort` на сервере; без `enabled` и `serverPort` проброс не создаётся | нет | нет (47831 / 47831) |
 | `forwards`, `lanProxy` | проброс портов и порт прокси ЛВС (как в конфиге Программы) | нет | по умолчанию кода |
 | `disk.home` | папка Диска | нет | `%LOCALAPPDATA%\RemoteDisk` |

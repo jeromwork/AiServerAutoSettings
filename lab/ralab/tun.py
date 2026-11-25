@@ -1,5 +1,5 @@
 """TUN-адаптер RA2-LAN только для сетей клиники (route_address), второй sing-box (ralab-core) -> постоянный lanProxy.
-По умолчанию ВЫКЛЮЧЕН: включается разделом lab-конфига tun {enabled: true, routes: [...]} (routes - для опытов, например один адрес /32).
+По умолчанию ВКЛЮЧЁН (нужны сети lan с подсетями); выключается только tun {enabled: false}; раздел tun {routes: [...]} (routes - для опытов, например один адрес /32).
 Подсети, пересекающиеся с адресами самого ПК (домашняя сеть), не берутся - иначе TUN перехватил бы локальный трафик.
 Маршруты (сети клиники + адреса доменов канала) живут, пока жив процесс (auto_route); DNS ПК не трогаем (dns_mode disabled); умер Python - Job Object гасит sing-box, маршруты снимаются.
 V11: по умолчанию TUN - входящий tun-in в ОБЩЕМ sing-box канала (один процесс ralab-core). Упал sing-box с TUN - следующий запуск
@@ -109,13 +109,13 @@ class Tun:
         was_off, self.tun_off = self.tun_off, False  # новая попытка TUN в общем sing-box после смены настроек/VPN
         if was_off and self.plan:
             bus.publish('singbox.tun')
-        if self._cfg().get('enabled') is not True or not self.embedded():
+        if self._cfg().get('enabled') is False or not self.embedded():
             if self.plan or self.with_tun:
                 self.plan = None
                 bus.publish('singbox.tun')  # общий sing-box перезапустится без TUN
-        if self._cfg().get('enabled') is not True:
+        if self._cfg().get('enabled') is False:
             self.stop(closing=False)
-            self.last = 'выключен (tun.enabled не true)'
+            self.last = 'выключен (tun.enabled=false)'
             return
         self._ensure()
 
@@ -123,7 +123,7 @@ class Tun:
     def launch_part(self):
         """Вызывает SingBox._launch: (inbound, outbound, rule) для общего конфига или None. Запоминает, идёт ли TUN в этом запуске."""
         t, pl = self._cfg(), self.plan
-        self.with_tun = bool(pl and t.get('enabled') is True and self.embedded() and not self.tun_off and not self.closing)
+        self.with_tun = bool(pl and t.get('enabled') is not False and self.embedded() and not self.tun_off and not self.closing)
         if not self.with_tun:
             if self.embedded():
                 self.ctx.forward.tun_nets = []
@@ -137,7 +137,7 @@ class Tun:
         return inbound, outbound, {'inbound': 'tun-in', 'outbound': 'tun-lan'}
 
     def wants(self):
-        return bool(self.plan and self._cfg().get('enabled') is True and self.embedded() and not self.tun_off)
+        return bool(self.plan and self._cfg().get('enabled') is not False and self.embedded() and not self.tun_off)
 
     def crashed(self, code):
         """sing-box с TUN вышел сам: следующий запуск - без TUN, чтобы не потерять канал."""
@@ -235,7 +235,7 @@ class Tun:
     def _ensure_locked(self):
         """Старт, если TUN включён, а процесса нет. Не чаще раза в 30 с, не больше 5 попыток подряд; живой TUN не трогаем."""
         t = self._cfg()
-        if self.closing or self.stopping or t.get('enabled') is not True:
+        if self.closing or self.stopping or t.get('enabled') is False:
             return
         if self.embedded():
             listener = self.ctx.forward.listeners.get('lanProxy') or {}
