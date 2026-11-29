@@ -61,6 +61,7 @@ type quitReq struct {
 
 type core struct {
 	alerts      *AlertSet      // активные тревоги (alerts.go)
+	flt         faultCore      // имитация отказов (fault.go)
 	alertsDirty atomic.Bool    // набор изменился без оповещения (warn): всё равно опубликовать
 	persistWG   sync.WaitGroup // фоновые записи режима VPN (тесты ждут завершения до очистки TempDir)
 	underMu     sync.Mutex     // underAddr: последний разрешённый адрес сервера VPN для определения нижнего адаптера
@@ -493,6 +494,7 @@ func (c *core) startNetwork(ctx context.Context) {
 			c.compMu.Lock()
 			c.ch = ch
 			c.compMu.Unlock()
+			c.faultReapply(ch)
 			updates, unsub := ch.Subscribe()
 			go c.watchChannel(ctx, updates, unsub)
 			if err = ch.Start(ctx); err != nil {
