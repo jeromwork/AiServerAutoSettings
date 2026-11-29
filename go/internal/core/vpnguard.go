@@ -27,6 +27,8 @@ type tunGuard struct {
 	fails         int
 	vpnState      string // off | up | failopen | foreign | error
 	vpnWhy        string
+	lanWant       string // набор подсетей ЛВС, который нужен сейчас (после уступки чужим маршрутам)
+	lanApplied    string // набор, с которым поднят TUN ЛВС ("" — не знаем)
 	lanState      string // off | up | skipped-v2 | no-subnets | error
 	lanWhy        string
 	lastForeign   string                                                  // последний чужой VPN, о котором писали в журнал
@@ -274,7 +276,8 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 	// ЛВС (в общем sing-box вместе с каналом)
 	wantLAN := false
 	if !isNil(sb) && len(c.cfg.LAN) > 0 {
-		nets, _ := singbox.LANSubnets(c.cfg)
+		nets, _ := singbox.LANSubnets(c.cfg, liveRoutes())
+		g.lanWant = strings.Join(nets, ",")
 		switch {
 		case g.lanOff && reason != "net-changed" && reason != "vpn-cmd" && reason != "prev-exit" && reason != "adapter-free":
 		case hasIface(ifs, "RA2-LAN"):
@@ -362,6 +365,18 @@ func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, 
 			g.armRetries(ctx, "lan")
 			return false
 		}
+	}
+	if got && want {
+		// набор подсетей изменился при поднятом TUN: route_address sing-box на лету не меняется — один перезапуск ЛВС
+		if g.lanApplied != "" && g.lanApplied != g.lanWant {
+			if err := g.applyLANOnce(ctx, sb, true); err != nil {
+				c.log.Error("lan.apply-failed", "reason", reason, "err", err.Error())
+			}
+			got = sb.Effective().LAN
+		}
+		g.lanApplied = g.lanWant
+	} else {
+		g.lanApplied = ""
 	}
 	return got
 }

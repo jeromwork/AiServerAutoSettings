@@ -19,6 +19,8 @@ type RenderContext struct {
 	OnPaths       func(miss map[string]string) // render канала: пропущенные пути (имя → причина); вызывается при каждой сборке, дедуп — у вызывающего
 	ClashSecret   string
 	GeoIPDir      string   // State: там geoip-<имя>.srs (из конфига) и geoip-ru-embedded.srs (вшитая копия); "" — списков нет
+	LANNets       []string // подсети ЛВС, которые берёт наш TUN (после уступки чужим маршрутам); учитывается при LANNetsSet
+	LANNetsSet    bool
 	LANSocks      string   // "127.0.0.1:port" внутреннего SOCKS (Forwarder.InternalSocks); "" — LAN недоступен
 	DefaultIface  string   // физический внешний интерфейс (route.default_interface); "" — auto_detect_interface
 	PhysIface     string   // физический интерфейс (Wi-Fi/Ethernet) независимо от чужого VPN; при ForeignVPN мосты VPN привязаны к нему

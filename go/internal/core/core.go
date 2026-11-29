@@ -415,6 +415,7 @@ func (c *core) startNetwork(ctx context.Context) {
 					ch.SingboxEvent(kind)
 				}
 			},
+			LANRoutes: liveRoutes,
 			LANSocks: func() string {
 				if fw := c.getFw(); fw != nil {
 					return fw.InternalSocks()
@@ -529,6 +530,7 @@ func (c *core) startNetwork(ctx context.Context) {
 	if c.getCh() != nil || !isNil(c.getVpnSb()) {
 		go c.watchPower(ctx) // сон/пробуждение → канал (проверка сессии, потери вокруг сна не в счёт)
 		go c.watchNet(ctx)   // события смены сети → перестроить выход sing-box (канал и VPN) и канал
+		go c.watchLAN(ctx)   // чужие маршруты в подсетях ЛВС → уступить/вернуть часть подсети
 	}
 
 	// 8. forward (поверх канала).

@@ -12,7 +12,20 @@ import (
 // LANSubnets — подсети клиники из lan[].share.subnets (включённые), без пересечения с адресами самого ПК
 // (домашняя сеть не перехватывается, как в tun.py v2; пересечение режется по частям — forward.Decide).
 // Второй результат — уступленные части.
-func LANSubnets(cfg *api.Config) (nets, skipped []string) {
+func LANSubnets(cfg *api.Config, routes []forward.Route) (nets, skipped []string) {
+	ours, ceded := LANDecide(cfg, routes)
+	for _, p := range ours {
+		nets = append(nets, p.String())
+	}
+	for _, c := range ceded {
+		skipped = append(skipped, c.Prefix.String())
+	}
+	return nets, skipped
+}
+
+// LANDecide — подсети ЛВС из конфига против живых маршрутов ПК (чужие VPN/сети) и адресов самого ПК:
+// ours — что берёт наш TUN, ceded — что уже ведёт чужой маршрут.
+func LANDecide(cfg *api.Config, routes []forward.Route) (ours []netip.Prefix, ceded []forward.Ceded) {
 	var local []netip.Prefix
 	if as, err := net.InterfaceAddrs(); err == nil {
 		for _, a := range as {
@@ -38,14 +51,7 @@ func LANSubnets(cfg *api.Config) (nets, skipped []string) {
 			subs = append(subs, p)
 		}
 	}
-	ours, ceded := forward.Decide(subs, nil, local)
-	for _, p := range ours {
-		nets = append(nets, p.String())
-	}
-	for _, c := range ceded {
-		skipped = append(skipped, c.Prefix.String())
-	}
-	return nets, skipped
+	return forward.Decide(subs, routes, local)
 }
 
 // renderLAN — часть ЛВС (N2, повтор tun.py): tun-in RA3-LAN только на подсети клиники → socks во внутренний
@@ -59,7 +65,10 @@ func renderLAN(rc api.RenderContext) (api.Part, error) {
 		return api.Part{}, errors.New("singbox: lan: неверный адрес SOCKS")
 	}
 	pn, _ := toInt(port)
-	nets, _ := LANSubnets(rc.Cfg)
+	nets := rc.LANNets
+	if !rc.LANNetsSet {
+		nets, _ = LANSubnets(rc.Cfg, nil)
+	}
 	if len(nets) == 0 {
 		return api.Part{}, errors.New("singbox: lan: нет подсетей")
 	}
