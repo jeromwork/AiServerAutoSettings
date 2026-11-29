@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"remoteagents/internal/api"
 	"remoteagents/internal/api/fake"
@@ -13,8 +14,11 @@ import (
 
 type faultCh struct {
 	api.Channel
-	on map[string]bool
+	on  map[string]bool
+	all bool
 }
+
+func (f *faultCh) FaultBlocksAll(t string) bool { return f.all || t == "server" }
 
 func (f *faultCh) SetFault(t string, on bool) error { f.on[t] = on; return nil }
 func (f *faultCh) FaultList() []string              { return nil }
@@ -82,5 +86,48 @@ func TestFaultPathGoesToChannel(t *testing.T) {
 	}
 	if _, err := c.Fault(context.Background(), "ws-sslip", "off"); err != nil || fc.on["ws-sslip"] {
 		t.Fatalf("off: %v", err)
+	}
+}
+
+func TestFaultForDeadlineAutoOff(t *testing.T) {
+	fc := &faultCh{on: map[string]bool{}}
+	c := &core{alerts: NewAlertSet(), log: &fake.Logger{}, ch: fc}
+	if _, err := c.FaultFor(context.Background(), "ws-sslip", "on", 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if !fc.on["ws-sslip"] {
+		t.Fatal("не включён")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for faultAlertText(c) != "" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fc.on["ws-sslip"] || faultAlertText(c) != "" {
+		t.Fatal("дедлайн не снял отказ")
+	}
+}
+
+func TestFaultServerRequiresFor(t *testing.T) {
+	fc := &faultCh{on: map[string]bool{}}
+	c := &core{alerts: NewAlertSet(), log: &fake.Logger{}, ch: fc}
+	if _, err := c.Fault(context.Background(), "server", "on"); err == nil || !strings.Contains(err.Error(), "--for") {
+		t.Fatalf("server без --for должен отвергаться: %v", err)
+	}
+	if fc.on["server"] {
+		t.Fatal("отказ включён вопреки ошибке")
+	}
+	if _, err := c.FaultFor(context.Background(), "server", "on", 5*time.Minute+time.Second); err == nil {
+		t.Fatal(">5 мин должно отвергаться")
+	}
+	if fc.on["server"] {
+		t.Fatal("отказ включён вопреки ошибке")
+	}
+	if _, err := c.FaultFor(context.Background(), "server", "on", 5*time.Minute); err != nil {
+		t.Fatalf("ровно 5 мин допустимо: %v", err)
+	}
+	_, _ = c.Fault(context.Background(), "server", "off")
+	fc.all = true // последний из путей: набор блокирует всё
+	if _, err := c.Fault(context.Background(), "ws-sslip", "on"); err == nil {
+		t.Fatal("набор, блокирующий все пути, без --for должен отвергаться")
 	}
 }

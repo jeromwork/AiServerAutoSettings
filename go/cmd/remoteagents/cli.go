@@ -354,12 +354,26 @@ func diskShellCall(p api.Paths, cmd, path string) (string, error) {
 
 // cliDebug — `remoteagents debug fault <цель> on|off` | `debug fault list`: отладочная имитация отказов в живом ядре (только память, до перезапуска).
 func cliDebug(p api.Paths, a []string) int {
-	const usage = "usage: remoteagents debug fault <path|server|exit104|port:N> on|off | debug fault list"
+	const usage = "usage: remoteagents debug fault <path|server|exit104|port:N> on|off [--for <длительность, напр. 2m>] | debug fault list"
 	if len(a) < 2 || a[0] != "fault" {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
-	target, op := "", a[1]
+	target, op, dur := "", a[1], ""
+	rest := a[2:]
+	for i := 0; i < len(rest); i++ { // --for <длительность> | --for=<длительность>
+		switch {
+		case rest[i] == "--for" && i+1 < len(rest):
+			dur = rest[i+1]
+			rest = append(rest[:i:i], rest[i+2:]...)
+			i--
+		case strings.HasPrefix(rest[i], "--for="):
+			dur = strings.TrimPrefix(rest[i], "--for=")
+			rest = append(rest[:i:i], rest[i+1:]...)
+			i--
+		}
+	}
+	a = append([]string{a[0], a[1]}, rest...)
 	if op != "list" {
 		if len(a) < 3 {
 			fmt.Fprintln(os.Stderr, usage)
@@ -379,7 +393,7 @@ func cliDebug(p api.Paths, a []string) int {
 	}
 	u.Path = "/api/fault"
 	cl := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	resp, err := cl.PostForm(u.String(), url.Values{"target": {target}, "op": {op}})
+	resp, err := cl.PostForm(u.String(), url.Values{"target": {target}, "op": {op}, "for": {dur}})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "debug: core did not answer:", err)
 		return 1

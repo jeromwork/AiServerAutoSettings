@@ -94,3 +94,25 @@ func (c *chn) faultErr(path string) error {
 	}
 	return nil
 }
+
+// FaultBlocksAll — заблокирует ли включение target все пути (server, либо все имена путей окажутся в отказе).
+func (c *chn) FaultBlocksAll(target string) bool {
+	if target == FaultServer {
+		return true
+	}
+	c.flt.mu.Lock()
+	defer c.flt.mu.Unlock()
+	if c.flt.server {
+		return true
+	}
+	names := c.sb.PathNames()
+	if len(names) == 0 {
+		return false
+	}
+	for _, n := range names {
+		if n != target && !c.flt.on[n] {
+			return false
+		}
+	}
+	return true
+}

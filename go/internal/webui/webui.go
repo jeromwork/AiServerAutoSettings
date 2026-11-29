@@ -805,13 +805,22 @@ func (u *UI) handleFault(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	fa, ok := u.act.(interface {
-		Fault(ctx context.Context, target, op string) ([]string, error)
+		FaultFor(ctx context.Context, target, op string, dur time.Duration) ([]string, error)
 	})
 	if !ok {
 		replyJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "not-supported"})
 		return
 	}
-	list, err := fa.Fault(context.WithoutCancel(req.Context()), req.PostFormValue("target"), req.PostFormValue("op"))
+	var dur time.Duration
+	if v := req.PostFormValue("for"); v != "" {
+		d, perr := time.ParseDuration(v)
+		if perr != nil || d <= 0 {
+			replyJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "--for: ожидалась положительная длительность (30s, 2m)"})
+			return
+		}
+		dur = d
+	}
+	list, err := fa.FaultFor(context.WithoutCancel(req.Context()), req.PostFormValue("target"), req.PostFormValue("op"), dur)
 	if err != nil {
 		replyJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return

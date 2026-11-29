@@ -2,10 +2,13 @@
 
 Отладочная имитация отказов на стороне ПК, без правок сервера. Команда (запущенное ядро, токен из webui.url):
 
-    remoteagents debug fault <цель> on|off      remoteagents debug fault list
+    remoteagents debug fault <цель> on|off [--for 2m]      remoteagents debug fault list
 
 Цели: имя пути канала (из `sb.PathNames()`: ws-sslip, socks10808, relay-*, sparfum, …), `server` (все пути канала),
 `exit104` (проверка выхода VPN получает отказ при доступном сервере), `port:<N>` (ядро слушает 127.0.0.1:N как чужой процесс).
+Автоснятие: `debug fault <цель> on --for <длительность>` (например `2m`, `30s`) — по дедлайну отказ снимается сам (журнал
+`fault-off reason=deadline`, пометка `timer-ok`). Для `server` и любого набора, блокирующего ВСЕ пути канала, `--for` обязателен
+и не больше 5 мин (иначе отказ с ошибкой: ПК потерял бы управление до перезапуска); для остальных целей необязателен.
 Состояние только в памяти: перезапуск ядра всё сбрасывает. Пока что-то включено — тревога warn «Включена имитация отказа: …»
 (страница, трей, один тост). Журнал: `fault-on` / `fault-off` (target). Время — ориентир для E8, а не гарантия.
 
@@ -18,7 +21,7 @@
 | Не живой путь X выкл | `debug fault X on` | Канал не затронут; X не выигрывает гонки/замеры | `fault-on`, `race-path-fail` по X, сессия без `state` down |
 | sparfum выкл | `debug fault sparfum on` | Как путь X; если sparfum был живым — переключение на ближайший по рангу | то же |
 | Все relay выкл | по очереди `debug fault relay-… on` | Остаются прямые пути (ws-sslip, socks…); переключение, тревог нет | `race-win`, `path-switch` |
-| Сервер целиком | `debug fault server on` | Рукопожатие ни по одному пути: круг неудач, state down(roundEnd), тревога crit `server-down` «Сервер недоступен…» + один тост; пауза между кругами ждёт событий. `off` — канал поднимается сразу (Wake), тост «Восстановлено» | `fault-on`, `attempt-result`, `state` down roundEnd, `up` после off |
+| Сервер целиком | `debug fault server on --for 2m` | Рукопожатие ни по одному пути: круг неудач, state down(roundEnd), тревога crit `server-down` «Сервер недоступен…» + один тост; пауза между кругами ждёт событий. `off` — канал поднимается сразу (Wake), тост «Восстановлено» | `fault-on`, `attempt-result`, `state` down roundEnd, `up` после off |
 | Выход 104 мёртв | `debug fault exit104 on` | Проверка выхода: адрес не получен при доступном сервере → «выход 104 мёртв»: crit `exit104-dead` при блокировке, warn при прямом интернете (по режиму VPN); канал не рвётся. `off` + кнопка «Проверить» — тревога снимается | `vpn.exit` (ok=false, err fault-injected), баннер exit-dead |
 | Порт занят | `debug fault port:<N> on` (N — порт входа sing-box, пока тот не запущен: после паузы/перезапуска) | sing-box не получает порт → тревога crit `port-busy`; `off` + повторный запуск — тревога снимается | `fault-on`, ошибка listen в sing-box, `alerts` |
 | VPN вкл/выкл | `remoteagents config`/кнопка VPN (fault не нужен) | Живая сессия канала не рвётся (E1); замер лишь обновляет ранги | `path-measure`, нет `handover-*` без причины |

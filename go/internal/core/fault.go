@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"remoteagents/internal/api"
 )
@@ -26,16 +27,31 @@ var faultExit104 atomic.Bool // проверка выхода VPN получае
 type faultable interface {
 	SetFault(target string, on bool) error
 	FaultList() []string
+	// FaultBlocksAll — заблокирует ли включение target ВСЕ пути канала (с учётом уже включённых).
+	FaultBlocksAll(target string) bool
 }
 
+// FaultMaxFor — предел --for для целей, блокирующих все пути (иначе ПК теряет управление до перезапуска).
+const FaultMaxFor = 5 * time.Minute
+
 type faultCore struct {
-	mu    sync.Mutex
-	chOn  map[string]bool // цели канала (для повторного применения к новому каналу)
-	ports map[int]net.Listener
+	mu     sync.Mutex
+	chOn   map[string]bool // цели канала (для повторного применения к новому каналу)
+	ports  map[int]net.Listener
+	timers map[string]*time.Timer // дедлайны автоснятия по цели
 }
 
 // Fault — `debug fault <target> on|off|list`: возвращает список включённых целей.
 func (c *core) Fault(ctx context.Context, target, op string) ([]string, error) {
+	return c.FaultFor(ctx, target, op, 0)
+}
+
+// FaultFor — как Fault, но с автоснятием через dur (0 — без дедлайна). Для server и наборов, блокирующих все пути, dur обязателен и ≤ FaultMaxFor.
+func (c *core) FaultFor(ctx context.Context, target, op string, dur time.Duration) ([]string, error) {
+	return c.fault(ctx, target, op, dur, "")
+}
+
+func (c *core) fault(ctx context.Context, target, op string, dur time.Duration, reason string) ([]string, error) {
 	switch op {
 	case "list":
 		return c.faultList(), nil
@@ -45,6 +61,14 @@ func (c *core) Fault(ctx context.Context, target, op string) ([]string, error) {
 	}
 	on := op == "on"
 	f := &c.flt
+	if dur < 0 {
+		return nil, errors.New("--for: длительность должна быть положительной")
+	}
+	if on {
+		if err := c.faultCheckFor(target, dur); err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case target == "exit104":
 		faultExit104.Store(on)
@@ -82,9 +106,57 @@ func (c *core) Fault(ctx context.Context, target, op string) ([]string, error) {
 	if on {
 		ev = "fault-on"
 	}
-	c.log.Warn(ev, "target", target)
+	f.setTimer(target, nil)
+	if on && dur > 0 {
+		t := time.AfterFunc(dur, func() { // timer-ok: A одноразовый дедлайн автоснятия имитации отказа
+			if _, err := c.fault(context.Background(), target, "off", 0, "deadline"); err != nil {
+				c.log.Warn("fault-off-failed", "target", target, "err", err.Error())
+			}
+		})
+		f.setTimer(target, t)
+	}
+	if reason != "" {
+		c.log.Warn(ev, "target", target, "reason", reason)
+	} else if on && dur > 0 {
+		c.log.Warn(ev, "target", target, "for", dur.String())
+	} else {
+		c.log.Warn(ev, "target", target)
+	}
 	c.faultAlert()
 	return c.faultList(), nil
+}
+
+func (f *faultCore) setTimer(target string, t *time.Timer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if old := f.timers[target]; old != nil {
+		old.Stop()
+		delete(f.timers, target)
+	}
+	if t != nil {
+		if f.timers == nil {
+			f.timers = map[string]*time.Timer{}
+		}
+		f.timers[target] = t
+	}
+}
+
+// faultCheckFor — правило дедлайна: цели, блокирующие все пути канала, только с --for ≤ 5 мин.
+func (c *core) faultCheckFor(target string, dur time.Duration) error {
+	if target == "exit104" || strings.HasPrefix(target, "port:") {
+		return nil
+	}
+	ch, _ := c.getCh().(faultable)
+	if ch == nil || !ch.FaultBlocksAll(target) {
+		return nil
+	}
+	if dur == 0 {
+		return fmt.Errorf("цель %q блокирует все пути канала: нужен --for <длительность> (до %s), иначе ПК потеряет управление до перезапуска", target, FaultMaxFor)
+	}
+	if dur > FaultMaxFor {
+		return fmt.Errorf("--for %s больше предела %s для цели, блокирующей все пути канала", dur, FaultMaxFor)
+	}
+	return nil
 }
 
 func (f *faultCore) setPort(n int, on bool) error {
