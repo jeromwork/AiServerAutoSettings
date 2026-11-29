@@ -142,3 +142,29 @@ func TestEventsSnapshotIsCurrentNotLastPublished(t *testing.T) {
 		t.Fatalf("получено: %q", got.String())
 	}
 }
+
+// Страница состояния отдаётся и содержит все фиксированные секции.
+func TestIndexHasSections(t *testing.T) {
+	u, _ := start(t, &applyAct{})
+	resp, err := http.Get("http://127.0.0.1:" + itoa(u.Port()) + "/?t=" + u.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+	page := string(b)
+	for _, id := range []string{"sec-link", "sec-vpn", "sec-lan", "sec-disk", "sec-update", "sec-alerts", "sec-log", "summary", "log-view", "upd-bar"} {
+		if !strings.Contains(page, `id="`+id+`"`) {
+			t.Errorf("нет секции %s", id)
+		}
+	}
+	if strings.Contains(page, "__T__") {
+		t.Error("токен не подставлен")
+	}
+	if strings.Contains(page, "http://") && strings.Contains(page, "src=\"http") {
+		t.Error("внешние ресурсы")
+	}
+}
