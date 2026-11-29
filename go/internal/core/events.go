@@ -274,7 +274,7 @@ func (c *core) onChannelState(st api.ChannelState) {
 	}
 	list := append([]attempt(nil), c.ev.attempts...)
 	c.ev.mu.Unlock()
-	c.publish("channel", map[string]any{"state": st.State, "path": st.Path, "reason": sanitize(st.Reason), "session": st.Session, "roundEnd": st.RoundEnd})
+	c.publish("channel", map[string]any{"state": st.State, "path": st.Path, "reason": sanitize(st.Reason), "session": st.Session, "roundEnd": st.RoundEnd, "busy": st.Busy})
 	c.publish("attempts", list)
 	c.publishStatus()
 	select {

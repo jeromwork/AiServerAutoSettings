@@ -32,14 +32,14 @@ func (c *chn) measurePaths(names []string) map[string]int {
 	var mu sync.Mutex
 	out := map[string]int{}
 	var wg sync.WaitGroup
-	for _, n := range names {
+	g := newHSGate(raceHandshakeK)
+	for i, n := range names {
 		wg.Add(1)
-		go func(n string) {
+		go func(i int, n string) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), measureTimeout)
 			defer cancel()
-			t := time.Now()
-			cl, _, err := c.dialPath(ctx, r, n)
+			cl, _, err := c.dialPathG(ctx, r, n, g, i)
 			if err != nil {
 				return
 			}
@@ -48,9 +48,9 @@ func (c *chn) measurePaths(names []string) map[string]int {
 				return
 			}
 			mu.Lock()
-			out[n] = max(int(time.Since(t).Milliseconds()), 1)
+			out[n] = max(int(time.Since(g.slotAt(i)).Milliseconds()), 1)
 			mu.Unlock()
-		}(n)
+		}(i, n)
 	}
 	wg.Wait()
 	return out

@@ -94,6 +94,7 @@ type chn struct {
 	losses map[string]int  // путь → число «подряд» keepalive-потерь долгих сессий; обнуляется теми же событиями
 	pinned bool            // путь закреплён владельцем (ForcePath) до события: смена сети/Resume/ручное снятие
 
+	busy       bool          // последний круг: сервер жив, но оборвал все рукопожатия (server-busy)
 	powerGuard bool          // от Suspend до подтверждения связи после Resume: потери связи не метят путь плохим
 	resEvent   chan struct{} // Resume при живой сессии: немедленная проверка живости
 	flt        faultState    // имитация отказов (fault.go)
@@ -190,7 +191,8 @@ func (c *chn) set(state, path, reason string, up bool) { c.setEnd(state, path, r
 // setEnd — set с признаком «круг по путям закончился неудачей» (источник тревоги server-down).
 func (c *chn) setEnd(state, path, reason string, up, end bool) {
 	c.mu.Lock()
-	if state == c.st.State && reason == c.st.Reason && path == c.st.Path && !up && end == c.st.RoundEnd {
+	busy := c.busy && end
+	if state == c.st.State && reason == c.st.Reason && path == c.st.Path && !up && end == c.st.RoundEnd && busy == c.st.Busy {
 		c.mu.Unlock()
 		c.log.Info("state-repeat", "state", state, "via", path, "reason", reason)
 		return
@@ -200,7 +202,7 @@ func (c *chn) setEnd(state, path, reason string, up, end bool) {
 		n++
 		c.powerGuard = false // связь снова подтверждена
 	}
-	c.st = api.ChannelState{State: state, Path: path, Reason: reason, Since: time.Now(), Session: n, RoundEnd: end}
+	c.st = api.ChannelState{State: state, Path: path, Reason: reason, Since: time.Now(), Session: n, RoundEnd: end, Busy: busy}
 	st := c.st
 	for _, ch := range c.subs {
 		for {
@@ -264,6 +266,7 @@ func (c *chn) Stop(ctx context.Context) error {
 func (c *chn) loop(ctx context.Context) {
 	defer close(c.done)
 	fails := 0
+	busyDelay := busyBackoffBase
 	first := true
 	sw := &sweep{failed: map[string]string{}, mismatch: map[string]bool{}}
 	round := 0
@@ -345,6 +348,17 @@ func (c *chn) loop(ctx context.Context) {
 			sw.reset() // круг по путям закончен — новый круг после паузы
 		}
 		c.setEnd("down", path, reason, false, !wasUp)
+		if c.isBusy() && !wasUp {
+			// Сервер перегружен: пауза по событию с дедлайном-страховкой (рост 5→60 с), будится сетью/kick/спросом/Wake.
+			fails = 0
+			c.log.Info("busy-pause", "ms", busyDelay.Milliseconds(), "why", reason)
+			if !c.waitBusy(ctx, busyDelay) {
+				return
+			}
+			busyDelay = min(busyDelay*2, busyBackoffMax)
+			continue
+		}
+		busyDelay = busyBackoffBase
 		if fails <= maxFailRounds {
 			// Первые повторы — сразу (событие: обрыв/неудача круга); каждая попытка сама ограничена тайм-аутом dial.
 			c.log.Info("retry", "fails", fails, "why", reason)
@@ -368,6 +382,35 @@ func (c *chn) loop(ctx context.Context) {
 		}
 		fails = 0
 	}
+}
+
+// Пауза между кругами при перегрузке сервера: дедлайн-страховка растёт от base до max; раньше будится событием.
+var (
+	busyBackoffBase = 5 * time.Second
+	busyBackoffMax  = 60 * time.Second
+)
+
+// waitBusy — ждёт события (смена сети, kick, спрос, Wake) или дедлайна d. false — ctx закрыт.
+func (c *chn) waitBusy(ctx context.Context, d time.Duration) bool {
+	// timer-ok: A дедлайн паузы при перегрузке сервера (5→60 с), события будят раньше
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-c.netWake:
+		c.log.Info("pause-end", "by", "net-wake")
+		c.setBusy(false) // новая сеть — круг с чистого листа
+	case <-c.kick:
+		c.log.Info("pause-end", "by", "kick")
+	case <-c.demand:
+		c.log.Info("pause-end", "by", "demand")
+	case <-c.wake:
+		c.log.Info("pause-end", "by", "wake")
+	case <-t.C:
+		c.log.Info("pause-end", "by", "deadline")
+	}
+	return true
 }
 
 // waitEvent — ожидание после лимита неудач: только события (смена сети, kick, спрос, Wake от sing-box). false — ctx закрыт.
@@ -676,6 +719,11 @@ func (c *chn) pickPath(ctx context.Context, first bool) (string, string) {
 }
 
 func (c *chn) dial(ctx context.Context, addr string) (*ssh.Client, *activityConn, error) {
+	return c.dialG(ctx, addr, nil, 0)
+}
+
+// dialG — dial с воротами SSH-рукопожатий: TCP открывается сразу, а рукопожатие ждёт свободного слота (g=nil — без ворот).
+func (c *chn) dialG(ctx context.Context, addr string, g *hsGate, idx int) (*ssh.Client, *activityConn, error) {
 	d := net.Dialer{Timeout: c.o.DialTimeout}
 	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -701,11 +749,22 @@ func (c *chn) dial(ctx context.Context, addr string) (*ssh.Client, *activityConn
 		HostKeyAlgorithms: hostKeyAlgos(c.hkey),
 		Timeout:           c.o.DialTimeout,
 	}
+	if g != nil {
+		rel, gerr := g.acquire(ctx, idx)
+		if gerr != nil {
+			_ = raw.Close()
+			return nil, nil, gerr
+		}
+		defer rel()
+		// timer-ok: A дедлайн одного рукопожатия под воротами — зависший путь не держит слот дольше
+		hold := time.AfterFunc(raceHandshakeCap, func() { _ = raw.Close() })
+		defer hold.Stop()
+	}
 	_ = raw.SetDeadline(time.Now().Add(c.o.DialTimeout))
 	cc, chans, reqs, err := ssh.NewClientConn(ac, c.sv.Host, conf)
 	if err != nil {
 		_ = raw.Close()
-		return nil, nil, fmt.Errorf("ssh: %w", err)
+		return nil, nil, &sshStageError{err}
 	}
 	_ = raw.SetDeadline(time.Time{})
 	return ssh.NewClient(cc, chans, reqs), ac, nil
@@ -716,6 +775,12 @@ type tcpError struct{ err error }
 
 func (e *tcpError) Error() string { return "dial: " + e.err.Error() }
 func (e *tcpError) Unwrap() error { return e.err }
+
+// sshStageError — отказ уже на этапе SSH-рукопожатия (TCP до входа был): признак для server-busy.
+type sshStageError struct{ err error }
+
+func (e *sshStageError) Error() string { return "ssh: " + e.err.Error() }
+func (e *sshStageError) Unwrap() error { return e.err }
 
 func (c *chn) checkHostKey(_ string, _ net.Addr, key ssh.PublicKey) error {
 	if !bytes.Equal(key.Marshal(), c.hkey.Marshal()) {

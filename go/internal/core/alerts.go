@@ -229,7 +229,12 @@ func (c *core) alertsObserve(kind string, data any) {
 		switch {
 		case st == "up":
 			c.alertClear(AlertServerDown)
+			c.alertClear(AlertServerBusy)
+		case st == "down" && m["roundEnd"] == true && m["busy"] == true:
+			c.alertClear(AlertServerDown) // сервер жив, но перегружен — не «недоступен»
+			c.alertSet(AlertServerBusy, AlertWarn, "Сервер перегружен, подключение отложено")
 		case st == "down" && m["roundEnd"] == true:
+			c.alertClear(AlertServerBusy)
 			c.alertSet(AlertServerDown, AlertCrit, "Сервер недоступен: ни один путь не подключился")
 		}
 	case "vpn":
