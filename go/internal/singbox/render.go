@@ -62,9 +62,12 @@ func Render(rc api.RenderContext) ([]byte, error) {
 	if rc.ChanPort <= 0 || rc.ClashPort <= 0 {
 		return nil, errors.New("singbox: render: ports are not set")
 	}
-	paths, _, err := buildPaths(rc.Cfg, srv.Host)
+	paths, miss, err := buildPaths(rc.Cfg, srv.Host)
 	if err != nil {
 		return nil, err
+	}
+	if rc.OnPaths != nil {
+		rc.OnPaths(miss)
 	}
 	var ins, rules, outs []m
 	var names []string
@@ -650,7 +653,32 @@ func buildPaths(cfg *api.Config, server string) ([]chanPath, map[string]string, 
 		}
 	}
 	if len(res) > maxPaths {
-		res = res[:maxPaths]
+		// Обязательные пути (прямые и WS-входы) не отбрасываем: обрезаются в первую очередь остальные с конца списка.
+		must := func(n string) bool {
+			return n == "ssh-direct" || n == "vless-direct" || strings.HasPrefix(n, "ws-") && !strings.Contains(n, "socks") && !strings.HasSuffix(n, "-vpn")
+		}
+		nm := 0
+		for _, p := range res {
+			if must(p.name) {
+				nm++
+			}
+		}
+		room := maxPaths - nm
+		var kept []chanPath
+		var dropped []string
+		for _, p := range res {
+			switch {
+			case must(p.name):
+				kept = append(kept, p)
+			case room > 0:
+				room--
+				kept = append(kept, p)
+			default:
+				dropped = append(dropped, p.name)
+			}
+		}
+		miss["_maxPaths"] = fmt.Sprintf("отброшено путей сверх %d: %s", maxPaths, strings.Join(dropped, ","))
+		res = kept
 	}
 	return res, miss, nil
 }

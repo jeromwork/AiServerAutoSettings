@@ -99,6 +99,7 @@ type fvSb struct {
 
 func (s *fvSb) Effective() api.Effective { return s.eff }
 func (s *fvSb) Status() map[string]any   { return map[string]any{} }
+func (s *fvSb) ChanAddr() string         { return "" }
 func (s *fvSb) Apply(_ context.Context, e api.Effective) error {
 	s.eff = e
 	s.applied++

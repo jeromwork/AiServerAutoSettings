@@ -395,7 +395,7 @@ func (g *tunGuard) probe(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, singbox.VPNProbeURL, nil)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := g.probeClient().Do(req)
 	ok := err == nil && resp.StatusCode == http.StatusNoContent
 	if resp != nil {
 		resp.Body.Close()
@@ -413,6 +413,28 @@ func (g *tunGuard) probe(ctx context.Context) {
 		why += ": " + sanitize(err.Error())
 	}
 	g.failLocked(ctx, why)
+}
+
+// probeProxy — локальный вход проверок VPN sing-box (mixed 127.0.0.1:port → vpn-out); nil — VPN не запущен или входа нет.
+// Процесс программы в vpnDirectProcs и по TUN идёт мимо туннеля, поэтому проба и адрес выхода меряются только через этот вход.
+func (g *tunGuard) probeProxy() *url.URL {
+	vsb := g.c.getVpnSb()
+	if isNil(vsb) || !vsb.Effective().VPN {
+		return nil
+	}
+	a := vsb.ChanAddr()
+	if a == "" || strings.HasSuffix(a, ":0") {
+		return nil
+	}
+	return &url.URL{Scheme: "http", Host: a}
+}
+
+// probeClient — HTTP-клиент пробы туннеля: через вход vpn-probe, без него — обычный (проверки без запущенного VPN).
+func (g *tunGuard) probeClient() *http.Client {
+	if u := g.probeProxy(); u != nil {
+		return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}}
+	}
+	return http.DefaultClient
 }
 
 // vpnBridgeWait — сколько ждать первого успешного замера мостов urltest после подъёма VPN.

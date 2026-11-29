@@ -122,12 +122,15 @@ func (g *tunGuard) checkExit(ctx context.Context, reason string) {
 	c := g.c
 	res := exitResult{Expected: expectedExitIPs(c.cfg), At: time.Now().Format(time.RFC3339), Reason: reason}
 	res.Known = len(res.Expected) > 0
-	ip, rem, err := fetchExitIP(ctx)
+	px := g.probeProxy() // адрес выхода — через vpn-out нашего VPN, а не напрямую из процесса программы (он мимо туннеля)
+	ip, rem, err := fetchExitIPVia(ctx, px)
 	if err != nil {
 		res.Err = sanitize(err.Error())
 	} else {
 		res.IP = ip
-		if h, _, e := net.SplitHostPort(rem); e == nil {
+		if px != nil {
+			res.Via = "vpn-out"
+		} else if h, _, e := net.SplitHostPort(rem); e == nil {
 			res.Via = c.plat.ExitIface(net.JoinHostPort(h, "443"))
 		}
 		for _, x := range res.Expected {
