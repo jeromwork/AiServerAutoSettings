@@ -476,7 +476,7 @@ func knownRoute(method, route string) bool {
 	}
 	if method == http.MethodPost {
 		switch route {
-		case "exec", "kill", "write", "code", "restart", "switch", "vpn", "expose", "unexpose", "update", "rollback":
+		case "exec", "kill", "write", "code", "restart", "switch", "vpn", "expose", "unexpose", "update", "update-notify", "rollback":
 			return true
 		}
 	}

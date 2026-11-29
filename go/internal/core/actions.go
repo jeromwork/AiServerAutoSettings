@@ -616,6 +616,11 @@ func (c *core) Restart(ctx context.Context) error {
 	return nil
 }
 
+// NotifyUpdate: сервер сообщил о выпуске (событие) — проверка мимо интервала, в фоне; Bad и dev-сборка учитываются там же.
+func (c *core) NotifyUpdate() {
+	go c.checkUpdateAvailable(c.runCtx, true)
+}
+
 // Rollback: сообщение сторожу + выход 3; сторож выбирает слот по таблице §5.3.
 func (c *core) Rollback(ctx context.Context, reason string) error {
 	prev := supervise.ReadInfo(c.p).Previous
