@@ -167,3 +167,26 @@ func TestRenderVPNNoStrictRouteNextToForeign(t *testing.T) {
 		t.Fatal("без чужого VPN с галочкой strict_route нужен")
 	}
 }
+
+// urltest в sing-box не знает поле timeout (sing-box check: unknown field).
+func TestRenderVPNUrltestNoTimeout(t *testing.T) {
+	_, raw := renderVPNOut(t, vpnRC(false, false, "eth0"))
+	var v struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, o := range v.Outbounds {
+		if o["tag"] == "vpn-out" {
+			found = true
+			if _, bad := o["timeout"]; bad {
+				t.Fatal("vpn-out urltest содержит timeout")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("vpn-out не найден")
+	}
+}

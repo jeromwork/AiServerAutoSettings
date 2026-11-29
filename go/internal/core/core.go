@@ -333,7 +333,7 @@ func (c *core) startComponents(ctx context.Context) {
 		c.startNet(ctx)
 	}
 
-	// 10. Обновления только вручную: проверка «есть ли новая» идёт по событию «канал up» (см. checkUpdateAvailable),
+	// 10. Обновления автоматически (29.11): проверка и установка идёт по событию «канал up» (см. checkUpdateAvailable),
 	// ставит версию только кнопка «Обновить» (UpdateNow / POST /api/update).
 }
 
@@ -773,7 +773,7 @@ func (c *core) healthLoop(ctx context.Context) {
 	}
 }
 
-// checkUpdateAvailable: только проверка (без загрузки и установки); если есть новее — событие «available» на страницу.
+// checkUpdateAvailable: проверка по событию «канал up»; новая не-bad версия ставится сама (dev-сборка — только событие «available»).
 func (c *core) checkUpdateAvailable(ctx context.Context) {
 	if c.upd == nil || ctx.Err() != nil || (c.cfg != nil && !c.cfg.Update.Auto) {
 		return
@@ -801,6 +801,12 @@ func (c *core) checkUpdateAvailable(ctx context.Context) {
 		return
 	}
 	c.log.Info("core: update-available", "version", r.Version)
+	if !c.isDevBuild() {
+		if err := c.updateNow(ctx, false); err != nil {
+			c.log.Warn("core: auto-update", "err", err.Error())
+		}
+		return
+	}
 	c.publishUpdate("available", "Доступна версия "+r.Version+" (установлена "+c.f.Version+"). Нажмите «Обновить», когда удобно.")
 }
 
