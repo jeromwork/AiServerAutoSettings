@@ -10,8 +10,8 @@ func TestRenderVPNDNSViaServer(t *testing.T) {
 	rc := vpnRC(false, false, "")
 	rc.Cfg.VPN.DNSViaServer = true
 	v, raw := renderVPNOut(t, rc)
-	if v.Inbounds[0]["dns_mode"] != nil {
-		t.Fatalf("с галочкой dns_mode не задаётся (адаптер получает DNS TUN): %s", raw)
+	if v.Inbounds[0]["dns_mode"] != "disabled" {
+		t.Fatalf("dns_mode=disabled всегда: %s", raw)
 	}
 	var full struct {
 		DNS struct {
