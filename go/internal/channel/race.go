@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -21,7 +22,116 @@ var (
 	raceMaxInflight = 32
 	raceFirstBatch  = 32 // первые кандидаты стартуют одновременно (без сдвига), остальные — по сдвигу
 	refusedRetries  = 4
+
+	raceHandshakeK   = 3               // одновременных SSH-рукопожатий в гонке (TCP/транспорт — параллельно у всех)
+	raceHandshakeCap = 6 * time.Second // дедлайн одного рукопожатия под воротами
 )
+
+// hsGate — ворота SSH-рукопожатий: не больше k одновременно; освободившийся слот отдаётся ожидающему с меньшим номером
+// (порядок по рангу) сразу по событию release, без таймеров.
+type hsGate struct {
+	mu      sync.Mutex
+	k       int
+	active  int
+	begun   int // рукопожатий реально начато
+	maxSeen int
+	drops   int // из них закончились обрывом (EOF/reset/forcibly closed)
+	waiters []*hsWaiter
+}
+type hsWaiter struct {
+	idx int
+	ch  chan struct{}
+}
+
+func newHSGate(k int) *hsGate { return &hsGate{k: max(k, 1)} }
+
+func (g *hsGate) grantLocked() {
+	g.active++
+	g.begun++
+	if g.active > g.maxSeen {
+		g.maxSeen = g.active
+	}
+}
+
+func (g *hsGate) acquire(ctx context.Context, idx int) (func(), error) {
+	g.mu.Lock()
+	if g.active < g.k {
+		g.grantLocked()
+		g.mu.Unlock()
+		return g.release, nil
+	}
+	w := &hsWaiter{idx: idx, ch: make(chan struct{})}
+	g.waiters = append(g.waiters, w)
+	g.mu.Unlock()
+	select {
+	case <-w.ch:
+		return g.release, nil
+	case <-ctx.Done():
+		g.mu.Lock()
+		for i, x := range g.waiters {
+			if x == w {
+				g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
+				g.mu.Unlock()
+				return nil, ctx.Err()
+			}
+		}
+		g.mu.Unlock() // слот уже выдан нам одновременно с отменой — вернуть
+		g.release()
+		return nil, ctx.Err()
+	}
+}
+
+func (g *hsGate) release() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.active--
+	if len(g.waiters) == 0 {
+		return
+	}
+	bi := 0
+	for i, w := range g.waiters {
+		if w.idx < g.waiters[bi].idx {
+			bi = i
+		}
+	}
+	w := g.waiters[bi]
+	g.waiters = append(g.waiters[:bi], g.waiters[bi+1:]...)
+	g.grantLocked()
+	close(w.ch)
+}
+
+func (g *hsGate) noteDrop() { g.mu.Lock(); g.drops++; g.mu.Unlock() }
+
+// busy — сервер жив, но перегружен: до SSH дошли ≥2 путей и все оборвались на рукопожатии (EOF/reset/MaxStartups).
+func (g *hsGate) busy() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.begun >= 2 && g.drops == g.begun
+}
+
+// isHandshakeDrop — сервер оборвал рукопожатие (перегрузка sshd/MaxStartups), а не отказал по существу.
+func isHandshakeDrop(err error) bool {
+	var se *sshStageError
+	if !errors.As(err, &se) {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	if strings.Contains(s, "closed network connection") || strings.Contains(s, "host key") {
+		return false
+	}
+	for _, m := range []string{"eof", "reset by peer", "forcibly closed", "broken pipe", "connection closed", "maxstartups"} {
+		if strings.Contains(s, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// serverBusyError — круг гонки закончился отказами «сервер оборвал рукопожатие» при живом транспорте.
+type serverBusyError struct{ err error }
+
+func (e *serverBusyError) Error() string { return e.err.Error() }
+func (e *serverBusyError) Unwrap() error { return e.err }
 
 // raceVerify — дешёвая настоящая проверка пути после рукопожатия: глобальный запрос keepalive@openssh.com с ответом (его же шлёт
 // keepalive канала). Любой ответ (и OpenSSH, и Go x/crypto отвечают, пусть «нет») доказывает, что SSH-транспорт жив в обе стороны
@@ -184,6 +294,9 @@ func (c *chn) raceNames() []string {
 func (c *chn) raceConnect(ctx context.Context, r pathRacer, names []string, first, handover bool, prefer string) (*conn, string, error) {
 	foreign := c.o.ForeignVPN != nil && c.o.ForeignVPN() != ""
 	order := raceOrder(names, c.msSnapshot(), c.isBad, foreign, prefer)
+	if c.isBusy() && len(order) > 2 {
+		order = order[:2] // сервер перегружен: следующий круг — только лучшие 2 пути по рангу, по одному рукопожатию
+	}
 	if !handover && c.takeWantMeasure(first) {
 		go c.measureBG(names) // замер только подсказка порядка на следующий раз: подключение его не ждёт
 	}
@@ -191,9 +304,12 @@ func (c *chn) raceConnect(ctx context.Context, r pathRacer, names []string, firs
 	t0 := time.Now()
 	cl, ac, win, err := c.race(ctx, r, order)
 	if err != nil {
+		var be *serverBusyError
+		c.setBusy(errors.As(err, &be))
 		c.log.Warn("race-fail", "msg", "гонка путей: ни один путь не поднял SSH за "+strconv.FormatInt(time.Since(t0).Milliseconds(), 10)+" мс", "err", err.Error())
 		return nil, "", err
 	}
+	c.setBusy(false)
 	c.log.Info("race-win", "msg", "гонка путей: "+win+" выиграл за "+strconv.FormatInt(time.Since(t0).Milliseconds(), 10)+" мс (рукопожатие+keepalive)", "via", win, "ms", time.Since(t0).Milliseconds())
 	if !handover {
 		c.logSwitch("", win, "гонка при подключении")
@@ -224,15 +340,23 @@ func (c *chn) race(ctx context.Context, r pathRacer, order []string) (*ssh.Clien
 	rctx, cancel := context.WithTimeout(ctx, c.o.DialTimeout)
 	defer cancel()
 	results := make(chan raceRes, len(order))
+	gate := newHSGate(c.raceK())
+	busyErr := func(err error) error {
+		if gate.busy() {
+			return &serverBusyError{err}
+		}
+		return err
+	}
 	started, inflight := 0, 0
 	fails := map[string]string{}
 	launch := func() {
 		n := order[started]
+		idx := started
 		started++
 		inflight++
 		t := time.Now()
 		go func() {
-			cl, ac, err := c.dialPath(rctx, r, n)
+			cl, ac, err := c.dialPathG(rctx, r, n, gate, idx)
 			if err == nil { // победа только по настоящей проверке: сессия и команда на сервере, а не одно рукопожатие
 				if verr := raceVerify(rctx, cl); verr != nil {
 					_ = cl.Close()
@@ -269,10 +393,13 @@ func (c *chn) race(ctx context.Context, r pathRacer, order []string) (*ssh.Clien
 				drain()
 				return x.cl, x.ac, x.n, nil
 			}
+			if isHandshakeDrop(x.err) {
+				gate.noteDrop()
+			}
 			fails[x.n] = x.err.Error()
 			c.log.Warn("race-path-fail", "msg", "гонка путей: "+x.n+" отказал за "+strconv.FormatInt(x.ms, 10)+" мс", "via", x.n, "err", x.err.Error())
 			if started == len(order) && inflight == 0 {
-				return nil, nil, "", raceError(order, fails)
+				return nil, nil, "", busyErr(raceError(order, fails))
 			}
 			if started < len(order) && inflight < raceMaxInflight { // предыдущий отказал — следующий стартует сразу
 				launch()
@@ -291,7 +418,7 @@ func (c *chn) race(ctx context.Context, r pathRacer, order []string) (*ssh.Clien
 			if err := ctx.Err(); err != nil {
 				return nil, nil, "", err
 			}
-			return nil, nil, "", raceError(order[:started], fails, "таймаут")
+			return nil, nil, "", busyErr(raceError(order[:started], fails, "таймаут"))
 		}
 	}
 }
@@ -343,6 +470,10 @@ func raceError(tried []string, fails map[string]string, extra ...string) error {
 // dialPath — SSH-рукопожатие по входу пути. Отказ TCP на входе sing-box (перезапуск, порт ещё не слушает) — не отказ пути:
 // ждём событие Ready (или короткий шаг, если Ready уже закрыт) и берём адрес заново — порты могли смениться.
 func (c *chn) dialPath(ctx context.Context, r pathRacer, name string) (*ssh.Client, *activityConn, error) {
+	return c.dialPathG(ctx, r, name, nil, 0)
+}
+
+func (c *chn) dialPathG(ctx context.Context, r pathRacer, name string, g *hsGate, idx int) (*ssh.Client, *activityConn, error) {
 	if err := c.faultErr(name); err != nil {
 		return nil, nil, err
 	}
@@ -353,7 +484,7 @@ func (c *chn) dialPath(ctx context.Context, r pathRacer, name string) (*ssh.Clie
 		if addr == "" {
 			return nil, nil, fmt.Errorf("у пути %s нет входа sing-box", name)
 		}
-		cl, ac, err := c.dial(ctx, addr)
+		cl, ac, err := c.dialG(ctx, addr, g, idx)
 		if err == nil {
 			return cl, ac, nil
 		}
@@ -424,3 +555,14 @@ func (c *chn) logSwitch(from, to, why string) {
 	c.log.Info("path-switch", "from", from, "to", to, "why", why, "from_ms", ms[from], "to_ms", ms[to],
 		"msg", "путь: "+from+" -> "+to+" ("+why+"), ms: "+strconv.Itoa(ms[from])+" -> "+strconv.Itoa(ms[to]))
 }
+
+// raceK — сколько SSH-рукопожатий одновременно: при перегрузке сервера — по одному.
+func (c *chn) raceK() int {
+	if c.isBusy() {
+		return 1
+	}
+	return raceHandshakeK
+}
+
+func (c *chn) isBusy() bool   { c.mu.Lock(); defer c.mu.Unlock(); return c.busy }
+func (c *chn) setBusy(b bool) { c.mu.Lock(); c.busy = b; c.mu.Unlock() }

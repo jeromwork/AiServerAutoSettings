@@ -19,6 +19,7 @@ type ChannelState struct {
 	Since    time.Time `json:"since"`
 	Session  int       `json:"session"`
 	RoundEnd bool      `json:"roundEnd,omitempty"` // down: круг по всем путям закончен неудачей (не промежуточный путь)
+	Busy     bool      `json:"busy,omitempty"`     // roundEnd при живом транспорте: сервер оборвал все рукопожатия (перегрузка)
 }
 
 type Channel interface {

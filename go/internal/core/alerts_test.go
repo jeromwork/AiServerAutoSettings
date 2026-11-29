@@ -98,3 +98,25 @@ func TestAlertsObserveSources(t *testing.T) {
 		t.Fatalf("всё снято: %+v", c.alerts.List())
 	}
 }
+
+func TestAlertServerBusySetClear(t *testing.T) {
+	c := &core{alerts: NewAlertSet()}
+	c.alertsObserve("channel", map[string]any{"state": "down", "roundEnd": true, "busy": true})
+	l := c.alerts.List()
+	if len(l) != 1 || l[0].ID != AlertServerBusy || l[0].Level != AlertWarn || l[0].Text != "Сервер перегружен, подключение отложено" {
+		t.Fatalf("ждали одну server-busy warn: %+v", l)
+	}
+	c.alertsObserve("channel", map[string]any{"state": "down", "roundEnd": true}) // дошло до server-down: busy снята
+	l = c.alerts.List()
+	if len(l) != 1 || l[0].ID != AlertServerDown {
+		t.Fatalf("ждали только server-down: %+v", l)
+	}
+	c.alertsObserve("channel", map[string]any{"state": "down", "roundEnd": true, "busy": true})
+	if l = c.alerts.List(); len(l) != 1 || l[0].ID != AlertServerBusy {
+		t.Fatalf("busy вместо down: %+v", l)
+	}
+	c.alertsObserve("channel", map[string]any{"state": "up"})
+	if len(c.alerts.List()) != 0 {
+		t.Fatalf("up снимает: %+v", c.alerts.List())
+	}
+}

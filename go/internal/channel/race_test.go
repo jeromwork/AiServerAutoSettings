@@ -85,7 +85,9 @@ func TestRaceHandshakeOKButSessionFailsIsNotWinner(t *testing.T) {
 func TestRaceFirstBatchStartsTogether(t *testing.T) {
 	old := raceStagger
 	raceStagger = 10 * time.Second
-	defer func() { raceStagger = old }()
+	oc := raceHandshakeCap
+	raceHandshakeCap = 100 * time.Millisecond // зависшие рукопожатия освобождают слоты ворот по дедлайну
+	defer func() { raceStagger, raceHandshakeCap = old, oc }()
 	good := newSigner(t)
 	sb := &raceSB{paddr: map[string]string{"ok": sshStub(t, good)}}
 	for i := 0; i < 5; i++ {
