@@ -34,12 +34,6 @@ const (
 	pinFor     = 600 * time.Second
 )
 
-// Возврат на предпочтительный путь: первая попытка через returnBase, при неудачах задержка удваивается до returnMax.
-var (
-	returnBase = 60 * time.Second
-	returnMax  = 15 * time.Minute
-)
-
 const reasonNetChanged = "сеть сменилась, перестраиваю"
 
 // retryDelay — пауза после круга неудач: 0.5 с … 30 с, удваивается, сбрасывается успехом (fails=0).
@@ -92,9 +86,6 @@ type chn struct {
 	sessCancel context.CancelFunc // отмена текущей попытки/сессии (смена сети)
 	underlayAt time.Time          // последняя смена сети под живой сессией (для этапа B)
 	netPending bool               // смена сети: следующий круг — с начала списка путей
-	retPref    chan struct{}      // сработал таймер возврата на предпочтительный путь
-	retFails   int                // подряд неудачных возвратов (растит задержку)
-	retTimer   *time.Timer
 
 	measureFn   func(names []string) map[string]int // подмена замера в тестах
 	wantMeasure bool                                // следующая сессия на chan начинается с замера путей
@@ -137,7 +128,7 @@ func New(cfg *api.Config, sb api.Singbox, agent api.AgentHost, log api.Logger, t
 		return nil, err
 	}
 	c := &chn{cfg: cfg, sb: sb, agent: agent, log: log.With("channel"), tr: tr, o: o, sv: sv, signr: signer, hkey: hk,
-		subs: map[int]chan api.ChannelState{}, kick: make(chan struct{}, 1), netWake: make(chan struct{}, 1), retPref: make(chan struct{}, 1),
+		subs: map[int]chan api.ChannelState{}, kick: make(chan struct{}, 1), netWake: make(chan struct{}, 1),
 		handover: make(chan struct{}, 1), ulEvent: make(chan struct{}, 1), sbEvent: make(chan struct{}, 1)}
 	c.st = api.ChannelState{State: "waiting", Since: time.Now()}
 	c.log.Secret(agent.Token())
@@ -320,10 +311,6 @@ func (c *chn) loop(ctx context.Context) {
 				c.failoverUnstable(path, time.Since(sessStart))
 			}
 			c.setWantMeasure() // обрыв сессии — событие для замера
-			if c.consumeReturn() {
-				c.selectFirst()
-				continue
-			}
 		} else {
 			fails++
 		}
@@ -436,16 +423,6 @@ func (c *chn) consumeNetPending() bool {
 	return p
 }
 
-// consumeReturn — сессию закрыли ради возврата на предпочтительный путь.
-func (c *chn) consumeReturn() bool {
-	select {
-	case <-c.retPref:
-		return true
-	default:
-		return false
-	}
-}
-
 // selectFirst — выбрать первый по рангу путь селектора (если не закреплён другой).
 func (c *chn) selectFirst() {
 	if c.sb == nil || c.o.Mode.NoSingbox {
@@ -533,53 +510,6 @@ func (c *chn) failoverUnstable(path string, uptime time.Duration) {
 	c.log.Warn("path-unstable", "path", path, "to", next, "bad_min", int(badPathTTL.Minutes()), "uptime_s", int(uptime.Seconds()),
 		"msg", "путь "+path+" нестабилен, перехожу на "+next)
 	_ = c.selectPath(next)
-}
-
-// armReturn: сессия поднялась на пути не первого ранга — один раз через задержку вернуться на предпочтительный.
-// Таймер одноразовый и ставится по событию «up», не опрос; на первом пути/закреплённом — не ставится.
-func (c *chn) armReturn(path string) {
-	select { // сигнал прошлой сессии не относится к этой
-	case <-c.retPref:
-	default:
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.retTimer != nil {
-		c.retTimer.Stop()
-		c.retTimer = nil
-	}
-	if c.sb == nil || c.o.Mode.NoSingbox || time.Now().Before(c.pinned) {
-		return
-	}
-	names := c.sb.PathNames()
-	if len(names) == 0 || path == names[0] {
-		c.retFails = 0
-		return
-	}
-	d := returnBase
-	for i := 0; i < c.retFails && d < returnMax; i++ {
-		d *= 2
-	}
-	c.retFails++
-	d = min(d, returnMax)
-	if rem := time.Until(c.badUntil[names[0]]); rem > d { // предпочтительный помечен плохим — не раньше конца срока
-		d = rem
-	}
-	c.retTimer = time.AfterFunc(d, func() {
-		select {
-		case c.retPref <- struct{}{}:
-		default:
-		}
-	})
-}
-
-func (c *chn) disarmReturnKeep() {
-	c.mu.Lock()
-	if c.retTimer != nil {
-		c.retTimer.Stop()
-		c.retTimer = nil
-	}
-	c.mu.Unlock()
 }
 
 const reasonIntercepted = "отпечаток не совпал — путь перехвачен"
@@ -784,6 +714,7 @@ func (c *chn) keepalive(ctx context.Context, cl *ssh.Client, ac *activityConn, d
 			continue
 		}
 		res := make(chan error, 1)
+		t0 := time.Now()
 		go func() { _, _, err := cl.SendRequest("keepalive@openssh.com", true, nil); res <- err }()
 		select {
 		case err := <-res:
@@ -792,6 +723,7 @@ func (c *chn) keepalive(ctx context.Context, cl *ssh.Client, ac *activityConn, d
 				return
 			}
 			miss = 0
+			c.noteLiveRTT(time.Since(t0))
 		case <-time.After(c.o.Keepalive):
 			if miss++; miss >= 3 {
 				close(dead)
@@ -957,8 +889,6 @@ func (c *chn) session(ctx context.Context, first bool) (string, error) {
 	}()
 	c.setClient(k.cl)
 	c.set("up", path, "", true)
-	c.armReturn(path)
-	defer c.disarmReturnKeep()
 	for {
 		select { // block on events: connection lost, session end, forced switch, handover, stop
 		case <-k.connLost:
@@ -972,9 +902,6 @@ func (c *chn) session(ctx context.Context, first bool) (string, error) {
 			return path, fmt.Errorf("%w: server session ended", errWasUp)
 		case <-c.kick:
 			return path, fmt.Errorf("%w: path switch", errWasUp)
-		case <-c.retPref:
-			c.retPref <- struct{}{} // consumeReturn в цикле увидит признак
-			return path, fmt.Errorf("%w: возврат на предпочтительный путь", errWasUp)
 		case <-c.handover:
 			pend := c.takePending()
 			if c.racer() == nil { // без входов по путям — прежний порядок: выбор в селекторе chan
@@ -993,12 +920,12 @@ func (c *chn) session(ctx context.Context, first bool) (string, error) {
 				continue // старая сессия остаётся; если она мертва — её закроет keepalive/connLost
 			}
 			c.setClient(nk.cl)
-			old := k
+			old, oldPath := k, path
 			k, path = nk, np
-			old.close()
+			old.close() // старая сессия закрывается только после подъёма новой
 			c.set("up", path, "", true)
-			c.armReturn(path)
 			c.log.Info("handover-done", "via", path)
+			c.logSwitch(oldPath, path, "handover")
 		case <-ctx.Done():
 			return path, ctx.Err()
 		}

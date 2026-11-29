@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
-
-	"remoteagents/internal/api"
 )
 
 // Гонка путей (happy eyeballs). У sing-box на каждый путь свой локальный вход (PathAddr): канал открывает SSH по
@@ -20,8 +18,8 @@ import (
 // сессию (claim «последняя побеждает») поднимает победитель, проигравшие её не трогают.
 var (
 	raceStagger     = 250 * time.Millisecond
-	raceMaxInflight = 8
-	raceFirstBatch  = 6                      // первые кандидаты стартуют одновременно (без сдвига), остальные — по сдвигу
+	raceMaxInflight = 32
+	raceFirstBatch  = 32                     // первые кандидаты стартуют одновременно (без сдвига), остальные — по сдвигу
 	refusedBackoff  = 100 * time.Millisecond // отказ TCP на входе sing-box (рестарт, порт ещё не слушает): повтор по событию Ready или с шагом
 	refusedRetries  = 4
 	badAfterFailTTL = 2 * time.Minute
@@ -75,7 +73,7 @@ func raceOrder(names []string, ms map[string]int, bad func(string) bool, foreign
 	type item struct {
 		n    string
 		rank int
-		key  [4]int // плохой, relay (sparfum — запасной), не-прямой при чужом VPN, нет замера
+		key  [3]int // плохой, не-прямой при чужом VPN, нет замера (порядок конфига и relay не влияют на выбор: гонка идёт на равных)
 	}
 	items := make([]item, len(names))
 	for i, n := range names {
@@ -83,14 +81,11 @@ func raceOrder(names []string, ms map[string]int, bad func(string) bool, foreign
 		if bad(n) {
 			it.key[0] = 1
 		}
-		if api.IsRelayPath(n) {
+		if foreign && !isDirectPath(n) {
 			it.key[1] = 1
 		}
-		if foreign && !isDirectPath(n) {
-			it.key[2] = 1
-		}
 		if ms[n] <= 0 {
-			it.key[3] = 1
+			it.key[2] = 1
 		}
 		items[i] = it
 	}
@@ -106,7 +101,7 @@ func raceOrder(names []string, ms map[string]int, bad func(string) bool, foreign
 				}
 			}
 		}
-		if x.key[3] == 0 && ms[x.n] != ms[y.n] {
+		if x.key[2] == 0 && ms[x.n] != ms[y.n] {
 			return ms[x.n] < ms[y.n]
 		}
 		return x.rank < y.rank
@@ -197,7 +192,10 @@ func (c *chn) raceConnect(ctx context.Context, r pathRacer, names []string, firs
 		c.log.Warn("race-fail", "msg", "гонка путей: ни один путь не поднял SSH за "+strconv.FormatInt(time.Since(t0).Milliseconds(), 10)+" мс", "err", err.Error())
 		return nil, "", err
 	}
-	c.log.Info("race-win", "msg", "гонка путей: "+win+" выиграл за "+strconv.FormatInt(time.Since(t0).Milliseconds(), 10)+" мс", "via", win, "ms", time.Since(t0).Milliseconds())
+	c.log.Info("race-win", "msg", "гонка путей: "+win+" выиграл за "+strconv.FormatInt(time.Since(t0).Milliseconds(), 10)+" мс (рукопожатие+keepalive)", "via", win, "ms", time.Since(t0).Milliseconds())
+	if !handover {
+		c.logSwitch("", win, "гонка при подключении")
+	}
 	go func() { _ = c.selectPath(win) }() // селектор — для отображения «текущего пути» и прежних потребителей
 	if !handover {
 		c.set("connecting", win, "", false)
@@ -262,6 +260,7 @@ func (c *chn) race(ctx context.Context, r pathRacer, order []string) (*ssh.Clien
 		case x := <-results:
 			inflight--
 			if x.err == nil {
+				c.recordMs(x.n, x.ms)
 				cancel() // остальные кандидаты отменены (рукопожатие победителя уже завершено и ctx его не касается)
 				drain()
 				return x.cl, x.ac, x.n, nil
@@ -389,4 +388,31 @@ func (c *chn) measureBG(names []string) {
 	c.lastMs = ms
 	c.mu.Unlock()
 	c.log.Info("path-measure", "msg", "замер путей (фон): "+strings.Join(parts, " "))
+}
+
+// recordMs — метрика пути по реальной работе канала: время рукопожатия + ответа сервера на keepalive (мс, минимум 1).
+func (c *chn) recordMs(n string, ms int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastMs == nil {
+		c.lastMs = map[string]int{}
+	}
+	c.lastMs[n] = max(int(ms), 1)
+}
+
+// noteLiveRTT — RTT keepalive живой сессии: обновляет метрику текущего пути (событие ответа, не опрос).
+func (c *chn) noteLiveRTT(d time.Duration) {
+	c.mu.Lock()
+	p, up := c.st.Path, c.st.State == "up"
+	c.mu.Unlock()
+	if up && p != "" {
+		c.recordMs(p, d.Milliseconds())
+	}
+}
+
+// logSwitch — строка журнала о смене пути: откуда, куда, причина, метрики.
+func (c *chn) logSwitch(from, to, why string) {
+	ms := c.msSnapshot()
+	c.log.Info("path-switch", "from", from, "to", to, "why", why, "from_ms", ms[from], "to_ms", ms[to],
+		"msg", "путь: "+from+" -> "+to+" ("+why+"), ms: "+strconv.Itoa(ms[from])+" -> "+strconv.Itoa(ms[to]))
 }

@@ -103,19 +103,67 @@ func TestRaceFirstBatchStartsTogether(t *testing.T) {
 	cl.Close()
 }
 
-// relay (sparfum) всегда после прямых/ws-/прочих, независимо от чужого VPN; внутри группы — по замеру.
-func TestRaceOrderRelayLast(t *testing.T) {
+// Порядок конфига и relay (sparfum) не дают предпочтения: пути на равных, внутри группы — по замеру.
+func TestRaceOrderRelayOnEqualTerms(t *testing.T) {
 	names := []string{"vless-relay-sparfum", "hy2-sparfum", "hy2-x", "ws-a", "ssh-direct"}
 	none := func(string) bool { return false }
 	ms := map[string]int{"vless-relay-sparfum": 5, "hy2-sparfum": 9, "hy2-x": 80, "ws-a": 40}
-	for _, foreign := range []bool{false, true} {
-		got := raceOrder(names, ms, none, foreign, "")
-		if got[len(got)-1] != "hy2-sparfum" || got[len(got)-2] != "vless-relay-sparfum" {
-			t.Fatalf("foreign=%v: relay не последние: %v", foreign, got)
-		}
+	if got := raceOrder(names, ms, none, false, ""); got[0] != "vless-relay-sparfum" || got[1] != "hy2-sparfum" {
+		t.Fatalf("relay с лучшим замером не первый: %v", got)
 	}
-	if got := raceOrder(names, ms, none, false, ""); got[0] != "ws-a" {
-		t.Fatalf("внутри группы по задержке: %v", got)
+}
+
+// Все пути стартуют в первом батче (батч не меньше числа путей).
+func TestRaceBatchCoversAllPaths(t *testing.T) {
+	if raceFirstBatch < 20 || raceMaxInflight < raceFirstBatch {
+		t.Fatalf("батч %d / inflight %d мал", raceFirstBatch, raceMaxInflight)
+	}
+}
+
+// Победитель не names[0] (names[0] зависший) — не вызывает ни переключений, ни переподключений: сигналов kick/handover нет.
+func TestRaceWinnerNotFirstNoReconnect(t *testing.T) {
+	good := newSigner(t)
+	h, _ := hangListener(t)
+	sb := &raceSB{paddr: map[string]string{"sparfum": h, "ok": sshStub(t, good)}}
+	sb.names = []string{"sparfum", "ok"}
+	c := newRaceChan(t, sb, good)
+	cl, _, win, err := c.race(context.Background(), sb, sb.names)
+	if err != nil || win != "ok" {
+		t.Fatalf("win=%s err=%v", win, err)
+	}
+	cl.Close()
+	select {
+	case <-c.handover:
+		t.Fatal("handover без события")
+	case <-c.kick:
+		t.Fatal("kick без события")
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+// Ранг по реальной работе: рукопожатие + keepalive-ответ через путь; отказавший и зависший пути в замере отсутствуют.
+func TestMeasurePathsBySSHKeepalive(t *testing.T) {
+	good := newSigner(t)
+	h, _ := hangListener(t)
+	sb := &raceSB{paddr: map[string]string{"ok": sshStub(t, good), "dead": deadAddr(t), "hang": h}}
+	sb.names = []string{"dead", "hang", "ok"}
+	c := newRaceChan(t, sb, good)
+	old := measureTimeout
+	measureTimeout = time.Second
+	defer func() { measureTimeout = old }()
+	ms := c.measurePaths(sb.names)
+	if ms["ok"] <= 0 || len(ms) != 1 {
+		t.Fatalf("замер: %v", ms)
+	}
+}
+
+// Метрика живой сессии: RTT keepalive обновляет замер текущего пути.
+func TestLiveRTTUpdatesMetric(t *testing.T) {
+	c := &chn{log: &fake.Logger{}}
+	c.st = api.ChannelState{State: "up", Path: "p"}
+	c.noteLiveRTT(42 * time.Millisecond)
+	if c.msSnapshot()["p"] != 42 {
+		t.Fatalf("%v", c.msSnapshot())
 	}
 }
 

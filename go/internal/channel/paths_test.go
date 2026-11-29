@@ -281,50 +281,6 @@ func TestNetChangedRestartsFromFirstPath(t *testing.T) {
 	t.Fatal("после смены сети не выбран первый путь")
 }
 
-// Возврат на предпочтительный путь: таймер ставится только на пути не первого ранга и не на закреплённом.
-func TestArmReturnOnlyOnNonPreferredPath(t *testing.T) {
-	old := returnBase
-	returnBase = 20 * time.Millisecond
-	defer func() { returnBase = old }()
-	sb := &selectorSB{names: []string{"a", "b"}, now: "a", addr: map[string]string{}}
-	c := &chn{sb: sb, retPref: make(chan struct{}, 1)}
-	c.armReturn("a")
-	select {
-	case <-c.retPref:
-		t.Fatal("возврат запрошен на предпочтительном пути")
-	case <-time.After(80 * time.Millisecond):
-	}
-	c.armReturn("b")
-	select {
-	case <-c.retPref:
-	case <-time.After(2 * time.Second):
-		t.Fatal("возврат не запрошен на запасном пути")
-	}
-	c.pinned = time.Now().Add(time.Minute)
-	c.armReturn("b")
-	select {
-	case <-c.retPref:
-		t.Fatal("возврат при закреплённом пути")
-	case <-time.After(80 * time.Millisecond):
-	}
-}
-
-// Задержка возврата растёт при неудачных возвратах (без дёрганья), сбрасывается на предпочтительном пути.
-func TestArmReturnBacksOff(t *testing.T) {
-	sb := &selectorSB{names: []string{"a", "b"}, now: "a", addr: map[string]string{}}
-	c := &chn{sb: sb, retPref: make(chan struct{}, 1)}
-	c.armReturn("b")
-	c.armReturn("b")
-	if c.retFails != 2 {
-		t.Fatalf("retFails=%d", c.retFails)
-	}
-	c.armReturn("a")
-	if c.retFails != 0 {
-		t.Fatal("счётчик не сброшен")
-	}
-	c.disarmReturnKeep()
-}
-
 // Короткая сессия, оборванная keepalive, помечает путь плохим: берётся следующий; по истечении срока — снова предпочтительный.
 func TestKeepaliveLossMarksPathBad(t *testing.T) {
 	sb := &selectorSB{names: []string{"hy2", "tcp"}, now: "hy2", addr: map[string]string{}}
