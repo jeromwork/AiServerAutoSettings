@@ -3,7 +3,6 @@ package channel
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"remoteagents/internal/api/fake"
 )
@@ -50,7 +49,7 @@ func TestPickNoMeasureFallsToRank(t *testing.T) {
 	}
 	sb := &selectorSB{names: []string{"a", "b"}, now: "b", addr: map[string]string{}}
 	c := &chn{sb: sb, log: &fake.Logger{}, measureFn: func([]string) map[string]int { return nil }}
-	c.badUntil = map[string]time.Time{"a": time.Now().Add(time.Minute)}
+	c.bad = map[string]bool{"a": true}
 	if got := c.selectBest(""); got != "b" || sb.now != "b" {
 		t.Fatal("fallback по рангу с учётом bad:", got)
 	}
@@ -62,7 +61,7 @@ func TestSelectBestAppliesMeasure(t *testing.T) {
 	if c.selectBest("") != "b" || sb.now != "b" {
 		t.Fatal("не выбран быстрый путь")
 	}
-	c.pinned = time.Now().Add(time.Minute)
+	c.pinned = true
 	sb.now = "a"
 	if c.selectBest("") != "" || sb.now != "a" {
 		t.Fatal("закреплённый путь тронут")

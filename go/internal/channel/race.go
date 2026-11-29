@@ -21,7 +21,6 @@ var (
 	raceMaxInflight = 32
 	raceFirstBatch  = 32 // первые кандидаты стартуют одновременно (без сдвига), остальные — по сдвигу
 	refusedRetries  = 4
-	badAfterFailTTL = 2 * time.Minute
 )
 
 // raceVerify — дешёвая настоящая проверка пути после рукопожатия: глобальный запрос keepalive@openssh.com с ответом (его же шлёт
@@ -122,18 +121,17 @@ func (c *chn) msSnapshot() map[string]int {
 	return out
 }
 
-func (c *chn) markBad(n string, ttl time.Duration) {
+// markBad — путь подвёл: метка держится до события (clearBadAll/clearBadPath), по времени не забывается.
+func (c *chn) markBad(n string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.powerGuard {
 		return // неудача рядом со сном — сеть ещё не поднялась, путь не виноват
 	}
-	if c.badUntil == nil {
-		c.badUntil, c.losses = map[string]time.Time{}, map[string][]time.Time{}
+	if c.bad == nil {
+		c.bad, c.losses = map[string]bool{}, map[string]int{}
 	}
-	if until := time.Now().Add(ttl); until.After(c.badUntil[n]) {
-		c.badUntil[n] = until
-	}
+	c.bad[n] = true
 }
 
 // acquire поднимает соединение до RALAB-CHANNEL-UP. Через sing-box — гонкой путей, иначе одним адресом.
@@ -161,6 +159,9 @@ func (c *chn) acquire(ctx context.Context, first, handover bool, prefer string) 
 		c.log.Info("dial", "via", path, "addr", addr)
 	}
 	k, err := c.connect(ctx, path, addr)
+	if err == nil {
+		c.clearBadPath(path)
+	}
 	return k, path, err
 }
 
@@ -168,7 +169,7 @@ func (c *chn) acquire(ctx context.Context, first, handover bool, prefer string) 
 func (c *chn) raceNames() []string {
 	names := c.sb.PathNames()
 	c.mu.Lock()
-	pinned, pn := time.Now().Before(c.pinned), c.pinName
+	pinned, pn := c.pinned, c.pinName
 	c.mu.Unlock()
 	if pinned {
 		for _, n := range names {
@@ -182,8 +183,7 @@ func (c *chn) raceNames() []string {
 
 func (c *chn) raceConnect(ctx context.Context, r pathRacer, names []string, first, handover bool, prefer string) (*conn, string, error) {
 	foreign := c.o.ForeignVPN != nil && c.o.ForeignVPN() != ""
-	now := time.Now()
-	order := raceOrder(names, c.msSnapshot(), func(n string) bool { return c.isBad(n, now) }, foreign, prefer)
+	order := raceOrder(names, c.msSnapshot(), c.isBad, foreign, prefer)
 	if !handover && c.takeWantMeasure(first) {
 		go c.measureBG(names) // замер только подсказка порядка на следующий раз: подключение его не ждёт
 	}
@@ -204,9 +204,10 @@ func (c *chn) raceConnect(ctx context.Context, r pathRacer, names []string, firs
 	}
 	k, err := c.establish(ctx, win, cl, ac)
 	if err != nil {
-		c.markBad(win, badAfterFailTTL)
+		c.markBad(win)
 		return nil, win, err
 	}
+	c.clearBadPath(win) // успешное подключение по пути снимает метку
 	return k, win, nil
 }
 

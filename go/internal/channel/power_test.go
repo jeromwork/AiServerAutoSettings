@@ -18,18 +18,17 @@ func newPowerChn() *chn {
 func TestPowerGuardIgnoresKeepaliveLossAndBadMark(t *testing.T) {
 	c := newPowerChn()
 	c.Suspend()
-	now := time.Now()
 	for i := 0; i < 3; i++ { // короткий uptime и повторы — без сна путь стал бы плохим
-		if c.noteKeepaliveLoss("p", time.Second, now) {
+		if c.noteKeepaliveLoss("p", time.Second) {
 			t.Fatal("потеря во сне пометила путь плохим")
 		}
 	}
-	c.markBad("p", badAfterFailTTL)
-	if now.Before(c.badUntil["p"]) || len(c.losses["p"]) != 0 {
+	c.markBad("p")
+	if c.bad["p"] || c.losses["p"] != 0 {
 		t.Fatal("путь помечен/потери записаны во время сна")
 	}
 	c.set("up", "p", "", true) // связь подтверждена — охрана снята
-	if !c.noteKeepaliveLoss("p", time.Second, now) {
+	if !c.noteKeepaliveLoss("p", time.Second) {
 		t.Fatal("после подтверждения связи потери снова учитываются")
 	}
 }

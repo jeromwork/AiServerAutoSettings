@@ -32,7 +32,6 @@ const (
 	probeSize  = 65536
 	sbWait     = 15 * time.Second // wait for sing-box before ssh-direct
 	upTimeout  = 40 * time.Second // from ssh up to RALAB-CHANNEL-UP
-	pinFor     = 600 * time.Second
 )
 
 const reasonNetChanged = "сеть сменилась, перестраиваю"
@@ -65,7 +64,6 @@ type chn struct {
 	client   *ssh.Client // current connection (nil unless connected)
 	subs     map[int]chan api.ChannelState
 	subSeq   int
-	pinned   time.Time
 	rank     []string // итог последнего замера путей (победитель первым)
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -92,8 +90,9 @@ type chn struct {
 	pinName string         // закреплённый ForcePath путь (действует, пока pinned)
 	lastMs  map[string]int // последний замер путей: подсказка порядка гонки; сбрасывается сменой сети
 
-	badUntil map[string]time.Time   // путь → до какого момента считается нестабильным
-	losses   map[string][]time.Time // путь → моменты недавних keepalive-потерь
+	bad    map[string]bool // путь → помечен нестабильным; снимается только событиями (clearBadAll/clearBadPath)
+	losses map[string]int  // путь → число «подряд» keepalive-потерь долгих сессий; обнуляется теми же событиями
+	pinned bool            // путь закреплён владельцем (ForcePath) до события: смена сети/Resume/ручное снятие
 
 	powerGuard bool          // от Suspend до подтверждения связи после Resume: потери связи не метят путь плохим
 	resEvent   chan struct{} // Resume при живой сессии: немедленная проверка живости
@@ -407,7 +406,8 @@ func (c *chn) NetChanged() {
 		return
 	}
 	c.netPending = true
-	c.lastMs = nil // замер прежней сети не подсказка для новой
+	c.clearBadAllLocked() // событие: метки плохих путей и закрепление не переживают смену сети
+	c.lastMs = nil        // замер прежней сети не подсказка для новой
 	st := c.st
 	c.mu.Unlock()
 	c.log.Info("net-changed", "session", st.Session, "state", st.State)
@@ -426,6 +426,7 @@ func (c *chn) NetChanged() {
 // сразу новый круг путей.
 func (c *chn) Underlay() {
 	c.mu.Lock()
+	c.clearBadAllLocked()
 	c.lastMs = nil
 	st := c.st
 	started := c.started && c.cancel != nil
@@ -482,27 +483,42 @@ func (c *chn) selectFirst() {
 		return
 	}
 	c.mu.Lock()
-	pinned := time.Now().Before(c.pinned)
+	pinned := c.pinned
 	c.mu.Unlock()
 	if names := c.sb.PathNames(); !pinned && len(names) > 0 {
-		_ = c.selectPath(c.firstGood(names, time.Now()))
+		_ = c.selectPath(c.firstGood(names))
 	}
 }
 
-// Нестабильные пути: keepalive-потеря на сессии короче unstableUptime, либо вторая потеря за unstableWindow,
-// помечает путь плохим на badPathTTL. Срок проверяется при выборе пути, таймеров нет.
-const (
-	unstableUptime = 2 * time.Minute
-	unstableWindow = 5 * time.Minute
-	badPathTTL     = 10 * time.Minute
-)
+// Нестабильные пути: keepalive-потеря на сессии короче unstableUptime (длительность — измерение, не таймер) либо вторая
+// потеря подряд помечает путь плохим. Метка снимается СОБЫТИЯМИ: NetChanged, Resume, смена подложки (Underlay),
+// успешное подключение по пути (clearBadPath). По времени метки не забываются.
+const unstableUptime = 2 * time.Minute
+
+// clearBadAllLocked — событие смены сети/подложки/пробуждения: все метки и счётчики потерь обнуляются, закрепление снимается.
+func (c *chn) clearBadAllLocked() {
+	c.bad, c.losses, c.pinned = nil, nil, false
+}
+
+func (c *chn) clearBadAll() {
+	c.mu.Lock()
+	c.clearBadAllLocked()
+	c.mu.Unlock()
+}
+
+// clearBadPath — путь подключился успешно: метка снята.
+func (c *chn) clearBadPath(n string) {
+	c.mu.Lock()
+	delete(c.bad, n)
+	c.mu.Unlock()
+}
 
 // firstGood — первый по рангу путь без пометки «плохой»; все плохие — первый по рангу.
-func (c *chn) firstGood(names []string, now time.Time) string {
+func (c *chn) firstGood(names []string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, n := range names {
-		if !now.Before(c.badUntil[n]) {
+		if !c.bad[n] {
 			return n
 		}
 	}
@@ -510,28 +526,21 @@ func (c *chn) firstGood(names []string, now time.Time) string {
 }
 
 // noteKeepaliveLoss учитывает потерю связи по keepalive; true — путь только что помечен плохим.
-func (c *chn) noteKeepaliveLoss(path string, uptime time.Duration, now time.Time) bool {
+func (c *chn) noteKeepaliveLoss(path string, uptime time.Duration) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.powerGuard { // потеря связи из-за сна — не вина пути
 		c.log.Info("path-loss-ignored", "path", path, "why", "сон/пробуждение")
 		return false
 	}
-	if c.badUntil == nil {
-		c.badUntil, c.losses = map[string]time.Time{}, map[string][]time.Time{}
+	if c.bad == nil {
+		c.bad, c.losses = map[string]bool{}, map[string]int{}
 	}
-	recent := c.losses[path][:0:0]
-	for _, t := range c.losses[path] {
-		if now.Sub(t) < unstableWindow {
-			recent = append(recent, t)
-		}
-	}
-	recent = append(recent, now)
-	c.losses[path] = recent
-	if uptime >= unstableUptime && len(recent) < 2 {
+	c.losses[path]++
+	if uptime >= unstableUptime && c.losses[path] < 2 {
 		return false
 	}
-	c.badUntil[path] = now.Add(badPathTTL)
+	c.bad[path] = true
 	delete(c.losses, path)
 	return true
 }
@@ -541,12 +550,11 @@ func (c *chn) failoverUnstable(path string, uptime time.Duration) {
 	if c.sb == nil || c.o.Mode.NoSingbox || path == "" {
 		return
 	}
-	now := time.Now()
-	if !c.noteKeepaliveLoss(path, uptime, now) {
+	if !c.noteKeepaliveLoss(path, uptime) {
 		return
 	}
 	c.mu.Lock()
-	pinned := now.Before(c.pinned)
+	pinned := c.pinned
 	c.mu.Unlock()
 	names := c.sb.PathNames()
 	if pinned || len(names) < 2 {
@@ -555,7 +563,7 @@ func (c *chn) failoverUnstable(path string, uptime time.Duration) {
 	next := ""
 	c.mu.Lock()
 	for _, n := range names {
-		if n != path && !now.Before(c.badUntil[n]) {
+		if n != path && !c.bad[n] {
 			next = n
 			break
 		}
@@ -564,7 +572,7 @@ func (c *chn) failoverUnstable(path string, uptime time.Duration) {
 	if next == "" {
 		return
 	}
-	c.log.Warn("path-unstable", "path", path, "to", next, "bad_min", int(badPathTTL.Minutes()), "uptime_s", int(uptime.Seconds()),
+	c.log.Warn("path-unstable", "path", path, "to", next, "uptime_s", int(uptime.Seconds()),
 		"msg", "путь "+path+" нестабилен, перехожу на "+next)
 	_ = c.selectPath(next)
 }
@@ -592,7 +600,7 @@ func (c *chn) nextPath(ctx context.Context, sw *sweep) (next string, all bool) {
 		return "", len(sw.failed) > 0 && len(sw.mismatch) == len(sw.failed) && allTrue(sw.mismatch)
 	}
 	c.mu.Lock()
-	pinned := time.Now().Before(c.pinned)
+	pinned := c.pinned
 	c.mu.Unlock()
 	names := c.sb.PathNames()
 	if pinned || len(names) == 0 {
@@ -1180,6 +1188,13 @@ func (c *chn) Exec(ctx context.Context, cmd string, stdin io.Reader, stdout, std
 
 // ForcePath selects the path in the sing-box selector "chan", pins it and drops ssh to reconnect.
 func (c *chn) ForcePath(name string) error {
+	if name == "" { // ручное снятие закрепления
+		c.mu.Lock()
+		c.pinned = false
+		c.mu.Unlock()
+		c.log.Info("force", "pin", "снято вручную")
+		return nil
+	}
 	if c.sb == nil || c.o.Mode.NoSingbox {
 		return errors.New("channel: no-singbox")
 	}
@@ -1198,10 +1213,10 @@ func (c *chn) ForcePath(name string) error {
 		return fmt.Errorf("channel: select: %w", err)
 	}
 	c.mu.Lock()
-	c.pinned = time.Now().Add(pinFor)
+	c.pinned = true // до события: смена сети/Resume/ручное снятие (ForcePath(""))
 	c.pinName = name
 	c.mu.Unlock()
-	c.log.Info("force", "via", name, "pin_s", int(pinFor.Seconds()))
+	c.log.Info("force", "via", name, "pin", "до события")
 	select {
 	case c.kick <- struct{}{}:
 	default:
@@ -1266,6 +1281,7 @@ func (c *chn) Suspend() {
 func (c *chn) Resume() {
 	c.mu.Lock()
 	c.powerGuard = true // на случай пропущенного Suspend
+	c.clearBadAllLocked()
 	st := c.st
 	up := c.started && c.cancel != nil && st.State == "up"
 	c.mu.Unlock()

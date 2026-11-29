@@ -27,5 +27,5 @@ type Channel interface {
 	Subscribe() (<-chan ChannelState, func())
 	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
 	Exec(ctx context.Context, cmd string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
-	ForcePath(name string) error // повтор uplink.force: selector + закрепить 600 с + разорвать ssh для переподключения
+	ForcePath(name string) error // повтор uplink.force: selector + закрепить до события + разорвать ssh для переподключения
 }
