@@ -338,12 +338,3 @@ func (c *core) alertsObserve(kind string, data any) {
 		}
 	}
 }
-
-// geoipAlert — тревога «нет списка адресов РФ» (событие от рендера VPN, не опрос).
-func (c *core) geoipAlert(missing bool) {
-	if missing {
-		c.alertSet(AlertGeoIPMissing, AlertWarn, "РФ напрямую не работает: нет списка адресов")
-	} else {
-		c.alertClear(AlertGeoIPMissing)
-	}
-}

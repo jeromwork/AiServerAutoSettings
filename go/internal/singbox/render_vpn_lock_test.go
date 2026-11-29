@@ -32,8 +32,8 @@ type vpnOut struct {
 
 func renderVPNOut(t *testing.T, rc api.RenderContext) (vpnOut, string) {
 	t.Helper()
-	rc.GeoIPPath = filepath.Join(t.TempDir(), "geoip-ru.srs")
-	if err := os.WriteFile(rc.GeoIPPath, []byte("x"), 0600); err != nil {
+	rc.GeoIPDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(rc.GeoIPDir, "geoip-ru.srs"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	b, err := RenderVPN(rc)

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -172,5 +173,56 @@ func TestParseRejectsNonBoolDNSViaServer(t *testing.T) {
 	p := api.NewPaths(t.TempDir())
 	if _, err := Apply(p, sealedConfig(t, map[string]any{"vpn": map[string]any{"dnsViaServer": "yes"}}), testPW, nil); err == nil {
 		t.Fatal("ожидалась ошибка схемы")
+	}
+}
+
+func geoipParse(t *testing.T, g any) (*api.Config, error) {
+	t.Helper()
+	p := api.NewPaths(t.TempDir())
+	gen, err := Apply(p, sealedConfig(t, map[string]any{"vpn": map[string]any{"direct": map[string]any{"geoip": g}}}), testPW, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := Commit(p, gen, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	return nil, nil
+}
+
+func TestParseGeoIPLists(t *testing.T) {
+	sha := strings.Repeat("ab", 32)
+	ok := map[string]any{"lists": []any{map[string]any{"name": "ru", "sha256": sha, "url": "https://x.example/ru.srs", "path": "ra-releases/geoip-1/geoip-ru.srs"}}}
+	if _, err := geoipParse(t, ok); err != nil {
+		t.Fatalf("валидный объект отвергнут: %v", err)
+	}
+	// старые форматы принимаются как раньше
+	for _, g := range []any{true, false, "ru", []any{"ru"}, map[string]any{}} {
+		if _, err := geoipParse(t, g); err != nil {
+			t.Fatalf("%v отвергнут: %v", g, err)
+		}
+	}
+	bad := []map[string]any{
+		{"name": "RU", "sha256": sha, "url": "https://x.example/a"},
+		{"name": "ru", "sha256": "abc", "url": "https://x.example/a"},
+		{"name": "ru", "sha256": sha, "url": "ftp://x.example/a"},
+		{"name": "ru", "sha256": sha, "path": "../etc/passwd"},
+		{"name": "ru", "sha256": sha},
+	}
+	for _, b := range bad {
+		if _, err := geoipParse(t, map[string]any{"lists": []any{b}}); err == nil {
+			t.Fatalf("принят неверный список: %v", b)
+		}
+	}
+}
+
+func TestNormalizeGeoIPLists(t *testing.T) {
+	sha := strings.Repeat("AB", 32)
+	data, _ := json.Marshal(map[string]any{"format": "remoteagents-2", "vpn": map[string]any{"direct": map[string]any{"geoip": map[string]any{"lists": []any{
+		map[string]any{"name": "ru", "sha256": sha, "path": "p/x.srs"}}}}}})
+	var root map[string]any
+	_ = json.Unmarshal(data, &root)
+	c := normalize(root, data)
+	if len(c.VPN.Direct.Lists) != 1 || c.VPN.Direct.Lists[0].Name != "ru" || c.VPN.Direct.Lists[0].SHA256 != strings.ToLower(sha) || c.VPN.Direct.Lists[0].Path != "p/x.srs" {
+		t.Fatalf("%+v", c.VPN.Direct.Lists)
 	}
 }

@@ -191,3 +191,16 @@ func (g *tunGuard) excludeBridgeLocked(ctx context.Context, why string) bool {
 	}
 	return true
 }
+
+// geoipChanged — файл списка адресов обновлён: перерисовать конфиг и перезапустить только процесс VPN (канал и ЛВС не трогаем).
+func (g *tunGuard) geoipChanged(ctx context.Context) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	vsb := g.c.getVpnSb()
+	if isNil(vsb) || !vsb.Effective().VPN {
+		return // VPN выключен: файл подхватит первый рендер
+	}
+	if err := g.restartVPN(ctx); err != nil {
+		g.c.log.Error("vpn.geoip-restart-failed", "err", err.Error())
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -183,6 +184,11 @@ func (c *checker) validate(root obj) {
 			}
 			if b, has := vpn["bridges"]; has {
 				c.names(b, "vpn.bridges")
+			}
+			if d, has := vpn["direct"].(obj); has {
+				if g, has := d["geoip"].(obj); has {
+					c.geoipLists(g)
+				}
 			}
 			if l, has := vpn["lockExit"]; has {
 				if _, isBool := l.(bool); !isBool {
@@ -666,6 +672,9 @@ func normalize(root obj, data []byte) *api.Config {
 		}
 		if g, has := d["geoip"]; has {
 			c.VPN.Direct.GeoIP = raw(g)
+			if gobj, ok := g.(obj); ok {
+				c.VPN.Direct.Lists = geoipLists(gobj)
+			}
 		}
 	}
 	for _, m := range maps(root["lan"]) {
@@ -719,4 +728,66 @@ func kdfOf(root obj, password string) ([]byte, error) {
 	salt, _ := base64.StdEncoding.DecodeString(strOf(kdf["salt"]))
 	it, _ := asInt(kdf["iterations"])
 	return secret.Derive(password, salt, it)
+}
+
+var (
+	geoNameRe = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+	geoSHARe  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+)
+
+// geoipLists: разбор vpn.direct.geoip.lists (невалидные записи отвергаются в checker.geoipLists, здесь — только валидные).
+func geoipLists(g obj) []api.GeoIPList {
+	var out []api.GeoIPList
+	for _, m := range maps(g["lists"]) {
+		out = append(out, api.GeoIPList{Name: strOf(m["name"]), SHA256: strings.ToLower(strOf(m["sha256"])), URL: strOf(m["url"]), Path: strOf(m["path"])})
+	}
+	return out
+}
+
+// geoipLists — проверка формата {"lists":[{name,sha256,url?,path?}]}; другие формы geoip (bool/строка/массив) не трогаем.
+func (c *checker) geoipLists(g obj) {
+	l, has := g["lists"]
+	if !has {
+		return
+	}
+	arr, ok := l.([]any)
+	if !ok {
+		c.schema("vpn.direct.geoip.lists", "must be an array")
+		return
+	}
+	seen := map[string]bool{}
+	for _, x := range arr {
+		m, ok := x.(obj)
+		if !ok {
+			c.schema("vpn.direct.geoip.lists", "items must be objects")
+			return
+		}
+		name := strOf(m["name"])
+		switch {
+		case !geoNameRe.MatchString(name):
+			c.schema("vpn.direct.geoip.lists", "name must match [a-z0-9-]")
+			return
+		case seen[name]:
+			c.schema("vpn.direct.geoip.lists", "duplicate list name")
+			return
+		case !geoSHARe.MatchString(strOf(m["sha256"])):
+			c.schema("vpn.direct.geoip.lists", "sha256 must be 64 hex characters")
+			return
+		}
+		seen[name] = true
+		if u := strOf(m["url"]); u != "" {
+			if pu, err := url.Parse(u); err != nil || pu.Host == "" || pu.User != nil || (pu.Scheme != "https" && pu.Scheme != "http") {
+				c.schema("vpn.direct.geoip.lists", "url must be an absolute http(s) URL")
+				return
+			}
+		}
+		if p := strOf(m["path"]); p != "" && (strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.ContainsAny(p, "?#\\ ") || strings.Contains(p, "://")) {
+			c.schema("vpn.direct.geoip.lists", "path must be a relative server path")
+			return
+		}
+		if strOf(m["url"]) == "" && strOf(m["path"]) == "" {
+			c.schema("vpn.direct.geoip.lists", "list needs url or path")
+			return
+		}
+	}
 }

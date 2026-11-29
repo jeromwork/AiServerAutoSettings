@@ -32,24 +32,24 @@ type Options struct {
 	Instance, LockJSON string
 	LANSocks           func() string
 	RawConfig          string
-	OnTunCrash         func(api.Effective) // sing-box с TUN упал (откат без TUN уже запущен)
-	OnGeoIP            func(missing bool)  // VPN auto: список РФ (geoip-ru.srs) нужен, но файла нет (true) / он на месте (false); nil — нет
-	OnPortError        func(msg string)    // событие: нет свободного локального порта (msg) / порт получен (""); канал, не VPN; nil — нет
-	OnReady            func(why string)    // событие: бинарь получен ("binary") / процесс стал Ready ("ready"); не блокирует; nil — нет
-	OnEvent            func(kind string)   // события из журнала канального sing-box (EvNetworkChanged, EvOutboundError)
-	DefaultIface       func() string       // физический внешний интерфейс сейчас ("" — не определён)
-	PhysIface          func() string       // физический интерфейс (не чужой VPN): к нему привязаны мосты VPN рядом с чужим VPN
-	ForeignVPN         func() bool         // наш VPN поверх чужого (underlay не физический); nil — нет
-	PathRank           func() []string     // пути канала после свежего замера, победитель первым; nil — нет
-	DNSDirect          func() bool         // запасной прямой DNS при неподтверждённом выходе (без lockExit); nil — нет
-	VPNBlock           func() bool         // VPN перекрыт (vpn.lockExit + сбой); nil — нет
-	VPNExclude         func() []string     // исключённые мосты VPN (после неверного выхода); nil — нет
-	VPNSplit           func() int          // длина нарезки маршрутов VPN (этап 1b); nil/0 — без нарезки
+	OnTunCrash         func(api.Effective)    // sing-box с TUN упал (откат без TUN уже запущен)
+	OnGeoIP            func(missing []string) // VPN: какие списки «напрямую» не получены (пусто — все на месте); вызывается при смене; nil — нет
+	OnPortError        func(msg string)       // событие: нет свободного локального порта (msg) / порт получен (""); канал, не VPN; nil — нет
+	OnReady            func(why string)       // событие: бинарь получен ("binary") / процесс стал Ready ("ready"); не блокирует; nil — нет
+	OnEvent            func(kind string)      // события из журнала канального sing-box (EvNetworkChanged, EvOutboundError)
+	DefaultIface       func() string          // физический внешний интерфейс сейчас ("" — не определён)
+	PhysIface          func() string          // физический интерфейс (не чужой VPN): к нему привязаны мосты VPN рядом с чужим VPN
+	ForeignVPN         func() bool            // наш VPN поверх чужого (underlay не физический); nil — нет
+	PathRank           func() []string        // пути канала после свежего замера, победитель первым; nil — нет
+	DNSDirect          func() bool            // запасной прямой DNS при неподтверждённом выходе (без lockExit); nil — нет
+	VPNBlock           func() bool            // VPN перекрыт (vpn.lockExit + сбой); nil — нет
+	VPNExclude         func() []string        // исключённые мосты VPN (после неверного выхода); nil — нет
+	VPNSplit           func() int             // длина нарезки маршрутов VPN (этап 1b); nil/0 — без нарезки
 }
 
 type box struct {
 	geoKnown       bool
-	geoMissing     bool // список РФ нужен, но файла нет (для журнала при смене)
+	geoMissing     string // не полученные списки через запятую (для журнала при смене)
 	pmu            sync.Mutex
 	procs          map[api.Process]struct{} // живые процессы (счётчик, уборка забытых)
 	mu             sync.Mutex
@@ -321,14 +321,14 @@ func (s *box) render(e api.Effective) ([]byte, error) {
 	}
 	rc.VPNBlock = s.o.VPNBlock != nil && s.o.VPNBlock()
 	rc.DNSDirect = s.o.DNSDirect != nil && s.o.DNSDirect()
-	rc.GeoIPPath = filepath.Join(s.p.State, "geoip-ru.srs")
+	rc.GeoIPDir = s.p.State
 	if s.o.LANSocks != nil {
 		rc.LANSocks = s.o.LANSocks()
 	}
 	if s.isVPN() {
 		if vpnGeoIP(rc.Cfg.VPN.Direct.GeoIP) {
-			st, err := os.Stat(rc.GeoIPPath)
-			s.noteGeoIP(err != nil || !st.Mode().IsRegular())
+			_, missing := geoipSets(rc)
+			s.noteGeoIP(missing)
 		}
 		return RenderVPN(rc)
 	}

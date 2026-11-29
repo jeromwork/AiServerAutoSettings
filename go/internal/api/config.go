@@ -71,6 +71,16 @@ func (c *Config) HasChannel() bool { return c != nil && len(c.Servers) > 0 }
 type VPNDirect struct {
 	Domains []string        // нет поля → RU_DOMAINS v2 (vpn.py 29–31)
 	GeoIP   json.RawMessage // как v2 _geoip_cfg
+	// Lists — списки адресов «напрямую», поставляемые конфигом (vpn.direct.geoip = {"lists":[...]}); пусто — вшитый ru.
+	Lists []GeoIPList
+}
+
+// GeoIPList — один список адресов (sing-box rule-set binary): State/geoip-<Name>.srs, проверка по SHA256.
+type GeoIPList struct {
+	Name   string // [a-z0-9-]
+	SHA256 string // 64 hex, нижний регистр
+	URL    string // запасной абсолютный URL (http/https)
+	Path   string // путь на нашем сервере относительно 127.0.0.1:8199 (через канал), например ra-releases/<тег>/geoip-ru.srs
 }
 
 type LANCfg struct {

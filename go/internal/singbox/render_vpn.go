@@ -411,11 +411,14 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	default:
 		route["auto_detect_interface"] = true
 	}
-	if rc.GeoIPPath != "" && vpnGeoIP(rc.Cfg.VPN.Direct.GeoIP) {
-		if st, err := os.Stat(rc.GeoIPPath); err == nil && st.Mode().IsRegular() {
-			rules = append(rules, m{"rule_set": []string{"geoip-ru"}, "outbound": "vpn-direct"})
-			route["rule_set"] = []m{{"type": "local", "tag": "geoip-ru", "format": "binary", "path": rc.GeoIPPath}}
+	if sets, _ := geoipSets(rc); len(sets) > 0 {
+		tags, defs := []string{}, []m{}
+		for _, g := range sets {
+			tags = append(tags, g.tag)
+			defs = append(defs, m{"type": "local", "tag": g.tag, "format": "binary", "path": g.path})
 		}
+		rules = append(rules, m{"rule_set": tags, "outbound": "vpn-direct"})
+		route["rule_set"] = defs
 	}
 	if lock && rc.VPNBlock {
 		// Перекрыто (прямые исключения РФ/домены выше остаются и идут напрямую, отклоняется только то, что ушло бы в vpn-out): свой процесс программы ходит через vpn-out (проверка «вышли ли мы через наш адрес» — это и есть выход из перекрытия),

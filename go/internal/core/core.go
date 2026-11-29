@@ -62,6 +62,7 @@ type quitReq struct {
 }
 
 type core struct {
+	geo         geoipState     // тревога geoip-missing и загрузка списков (geoip.go)
 	alerts      *AlertSet      // активные тревоги (alerts.go)
 	flt         faultCore      // имитация отказов (fault.go)
 	alertsDirty atomic.Bool    // набор изменился без оповещения (warn): всё равно опубликовать
@@ -478,6 +479,7 @@ func (c *core) startNetwork(ctx context.Context) {
 			c.compMu.Lock()
 			c.vsb = vsb
 			c.compMu.Unlock()
+			go c.syncGeoIP(c.runCtx, "config") // применение конфига: списки «напрямую» из конфига (событие, не опрос)
 		}
 	}
 
@@ -662,6 +664,7 @@ func (c *core) watchChannel(ctx context.Context, ch <-chan api.ChannelState, uns
 			}
 			if st.State == "up" {
 				go c.checkUpdateAvailable(c.runCtx, false) // не ctx сети: перезапуск канала/сети его отменяет
+				go c.syncGeoIP(c.runCtx, "channel-up")     // нет файла/другой sha — теперь есть наш сервер
 				c.upOnce.Store(true)
 				c.clearLastErr()
 				if c.gen != "" {

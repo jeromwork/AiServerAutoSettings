@@ -61,6 +61,14 @@ def exit_ips():
 EXIT_IPS = exit_ips()
 pub = open('/etc/ssh/ssh_host_ed25519_key.pub').read().split()
 subnets = json.load(open('/tmp/ra-lan.json')) if os.path.exists('/tmp/ra-lan.json') else None
+# списки адресов «напрямую» — из манифеста geoip-publish.sh (нет манифеста — как раньше: вшитый ru)
+direct = {"domains": []}
+try:
+    _gm = json.load(open(os.path.expanduser('~/.local/share/ra-lab/releases/geoip.json')))
+    if re.fullmatch(r'[a-z0-9-]{1,32}', _gm['name']) and re.fullmatch(r'[0-9a-f]{64}', _gm['sha256']):
+        direct['geoip'] = {"lists": [{k: _gm[k] for k in ('name', 'sha256', 'path', 'url') if _gm.get(k)}]}
+except (OSError, ValueError, KeyError, TypeError):
+    pass
 cfg = {"format": "remoteagents-2", "name": name,
        "server": {"host": ce['serverAddress'], "port": ce.get('serverPort', 22), "user": ce['workerUser'],
                   "hostKey": pub[0] + ' ' + pub[1], "key": open(d + '/k').read()},
@@ -68,7 +76,7 @@ cfg = {"format": "remoteagents-2", "name": name,
                  "wsEntries": [{"name": "sslip", "host": "109-199-110-63.sslip.io", "address": ce['serverAddress'], "port": 2053,
                                 "path": "/3efaa47d01be14ab", "certificate": subprocess.run(['sudo', 'cat', '/etc/sing-box/ws-tls.crt'], capture_output=True, text=True, timeout=10).stdout}],
                  "secrets": secrets, "channel": chan},
-       "control": True, "autostart": True, "vpn": {"mode": "auto", "bridges": [], "exitIPs": EXIT_IPS, "direct": {"domains": []}},
+       "control": True, "autostart": True, "vpn": {"mode": "auto", "bridges": [], "exitIPs": EXIT_IPS, "direct": direct},
        "lan": [{"name": "Клиника", "host": "192.168.88.244", "port": 22, "share": subnets or {
            "enabled": True, "domains": ["*.eastclinic.ru"], "subnets": []}}],
        "tun": {"enabled": True}, "happier": {"localWeb": {"enabled": True, "port": 47831, "serverPort": 47831}},
