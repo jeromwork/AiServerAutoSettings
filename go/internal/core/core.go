@@ -62,8 +62,12 @@ type quitReq struct {
 }
 
 type core struct {
-	geo         geoipState     // тревога geoip-missing и загрузка списков (geoip.go)
-	alerts      *AlertSet      // активные тревоги (alerts.go)
+	geo         geoipState // тревога geoip-missing и загрузка списков (geoip.go)
+	alerts      *AlertSet  // активные тревоги (alerts.go)
+	lanFakeMu   sync.Mutex // lanFakeKey/lanCtx: смена набора fake-IP доменов ЛВС (lanprobe.go)
+	lanFakeKey  string
+	lanCtx      context.Context
+	lanProbe    *lanProber     // проба «та же сеть» за чужим адаптером (lanprobe.go)
 	flt         faultCore      // имитация отказов (fault.go)
 	alertsDirty atomic.Bool    // набор изменился без оповещения (warn): всё равно опубликовать
 	persistWG   sync.WaitGroup // фоновые записи режима VPN (тесты ждут завершения до очистки TempDir)
@@ -415,6 +419,8 @@ func (c *core) startNetwork(ctx context.Context) {
 					ch.SingboxEvent(kind)
 				}
 			},
+			LANRoutes: liveRoutes,
+			LANFake:   c.lanFakeDomains,
 			LANSocks: func() string {
 				if fw := c.getFw(); fw != nil {
 					return fw.InternalSocks()
@@ -529,6 +535,7 @@ func (c *core) startNetwork(ctx context.Context) {
 	if c.getCh() != nil || !isNil(c.getVpnSb()) {
 		go c.watchPower(ctx) // сон/пробуждение → канал (проверка сессии, потери вокруг сна не в счёт)
 		go c.watchNet(ctx)   // события смены сети → перестроить выход sing-box (канал и VPN) и канал
+		go c.watchLAN(ctx)   // чужие маршруты в подсетях ЛВС → уступить/вернуть часть подсети
 	}
 
 	// 8. forward (поверх канала).

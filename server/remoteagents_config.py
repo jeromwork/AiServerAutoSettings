@@ -209,7 +209,7 @@ def settings(path=None):
     require(isinstance(c, dict) and c.get('schema') == 1 and c.get('version') == 1, 'Неизвестная схема настроек выдачи')
     allowed = {'schema', 'version', '$schema', 'serverAddress', 'serverPort', 'hostKeys', 'hostKeyFiles', 'workerUser',
                'workerAuthorizedKeys', 'stateDir', 'syncFile', 'nodeCatalog', 'routes', 'catalogFile', 'vpnBootstrap',
-               'happier', 'authLog', 'serverConfig', 'lanPcAccess', 'lanRuntimeDir', 'update'}
+               'happier', 'authLog', 'serverConfig', 'lanPcAccess', 'lanRuntimeDir', 'lanKeyscan', 'update'}
     unknown = set(c) - allowed
     require(not unknown, 'Неизвестные поля в настройках выдачи: ' + ', '.join(sorted(unknown)))
     require(isinstance(c.get('workerUser'), str) and USER_RE.fullmatch(c['workerUser']) and c['workerUser'] != 'root', 'workerUser: рабочий пользователь (не root)')
@@ -221,7 +221,7 @@ def settings(path=None):
         require(field not in update or type(update[field]) is bool, 'update.' + field + ': true/false')
     require(type(update.get('intervalHours', 6)) is int and 1 <= update.get('intervalHours', 6) <= 168, 'update.intervalHours: 1–168')
     require('remoteDir' not in update or (isinstance(update['remoteDir'], str) and 1 <= len(update['remoteDir']) <= 2048 and not any(ch in update['remoteDir'] for ch in '\r\n\x00')), 'update.remoteDir: непустой путь без переводов строк')
-    for field in ('lanPcAccess', 'lanRuntimeDir'):
+    for field in ('lanPcAccess', 'lanRuntimeDir', 'lanKeyscan'):
         require(field not in c or isinstance(c[field], str) and Path(c[field]).is_absolute(), field + ': нужен абсолютный путь.')
     home = worker_home(c)
     c.setdefault('workerAuthorizedKeys', str(home / '.ssh/authorized_keys'))
@@ -967,6 +967,39 @@ def bridge_invitation(deployment, values, line):
     values[ref] = json.dumps(files, sort_keys=True)
 
 
+def scan_host_keys(c, host, port):
+    """SHA256-отпечатки SSH-ключей узла (ssh-keyscan | ssh-keygen -lf -); сервер сам в сети клиники. Ошибка -> []."""
+    scanner = c.get('lanKeyscan') or 'ssh-keyscan'
+    try:
+        scan = subprocess.run([scanner, '-T', '5', '-p', str(port), host], capture_output=True, timeout=20, check=True)
+        if not scan.stdout.strip():
+            return []
+        keygen = subprocess.run(['ssh-keygen', '-lf', '-'], input=scan.stdout, capture_output=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = []
+    for line in keygen.stdout.decode('utf-8', 'replace').splitlines():
+        for token in line.split():
+            if re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', token) and token not in found:
+                found.append(token)
+    return found
+
+
+def add_host_keys(c, computer, err):
+    """lan[].testHostKeys для проб «та же сеть» на ПК; не получилось — поле не пишем, предупреждение в вывод."""
+    rows = []
+    for row in computer.get('lan', []):
+        if row.get('testHost') and 'testHostKeys' not in row:
+            keys = scan_host_keys(c, row['testHost'], row.get('testPort', 22))
+            if keys:
+                row = dict(row, testHostKeys=keys)
+            else:
+                print('Предупреждение: не удалось снять отпечатки SSH узла ЛВС ' + str(row.get('name', '')) +
+                      ' (' + str(row['testHost']) + '); testHostKeys не записаны, проба «та же сеть» покажет «нет отпечатка».', file=err)
+        rows.append(row)
+    return dict(computer, lan=rows) if 'lan' in computer else computer
+
+
 def export(c, args, out=sys.stdout, err=sys.stderr):
     if getattr(args, 'include_server_secrets', False):
         require(os.geteuid() == 0 and args.output, '--include-server-secrets требует root и вывод в файл --output.')
@@ -979,7 +1012,7 @@ def export(c, args, out=sys.stdout, err=sys.stderr):
     values = {}
     server, vpn = common_sections(c, values, args.vpn)
     deployment = server_sections(c)
-    computer = computer_lans(c, computer_sections(deployment))
+    computer = add_host_keys(c, computer_lans(c, computer_sections(deployment)), err)
     if getattr(args, 'include_server_secrets', False):
         require(args.output, '--include-server-secrets требует --output, чтобы не печатать секреты в терминал.')
         recovered = read_server_secrets(deployment)

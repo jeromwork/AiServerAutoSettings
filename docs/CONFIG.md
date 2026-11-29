@@ -302,6 +302,9 @@ WinForms, DPAPI и PowerShell 5.1 требуют отдельной провер
 `ipv6` по умолчанию `block`. `serverNetwork.inbounds` — ссылка на секретный JSON-массив
 дополнительных входов sing-box; `inboundPorts` — доступные компьютеру TCP-порты для проверки.
 `lan[].testHost/testPort` — предпочтительные имена проверки; `host/port` читаются как алиасы.
+`lan[].testHostKeys` — отпечатки SSH-ключа testHost (`SHA256:<base64>`, как `ssh-keygen -lf`); экспорт снимает их сам
+(`ssh-keyscan`), не вышло — поле не пишется и выводится предупреждение. По ним ПК проверяет, что за чужим адаптером
+тот же узел клиники (`same`/`other`/`noanswer`/`unknown`, событие `lan-probe`). Настройка выдачи `lanKeyscan` — путь к замене ssh-keyscan (тесты).
 `lan[].auth` ссылается на JSON-строку username/password, профиль `ovpn` — отдельный секрет.
 EXE передаёт все серверные секреты через in-memory pipe → stdin SSH; enc1 открывается
 приложением прежним механизмом. Секреты не попадают в RequestFile, argv или журнал.

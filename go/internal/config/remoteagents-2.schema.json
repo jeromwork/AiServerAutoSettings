@@ -61,6 +61,7 @@
       "name": { "$ref": "#/$defs/text" }, "host": { "$ref": "#/$defs/text" },
       "port": { "$ref": "#/$defs/port", "default": 22 },
       "testHost": { "type": "string" }, "testPort": { "$ref": "#/$defs/port" },
+      "testHostKeys": { "type": "array", "items": { "type": "string", "pattern": "^SHA256:[A-Za-z0-9+/]{43}$" }, "description": "v3: отпечатки SSH-ключа testHost (ssh-keygen -lf) — проба «та же сеть» за чужим адаптером" },
       "share": { "type": "object", "properties": {
         "enabled": { "type": "boolean", "default": true },
         "subnets": { "type": "array", "items": { "type": "string" } },

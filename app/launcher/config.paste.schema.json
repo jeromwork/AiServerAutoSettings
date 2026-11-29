@@ -1129,6 +1129,14 @@
                 "minimum": 1,
                 "maximum": 65535
               },
+              "testHostKeys": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "pattern": "^SHA256:[A-Za-z0-9+/]{43}$(?![\\s\\S])"
+                }
+              },
               "checkUrl": {
                 "type": "string",
                 "minLength": 1,
@@ -1323,6 +1331,14 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 65535
+              },
+              "testHostKeys": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "pattern": "^SHA256:[A-Za-z0-9+/]{43}$(?![\\s\\S])"
+                }
               },
               "checkUrl": {
                 "type": "string",

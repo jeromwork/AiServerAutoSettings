@@ -2,12 +2,15 @@ package core
 
 import (
 	"context"
+	"net/netip"
 	"sort"
 	"strings"
 	"time"
 
 	"remoteagents/internal/api"
+	"remoteagents/internal/forward"
 	"remoteagents/internal/platform"
+	"remoteagents/internal/singbox"
 )
 
 const (
@@ -273,4 +276,22 @@ func (c *core) watchPower(ctx context.Context) {
 			c.retryUpdate()
 		}
 	}
+}
+
+// watchLAN — события сети (без наших адаптеров) → через lanDebounce пересчитать, что в подсетях ЛВС наше, а что чужое.
+func (c *core) watchLAN(ctx context.Context) {
+	if c.cfg == nil || len(c.cfg.LAN) == 0 || c.tun == nil {
+		return
+	}
+	w := &lanWatch{
+		log:     c.log,
+		compute: func() ([]netip.Prefix, []forward.Ceded) { return singbox.LANDecide(c.cfg, liveRoutes()) },
+		apply:   func(ctx context.Context) { c.tun.reconcile(ctx, "lan-routes") },
+	}
+	c.lanFakeMu.Lock()
+	c.lanCtx = ctx
+	c.lanFakeMu.Unlock()
+	c.lanProbe = &lanProber{cfg: func() *api.Config { return c.cfg }, log: c.log, probe: realLANProbe, notify: c.lanProbeChanged}
+	w.onCeded = c.lanProbe.update
+	w.run(ctx, debounce(ctx, resilientWatch(ctx, c.log, platform.WatchNet, netWatchMaxClosed), lanDebounce))
 }

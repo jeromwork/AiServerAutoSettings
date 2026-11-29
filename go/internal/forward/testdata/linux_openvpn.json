@@ -1,0 +1,11 @@
+[{"type":"unicast","dst":"default","gateway":"192.168.1.1","dev":"wlp2s0","protocol":"dhcp","prefsrc":"192.168.1.23","metric":600,"flags":[]},
+{"dst":"10.8.0.0/24","dev":"tun0","protocol":"kernel","scope":"link","prefsrc":"10.8.0.6","flags":[]},
+{"dst":"192.168.88.0/24","gateway":"10.8.0.5","dev":"tun0","flags":[]},
+{"dst":"192.168.1.0/24","dev":"wlp2s0","protocol":"kernel","scope":"link","prefsrc":"192.168.1.23","metric":600,"flags":[]},
+{"dst":"172.19.9.0/30","dev":"ra3-lan","protocol":"kernel","scope":"link","prefsrc":"172.19.9.1","flags":[]},
+{"dst":"192.168.80.0/20","dev":"ra3-lan","scope":"global","flags":[]},
+{"type":"local","dst":"192.168.1.23","dev":"wlp2s0","table":"local","protocol":"kernel","scope":"host","prefsrc":"192.168.1.23","flags":[]},
+{"type":"broadcast","dst":"192.168.1.255","dev":"wlp2s0","table":"local","protocol":"kernel","scope":"link","prefsrc":"192.168.1.23","flags":[]},
+{"type":"local","dst":"127.0.0.0/8","dev":"lo","table":"local","protocol":"kernel","scope":"host","prefsrc":"127.0.0.1","flags":[]},
+{"dst":"10.77.0.0/16","dev":"wg0","table":"51820","scope":"link","flags":[]},
+{"type":"unreachable","dst":"10.99.0.0/16","metric":4278198272,"flags":[]}]
