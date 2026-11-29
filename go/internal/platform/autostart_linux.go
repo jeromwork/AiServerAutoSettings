@@ -5,7 +5,6 @@ package platform
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"remoteagents/internal/api"
 )
@@ -17,26 +16,15 @@ func (p *stubPlatform) Autostart(binPath, home, inst8 string) api.AutostartSpec 
 		unitName = fmt.Sprintf("remoteagents3-%s.service", inst8)
 	}
 	unitPath := filepath.Join("/etc/systemd/system", unitName)
-	execStart := quoteSystemd(binPath) + " supervise --fallback " + quoteSystemd(binPath+".prev")
-	if home != "" {
-		execStart += " --home " + quoteSystemd(home)
-	}
-	content := "[Unit]\nDescription=RemoteAgents3 Service\nAfter=network.target\n\n" +
-		"[Service]\nType=simple\nExecStart=" + execStart + "\nRestart=on-failure\nRestartSec=5\n\n" +
-		"[Install]\nWantedBy=multi-user.target\n"
+	content := SystemdUnit(binPath, home)
 	return api.AutostartSpec{
 		Kind:    "systemd",
 		Path:    unitPath,
 		Content: content,
+		Reload:  []string{"systemctl", "daemon-reload"},
 		Install: []string{"systemctl", "enable", unitName},
 		Remove:  []string{"systemctl", "disable", "--now", unitName},
 		Enable:  []string{"systemctl", "enable", unitName},
 		Disable: []string{"systemctl", "disable", unitName},
 	}
-}
-
-// systemd expands specifiers and environment variables even in quoted arguments.
-func quoteSystemd(s string) string {
-	s = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$", "\n", "\\n", "\r", "\\r", "\t", "\\t").Replace(s)
-	return "\"" + s + "\""
 }

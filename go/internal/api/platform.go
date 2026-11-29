@@ -4,7 +4,9 @@ type AutostartSpec struct {
 	Kind    string   // schtasks | systemd | launchd
 	Path    string   // путь файла задания/unit/plist
 	Content string   // текст (для schtasks — XML задачи)
-	Install []string // argv
+	Query   []string // argv проверки «задача зарегистрирована» (код 0); nil — достаточно файла Path
+	Reload  []string // argv после записи файла (systemd daemon-reload); nil — не нужно
+	Install []string // argv (включить автозапуск без запуска сейчас)
 	Remove  []string // argv
 	Enable  []string // argv включить (без запуска)
 	Disable []string // argv выключить

@@ -232,6 +232,7 @@ func (u *UI) registerHandlers(mux *http.ServeMux) {
 	mux.HandleFunc("/check", u.handleCheck)
 	mux.HandleFunc("/api/happier", u.handleHappier)
 	mux.HandleFunc("/api/control", u.handleControl)
+	mux.HandleFunc("/api/autostart", u.handleAutostart)
 	mux.HandleFunc("/control", u.handleControl)
 	mux.HandleFunc("/api/config/check", u.handleConfigCheck)
 	mux.HandleFunc("/api/config/apply", u.handleConfigApply)
@@ -455,6 +456,30 @@ func (u *UI) handleControl(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	replyJSON(w, http.StatusOK, map[string]any{"ok": true, "control": on})
+}
+
+// handleAutostart — POST /api/autostart on=1|0: «Запускать при входе» (задача Планировщика/systemd/launchd).
+func (u *UI) handleAutostart(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !u.checkAuth(w, req) {
+		return
+	}
+	if !parseForm(w, req) {
+		return
+	}
+	on := req.PostFormValue("on")
+	if on != "0" && on != "1" {
+		replyJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "on должен быть 0 или 1"})
+		return
+	}
+	if err := callTimeout(configCallTimeout, "смена «Запускать при входе»", func() error { return u.act.SetAutostart(on == "1") }); err != nil {
+		replyJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	replyJSON(w, http.StatusOK, map[string]any{"ok": true, "autostart": on == "1"})
 }
 
 func (u *UI) handleConfigCheck(w http.ResponseWriter, req *http.Request) {

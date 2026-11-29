@@ -696,7 +696,7 @@ func normalize(root obj, data []byte) *api.Config {
 		c.LanProxy = &api.LanProxyCfg{Port: intOf(lp["port"], 0)}
 	}
 	c.Control = api.ControlCfg{Enabled: boolOf(root, "control", true), RunAs: strOf(root["controlRunAs"])}
-	c.Autostart = boolOf(root, "autostart", false) // autostart is OFF by default during v3 development (owner, 26.11)
+	c.Autostart = boolOf(root, "autostart", true) // автозапуск включён по умолчанию (владелец 29.11); false в конфиге — выключает
 	up, _ := root["update"].(obj)
 	c.Update = api.UpdateCfg{Auto: boolOf(up, "auto", true), Channel: "v3-latest"}
 	if ch := strOf(up["channel"]); ch != "" {
