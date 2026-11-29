@@ -6,10 +6,12 @@ import (
 	"net/netip"
 
 	"remoteagents/internal/api"
+	"remoteagents/internal/forward"
 )
 
 // LANSubnets — подсети клиники из lan[].share.subnets (включённые), без пересечения с адресами самого ПК
-// (домашняя сеть не перехватывается, как в tun.py v2). Второй результат — пропущенные.
+// (домашняя сеть не перехватывается, как в tun.py v2; пересечение режется по частям — forward.Decide).
+// Второй результат — уступленные части.
 func LANSubnets(cfg *api.Config) (nets, skipped []string) {
 	var local []netip.Prefix
 	if as, err := net.InterfaceAddrs(); err == nil {
@@ -19,7 +21,7 @@ func LANSubnets(cfg *api.Config) (nets, skipped []string) {
 			}
 		}
 	}
-	seen := map[string]bool{}
+	var subs []netip.Prefix
 	for _, l := range cfg.LAN {
 		if !l.Share.Enabled {
 			continue
@@ -33,23 +35,15 @@ func LANSubnets(cfg *api.Config) (nets, skipped []string) {
 				}
 				p = netip.PrefixFrom(a, a.BitLen())
 			}
-			p = p.Masked()
-			if seen[p.String()] {
-				continue
-			}
-			seen[p.String()] = true
-			clash := false
-			for _, lp := range local {
-				if lp.Overlaps(p) {
-					clash = true
-				}
-			}
-			if clash {
-				skipped = append(skipped, p.String())
-			} else {
-				nets = append(nets, p.String())
-			}
+			subs = append(subs, p)
 		}
+	}
+	ours, ceded := forward.Decide(subs, nil, local)
+	for _, p := range ours {
+		nets = append(nets, p.String())
+	}
+	for _, c := range ceded {
+		skipped = append(skipped, c.Prefix.String())
 	}
 	return nets, skipped
 }
