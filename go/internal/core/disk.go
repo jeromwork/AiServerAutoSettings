@@ -37,10 +37,6 @@ func (c *core) startDisk(ctx context.Context) {
 		c.log.Error("core: disk-config", "err", err.Error())
 		return
 	}
-	if runtime.GOOS != "windows" {
-		c.launchDisk(ctx, dcfg, "", nil, "Диск работает только на Windows")
-		return
-	}
 	go func() {
 		bin, err := singbox.InstallSyncthing(ctx, c.p, c.log, c.clean)
 		if err != nil {
@@ -48,7 +44,7 @@ func (c *core) startDisk(ctx context.Context) {
 			c.launchDisk(ctx, dcfg, "", nil, err.Error())
 			return
 		}
-		c.launchDisk(ctx, dcfg, bin, []string{"syncthing"}, "")
+		c.launchDisk(ctx, dcfg, bin, singbox.DiskBinArgs(runtime.GOOS), "")
 	}()
 }
 

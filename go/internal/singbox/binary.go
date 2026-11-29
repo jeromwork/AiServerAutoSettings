@@ -297,7 +297,7 @@ func downloadFromInner(ctx context.Context, p api.Paths, tr api.Traces, selected
 	}
 	var reader io.Reader
 	var closer io.Closer
-	if strings.HasSuffix(selected.BinPath, ".exe") {
+	if strings.HasSuffix(selected.BinPath, ".exe") || strings.HasSuffix(url, ".zip") {
 		z, e := zip.NewReader(archive, n)
 		if e != nil {
 			return "", fmt.Errorf("singbox: archive: invalid zip")
