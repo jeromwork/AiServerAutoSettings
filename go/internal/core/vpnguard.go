@@ -531,6 +531,7 @@ func (g *tunGuard) applyVPN(ctx context.Context, vsb api.Singbox, reason string,
 		return false, NeedAdminWhy
 	}
 	if want != vsb.Effective().VPN {
+		g.handoverBeforeVPN(ctx)
 		if want {
 			defer c.underlay() // старт нашего VPN меняет сеть под каналом
 		} else {
@@ -1128,5 +1129,24 @@ func (g *tunGuard) cleanDeadTun(ctx context.Context, why string) {
 	}
 	if len(rep.Found) > 0 {
 		g.c.log.Info("tun.dead-clean", "why", why, "removed", strings.Join(rep.Removed, "; "), "unremoved", strings.Join(rep.Unremoved, "; "))
+	}
+}
+
+// handoverBeforeVPN — перед своим переключением VPN (вкл/выкл) переводит сессию канала с пути через локальный sing-box
+// (ws-sslip: смена маршрута по умолчанию рвёт его соединения) на путь, который ядро дозванивает само. Не вышло — VPN применяется как раньше.
+func (g *tunGuard) handoverBeforeVPN(ctx context.Context) {
+	h, ok := g.c.getCh().(interface {
+		HandoverDirect(context.Context) api.HandoverResult
+	})
+	if !ok {
+		return
+	}
+	r := h.HandoverDirect(ctx)
+	switch {
+	case !r.Need:
+	case r.Skip:
+		g.c.log.Info("vpn-handover-skip", "reason", r.Why)
+	default:
+		g.c.log.Info("vpn-handover", "from", r.From, "to", r.To, "ok", r.OK)
 	}
 }

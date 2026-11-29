@@ -100,6 +100,10 @@ type chn struct {
 	powerGuard bool          // от Suspend до подтверждения связи после Resume: потери связи не метят путь плохим
 	resEvent   chan struct{} // Resume при живой сессии: немедленная проверка живости
 	flt        faultState    // имитация отказов (fault.go)
+
+	hreq       *handoverReq                         // запрос перехода на прямой путь перед сменой режима нашего VPN (handover.go)
+	directSess bool                                 // живая сессия поднята самим ядром (мимо sing-box)
+	directFn   func(context.Context) (*conn, error) // тест: подмена прямого дозвона
 }
 
 // New validates the configuration (strict hostKey is mandatory) and builds the channel.
@@ -941,6 +945,7 @@ type conn struct {
 	waitSess chan error
 	closers  []func()
 	born     time.Time
+	direct   bool // поднята самим ядром, не через sing-box
 	owner    *chn
 	once     sync.Once
 }
@@ -1072,6 +1077,7 @@ func (c *chn) session(ctx context.Context, first bool) (string, error) {
 		k.close()
 	}()
 	c.setClient(k.cl)
+	c.setDirect(k.direct)
 	c.set("up", path, "", true)
 	for {
 		select { // block on events: connection lost, session end, forced switch, handover, stop
@@ -1091,6 +1097,24 @@ func (c *chn) session(ctx context.Context, first bool) (string, error) {
 				return path, fmt.Errorf("%w: fault-injected", errWasUp)
 			}
 		case <-c.handover:
+			if rq := c.takeHandoverReq(); rq != nil { // переход на прямой путь перед сменой нашего VPN
+				nk, herr := c.connectDirect(rq.ctx)
+				if herr != nil {
+					c.log.Warn("handover-fail", "via", "ssh-direct", "err", herr.Error())
+					rq.done <- false
+					continue
+				}
+				c.setClient(nk.cl)
+				c.setDirect(true)
+				old, oldPath := k, path
+				k, path = nk, "ssh-direct"
+				old.close()
+				c.set("up", path, "", true)
+				c.log.Info("handover-done", "via", path)
+				c.logSwitch(oldPath, path, "vpn-handover")
+				rq.done <- true
+				continue
+			}
 			pend := c.takePending()
 			if c.racer() == nil { // без входов по путям — прежний порядок: выбор в селекторе chan
 				if pend != "" {
