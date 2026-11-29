@@ -324,17 +324,30 @@ function protectedState(text) {
   if (text.indexOf("enc1:") >= 0) return true;
   return null;
 }
+var PWSEQ = 0;
+function isPwErr(list) { return (list || []).some(function(x) { return /invalid password|password\/password:/.test(x); }); }
 function pwHint() {
   var f = $("cform"), h = $("pwhint");
   var p = protectedState(f.text.value);
   h.className = "";
-  if (p === true) h.textContent = "Конфиг защищён паролем - введите пароль";
-  else if (p === false) h.textContent = "Пароль не нужен";
+  var seq = ++PWSEQ;
+  if (p === true) {
+    h.textContent = "Конфиг защищён паролем - введите пароль";
+    if (!f.password.value) {
+      // Конфиг с kdf может быть запечатан пустым паролем: спрашиваем сервер, один раз по событию ввода.
+      post("/api/config/check", { text: f.text.value, password: "" }).then(function(r) {
+        if (seq !== PWSEQ || f.password.value) return;
+        if (r.ok) h.textContent = "Пароль не нужен";
+        else if (isPwErr(r.problems)) h.textContent = "Конфиг защищён паролем - введите пароль";
+        else h.textContent = "";
+      }).catch(function() {});
+    }
+  } else if (p === false) h.textContent = "Пароль не нужен";
   else h.textContent = "";
   return p;
 }
 function pwProblem(list) {
-  return (list || []).map(function(x) { return /invalid password/.test(x) ? "Неверный пароль" : x; }).join("\n");
+  return (list || []).map(function(x) { return /invalid password|password\/password:/.test(x) ? "Неверный пароль" : x; }).join("\n");
 }
 function poll() { get("/state").then(show).catch(function() {}); }
 
@@ -550,16 +563,15 @@ $("btn-cfg-revert").onclick = function() {
 $("cform").onsubmit = function(e) {
   e.preventDefault();
   var f = this, m = $("cmsg"), btn = $("btn-cfg-apply");
-  if (pwHint() === true && !f.password.value) {
-    m.className = "err";
-    m.textContent = "Конфиг защищён паролем - введите пароль и нажмите «Применить» снова.";
-    f.password.focus();
-    return false;
-  }
   if (S && S.config !== false && !confirm("Применить конфиг? Программа перезапустится.")) return false;
   m.className = ""; m.textContent = "Применяю...";
   busy(btn, post("/api/config/apply", { text: f.text.value, password: f.password.value })).then(function(r) {
     m.className = r.ok ? "ok" : "err";
+    if (!r.ok && isPwErr(r.problems) && !f.password.value) {
+      m.textContent = "Конфиг защищён паролем - введите пароль и нажмите «Применить» снова.";
+      f.password.focus();
+      return;
+    }
     m.textContent = r.ok ? "Конфиг принят, перезапускаю..." : pwProblem(r.problems || ["Ошибка применения"]);
     if (r.ok) f.password.value = "";
     poll();
