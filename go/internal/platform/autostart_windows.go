@@ -4,9 +4,8 @@ package platform
 
 import (
 	"fmt"
+	osuser "os/user"
 	"path/filepath"
-	"strings"
-	"syscall"
 
 	"remoteagents/internal/api"
 )
@@ -20,40 +19,24 @@ func (p *stubPlatform) Autostart(binPath, home, inst8 string) api.AutostartSpec 
 	if inst8 != "" {
 		taskName = fmt.Sprintf("RemoteAgents3-%s", inst8)
 	}
-	execArgs := "supervise --fallback " + syscall.EscapeArg(binPath+".prev")
-	if home != "" {
-		execArgs += " --home " + syscall.EscapeArg(home)
-	}
 	xmlDir := home
 	if xmlDir == "" {
 		xmlDir = filepath.Dir(binPath)
 	}
 	xmlPath := filepath.Join(xmlDir, taskName+".xml")
-	xmlContent := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>RemoteAgents3 Autostart</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>7</Priority>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
-  </Settings>
-  <Actions Context="Author"><Exec><Command>%s</Command><Arguments>%s</Arguments></Exec></Actions>
-</Task>`, escapeXML(binPath), escapeXML(execArgs))
+	user := ""
+	if u, err := osuser.Current(); err == nil {
+		user = u.Username
+	}
+	xmlContent := WindowsTaskXML(binPath, home, user)
 	return api.AutostartSpec{
 		Kind:    "schtasks",
 		Path:    xmlPath,
 		Content: xmlContent,
+		Query:   []string{"schtasks", "/Query", "/TN", taskName},
 		Install: []string{"schtasks", "/Create", "/TN", taskName, "/XML", xmlPath, "/F"},
 		Remove:  []string{"schtasks", "/Delete", "/TN", taskName, "/F"},
 		Enable:  []string{"schtasks", "/Change", "/TN", taskName, "/ENABLE"},
 		Disable: []string{"schtasks", "/Change", "/TN", taskName, "/DISABLE"},
 	}
-}
-
-func escapeXML(s string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;").Replace(s)
 }

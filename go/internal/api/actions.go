@@ -28,6 +28,7 @@ type Actions interface {
 	ConfigSetVPNDNS(ctx context.Context, on bool) error    // vpn.dnsViaServer («DNS через наш сервер») в сохранённом конфиге + применение
 	CheckExit(ctx context.Context) (map[string]any, error) // проверка внешнего адреса выхода по кнопке; итог = статус VPN
 	SetControl(on bool) error
+	SetAutostart(on bool) error // «Запускать при входе»: запомнить выбор и сразу создать/снять задачу (Планировщик/systemd/launchd)
 	SwitchPath(name string) error // → Channel.ForcePath
 	VPN(mode string) error        // до N1b → ErrNotSupported; в Safe → ErrSafe
 	HappierURL() (string, error)

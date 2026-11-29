@@ -27,6 +27,7 @@ import (
 	"remoteagents/internal/disk"
 	"remoteagents/internal/disk/explorer"
 	"remoteagents/internal/forward"
+	"remoteagents/internal/install"
 	"remoteagents/internal/journal"
 	"remoteagents/internal/platform"
 	"remoteagents/internal/procs"
@@ -91,7 +92,8 @@ type core struct {
 	ui      *webui.UI
 	upd     api.Updater
 
-	control atomic.Bool
+	control   atomic.Bool
+	autostart atomic.Bool // «Запускать при входе» (state/autostart.pref; по умолчанию вкл)
 
 	// Ошибка запуска сети (понятный текст для страницы) и признак «первый up уже был».
 	failed     atomic.Bool
@@ -279,8 +281,17 @@ func (c *core) startComponents(ctx context.Context) {
 			c.errMu.Unlock()
 		}
 	}
+	c.autostart.Store(install.Wanted(c.p))
 	if c.cfg != nil {
 		c.control.Store(c.cfg.Control.Enabled)
+		if !c.cfg.Autostart && c.autostart.Load() && !install.Skip(f.Version) {
+			// Конфиг явно выключает автозапуск («autostart»: false) — снять задачу/юнит (событие, не опрос).
+			go func() {
+				if e := c.SetAutostart(false); e != nil {
+					log.Warn("core: автозапуск не снят", "err", e.Error())
+				}
+			}()
+		}
 		// Идёт новая попытка с этим конфигом: ошибка прошлой неудачной попытки не относится к ней.
 		if ptr, e := config.ReadPointers(c.p); e == nil && ptr.Switch != nil && ptr.Switch.To == c.gen && c.gen != "" {
 			c.clearLastErr()

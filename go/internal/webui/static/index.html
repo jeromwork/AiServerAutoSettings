@@ -94,6 +94,11 @@ pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; word-break: brea
   <div id="vpn-msg"></div>
 </div>
 
+<div class="box">
+  <label><input type="checkbox" id="autostart"> Запускать при входе (в систему)</label>
+  <div id="autostart-msg"></div>
+</div>
+
 <div class="box" id="disk-box" style="display:none">
   <b id="disk-st">Диск</b> <button id="disk-open" type="button">Открыть Диск</button>
   <div id="disk-msg"></div>
@@ -195,6 +200,7 @@ function show(s) {
   var pz = s.paused === true;
   document.getElementById("btn-pause").textContent = pz ? "Продолжить" : "Пауза";
   var ctl = s.control !== false;
+  document.getElementById("autostart").checked = s.autostart !== false;
   document.getElementById("ctl").textContent = ctl ? "разрешено" : "запрещено";
   document.getElementById("btn-control").textContent = ctl ? "Запретить" : "Разрешить";
 }
@@ -354,6 +360,15 @@ document.getElementById("btn-check").onclick = function() {
   });
 };
 
+document.getElementById("autostart").onchange = function() {
+  var c = this, m = document.getElementById("autostart-msg");
+  m.className = ""; m.textContent = "";
+  post("/api/autostart", { on: c.checked ? "1" : "0" }).then(function(x) {
+    if (!x.ok) { c.checked = !c.checked; m.className = "err"; m.textContent = x.error || "Ошибка"; }
+  }).catch(function(e) {
+    c.checked = !c.checked; m.className = "err"; m.textContent = "Нет ответа (" + (e.shown || e.message) + ")";
+  });
+};
 document.getElementById("btn-control").onclick = function() {
   var cur = S && S.control !== false;
   post("/api/control", { on: cur ? "0" : "1" }).then(function(r) {

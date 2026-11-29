@@ -17,6 +17,7 @@ import (
 
 	"remoteagents/internal/api"
 	"remoteagents/internal/config"
+	"remoteagents/internal/install"
 	"remoteagents/internal/singbox"
 	"remoteagents/internal/supervise"
 	"remoteagents/internal/update"
@@ -50,6 +51,7 @@ func (c *core) Status() map[string]any {
 		"uptime":            int(time.Since(c.start).Seconds()),
 		"mode":              map[string]bool{"safe": c.f.Mode.Safe, "noTun": c.f.Mode.NoTun, "noChannel": c.f.Mode.NoChannel, "noSingbox": c.f.Mode.NoSingbox},
 		"control":           c.control.Load(),
+		"autostart":         c.autostart.Load(),
 		"paused":            c.paused.Load(),
 		"config":            c.cfg != nil,
 		"channelConfigured": c.cfg == nil || c.cfg.HasChannel(),
@@ -549,6 +551,15 @@ func (c *core) ConfigRevert(ctx context.Context) error {
 		return err
 	}
 	c.requestQuit(api.ExitRestart, nil)
+	return nil
+}
+
+// SetAutostart — переключатель «Запускать при входе» со страницы.
+func (c *core) SetAutostart(on bool) error {
+	if err := install.SetAutostart(c.p, c.log, on); err != nil {
+		return err
+	}
+	c.autostart.Store(on)
 	return nil
 }
 

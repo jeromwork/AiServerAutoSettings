@@ -1,5 +1,5 @@
-// Package install — постоянный путь запуска сторожа (home/bin/remoteagents) и ярлык на рабочем столе.
-// Автозапуска и меню «Пуск» нет (решение владельца 27.11): только путь и один ярлык.
+// Package install — постоянный путь запуска сторожа (home/bin/remoteagents), ярлык на рабочем столе и автозапуск
+// (autostart.go; решение 27.11 «автозапуска нет» отменено владельцем 29.11). Меню «Пуск» нет.
 package install
 
 import (
@@ -94,10 +94,16 @@ func Ensure(p api.Paths, log api.Logger, self, version string) {
 	for _, line := range syncShortcut(perm, p.Home) {
 		log.Info("install: ярлык", "event", line)
 	}
+	if err := syncAutostart(p, log, Wanted(p), realOps()); err != nil {
+		log.Warn("install: автозапуск не приведён", "err", err.Error())
+	}
 }
 
 // Uninstall убирает ярлык на рабочем столе (и задачу автозапуска, если она когда-либо была создана).
 func Uninstall(p api.Paths, log api.Logger) error {
+	if err := syncAutostart(p, log, false, realOps()); err != nil {
+		log.Warn("install: автозапуск не снят", "err", err.Error())
+	}
 	for _, line := range removeShortcuts(supervise.InstalledPath(p)) {
 		log.Info("install: ярлык", "event", line)
 	}
