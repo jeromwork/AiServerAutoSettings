@@ -759,7 +759,7 @@ func isNil[T comparable](v T) bool {
 }
 
 func (c *core) aliveLoop(ctx context.Context) {
-	t := time.NewTicker(aliveEvery) // timer-ok: PENDING-OWNER aliveLoop: сигнал «жив» сторожу, ждёт решения владельца
+	t := time.NewTicker(aliveEvery) // timer-ok: EXCEPTION-OWNER 29.11 aliveLoop: сигнал «жив» сторожу
 	defer t.Stop()
 	for {
 		select {
