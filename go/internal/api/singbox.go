@@ -21,6 +21,7 @@ type RenderContext struct {
 	GeoIPDir      string   // State: там geoip-<имя>.srs (из конфига) и geoip-ru-embedded.srs (вшитая копия); "" — списков нет
 	LANNets       []string // подсети ЛВС, которые берёт наш TUN (после уступки чужим маршрутам); учитывается при LANNetsSet
 	LANNetsSet    bool
+	LANFake       []string // домены ЛВС, которым нужен fake-IP (подсеть занята чужой сетью, исход пробы не «та же»); пусто — настоящие адреса
 	LANSocks      string   // "127.0.0.1:port" внутреннего SOCKS (Forwarder.InternalSocks); "" — LAN недоступен
 	DefaultIface  string   // физический внешний интерфейс (route.default_interface); "" — auto_detect_interface
 	PhysIface     string   // физический интерфейс (Wi-Fi/Ethernet) независимо от чужого VPN; при ForeignVPN мосты VPN привязаны к нему

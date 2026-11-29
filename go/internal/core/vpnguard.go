@@ -277,13 +277,14 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 	wantLAN := false
 	if !isNil(sb) && len(c.cfg.LAN) > 0 {
 		nets, _ := singbox.LANSubnets(c.cfg, liveRoutes())
-		g.lanWant = strings.Join(nets, ",")
+		fake := c.lanFakeDomains()
+		g.lanWant = strings.Join(nets, ",") + "|fake:" + strings.Join(fake, ",") // смена набора fake-доменов — тоже один перезапуск ЛВС
 		switch {
 		case g.lanOff && reason != "net-changed" && reason != "vpn-cmd" && reason != "prev-exit" && reason != "adapter-free":
 		case hasIface(ifs, "RA2-LAN"):
 			g.lanState, g.lanWhy = "skipped-v2", "ЛВС уже держит Лаборатория v2 (RA2-LAN)"
 			g.event("lan.skipped-v2")
-		case len(nets) == 0:
+		case len(nets) == 0 && len(fake) == 0:
 			g.lanState, g.lanWhy = "no-subnets", "в конфиге нет подсетей клиники"
 			g.event("lan.no-subnets")
 		case c.getFw() == nil || c.getFw().InternalSocks() == "":
@@ -367,7 +368,7 @@ func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, 
 		}
 	}
 	if got && want {
-		// набор подсетей изменился при поднятом TUN: route_address sing-box на лету не меняется — один перезапуск ЛВС
+		// набор подсетей/fake-доменов изменился при поднятом TUN: route_address sing-box на лету не меняется — один перезапуск ЛВС
 		if g.lanApplied != "" && g.lanApplied != g.lanWant {
 			if err := g.applyLANOnce(ctx, sb, true); err != nil {
 				c.log.Error("lan.apply-failed", "reason", reason, "err", err.Error())

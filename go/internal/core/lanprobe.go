@@ -166,6 +166,40 @@ func (p *lanProber) status() []lanForeign {
 	return out
 }
 
+// lanFakeDomains — домены ЛВС, которым нужен fake-IP: у записи ЛВС есть уступлённая часть с исходом other/noanswer/unknown
+// (исход same — настоящие адреса). Отсортированы, без повторов.
+func (c *core) lanFakeDomains() []string {
+	lp := c.lanProbe
+	if lp == nil || c.cfg == nil {
+		return nil
+	}
+	return fakeDomains(c.cfg, lp.status())
+}
+
+func fakeDomains(cfg *api.Config, st []lanForeign) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range st {
+		if v.Result == lanprobe.Same {
+			continue
+		}
+		p, err := netip.ParsePrefix(v.Prefix)
+		if err != nil {
+			continue
+		}
+		if l, ok := lanForPrefix(cfg, p); ok {
+			for _, d := range l.Share.Domains {
+				if d = strings.ToLower(strings.TrimSpace(d)); d != "" && !seen[d] {
+					seen[d] = true
+					out = append(out, d)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // lanProbeChanged — итоги проб изменились: тревоги (other/noanswer) по частям, затем статус страницы.
 func (c *core) lanProbeChanged() {
 	want := map[string]lanForeign{}
@@ -183,4 +217,14 @@ func (c *core) lanProbeChanged() {
 		c.alertSet(id, AlertWarn, v.Text)
 	}
 	c.publishStatus()
+	// набор fake-доменов сменился → один пересбор ЛВС через общий reconcile (он сравнит lanWant и перезапустит только при изменении)
+	key := strings.Join(c.lanFakeDomains(), ",")
+	c.lanFakeMu.Lock()
+	chg := key != c.lanFakeKey
+	c.lanFakeKey = key
+	ctx := c.lanCtx
+	c.lanFakeMu.Unlock()
+	if chg && ctx != nil && c.tun != nil {
+		c.tun.reconcile(ctx, "lan-fake")
+	}
 }

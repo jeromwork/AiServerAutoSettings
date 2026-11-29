@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,5 +63,24 @@ func TestLANProberUpdate(t *testing.T) {
 	}
 	if len(p.status()) != 0 {
 		t.Fatal("результат не снят")
+	}
+}
+
+func TestFakeDomains(t *testing.T) {
+	cfg := &api.Config{LAN: []api.LANCfg{
+		{Name: "a", Share: api.LANShare{Enabled: true, Subnets: []string{"10.1.0.0/20"}, Domains: []string{"*.A.example", "a.example"}}},
+		{Name: "b", Share: api.LANShare{Enabled: true, Subnets: []string{"10.9.0.0/24"}, Domains: []string{"*.b.example"}}},
+	}}
+	st := []lanForeign{{Prefix: "10.1.2.0/24", Result: lanprobe.Other}, {Prefix: "10.9.0.0/24", Result: lanprobe.Same}}
+	got := strings.Join(fakeDomains(cfg, st), ",")
+	if got != "*.a.example,a.example" {
+		t.Fatal(got)
+	}
+	if len(fakeDomains(cfg, nil)) != 0 {
+		t.Fatal("без уступленных частей fake не нужен")
+	}
+	st[1].Result = lanprobe.Unknown
+	if got = strings.Join(fakeDomains(cfg, st), ","); !strings.Contains(got, "*.b.example") {
+		t.Fatal(got)
 	}
 }

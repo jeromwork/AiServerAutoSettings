@@ -32,6 +32,7 @@ type Options struct {
 	Mode               api.Mode
 	Instance, LockJSON string
 	LANSocks           func() string
+	LANFake            func() []string        // домены ЛВС для fake-IP (подсеть занята другой сетью); nil/пусто — настоящие адреса
 	LANRoutes          func() []forward.Route // живые маршруты ПК для уступки подсетей ЛВС чужим маршрутам; nil — не учитываются
 	RawConfig          string
 	OnTunCrash         func(api.Effective)    // sing-box с TUN упал (откат без TUN уже запущен)
@@ -326,6 +327,9 @@ func (s *box) render(e api.Effective) ([]byte, error) {
 	rc.GeoIPDir = s.p.State
 	if s.o.LANSocks != nil {
 		rc.LANSocks = s.o.LANSocks()
+	}
+	if s.o.LANFake != nil && !s.isVPN() {
+		rc.LANFake = s.o.LANFake()
 	}
 	if s.o.LANRoutes != nil && !s.isVPN() {
 		rc.LANNets, _ = LANSubnets(rc.Cfg, s.o.LANRoutes())

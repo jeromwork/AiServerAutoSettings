@@ -62,8 +62,11 @@ type quitReq struct {
 }
 
 type core struct {
-	geo         geoipState     // тревога geoip-missing и загрузка списков (geoip.go)
-	alerts      *AlertSet      // активные тревоги (alerts.go)
+	geo         geoipState // тревога geoip-missing и загрузка списков (geoip.go)
+	alerts      *AlertSet  // активные тревоги (alerts.go)
+	lanFakeMu   sync.Mutex // lanFakeKey/lanCtx: смена набора fake-IP доменов ЛВС (lanprobe.go)
+	lanFakeKey  string
+	lanCtx      context.Context
 	lanProbe    *lanProber     // проба «та же сеть» за чужим адаптером (lanprobe.go)
 	flt         faultCore      // имитация отказов (fault.go)
 	alertsDirty atomic.Bool    // набор изменился без оповещения (warn): всё равно опубликовать
@@ -417,6 +420,7 @@ func (c *core) startNetwork(ctx context.Context) {
 				}
 			},
 			LANRoutes: liveRoutes,
+			LANFake:   c.lanFakeDomains,
 			LANSocks: func() string {
 				if fw := c.getFw(); fw != nil {
 					return fw.InternalSocks()
