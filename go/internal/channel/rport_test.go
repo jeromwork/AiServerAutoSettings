@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -70,7 +71,7 @@ func TestEstablishSkipsCleanStaleOnHandover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(src), "if c.current() == nil {\n\t\tc.cleanStale(cl)\n\t}") {
+	if !regexp.MustCompile(`if c\.current\(\) == nil \{[^\n]*\n\t\tc\.cleanStale\(cl\)\n\t\}`).Match(src) {
 		t.Fatal("cleanStale в establish должен вызываться только без живой своей сессии")
 	}
 }
