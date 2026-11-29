@@ -59,7 +59,7 @@ func (c *core) startProbation(ctx context.Context) {
 		return
 	}
 	go func() {
-		t := time.NewTimer(probationWait)
+		t := time.NewTimer(probationWait) // timer-ok: A одноразовый дедлайн испытательного срока
 		defer t.Stop()
 		select {
 		case <-ctx.Done():

@@ -46,7 +46,6 @@ type Flags struct {
 
 const (
 	aliveEvery      = 10 * time.Second // протокол сторожа (§5.3), не опрос
-	healthEvery     = 60 * time.Second // строка health (§2)
 	updateCheckGap  = 30 * time.Minute // не чаще одной проверки в 30 мин (проверка по событию «канал up», без таймеров)
 	stopStepTimeout = 10 * time.Second
 )
@@ -196,8 +195,7 @@ func Run(ctx context.Context, f Flags) int {
 
 	// 11. health, 12. сигналы сторожу.
 	bg := sync.WaitGroup{}
-	bg.Add(2)
-	go func() { defer bg.Done(); c.healthLoop(runCtx) }()
+	bg.Add(1)
 	go func() { defer bg.Done(); c.aliveLoop(runCtx) }()
 	go c.pathsLoop(runCtx)
 	if f.Pprof != "" {
@@ -206,7 +204,7 @@ func Run(ctx context.Context, f Flags) int {
 
 	var exitAfter <-chan time.Time
 	if f.ExitAfter > 0 {
-		t := time.NewTimer(f.ExitAfter)
+		t := time.NewTimer(f.ExitAfter) // timer-ok: A одноразовый дедлайн ExitAfter (флаг запуска)
 		defer t.Stop()
 		exitAfter = t.C
 	}
@@ -631,6 +629,7 @@ func (c *core) watchChannel(ctx context.Context, ch <-chan api.ChannelState, uns
 				}
 				c.publishReady("Связь с сервером установлена, конфиг принят.")
 			}
+			c.logHealth()
 			c.onChannelState(st) // channel/attempts/paths + свежий status — после commit и очистки ошибки
 			if st.State == "up" {
 				c.recordChannelOK()
@@ -643,7 +642,7 @@ func (c *core) watchChannel(ctx context.Context, ch <-chan api.ChannelState, uns
 func (c *core) bounded(name string, d time.Duration, fn func()) {
 	done := make(chan struct{})
 	go func() { defer close(done); fn() }()
-	t := time.NewTimer(d)
+	t := time.NewTimer(d) // timer-ok: A дедлайн одной операции
 	defer t.Stop()
 	select {
 	case <-done:
@@ -679,7 +678,7 @@ func (c *core) waitNetDone() {
 	}
 	select {
 	case <-c.netDone:
-	case <-time.After(stopStepTimeout):
+	case <-time.After(stopStepTimeout): // timer-ok: A дедлайн остановки шага
 		c.log.Warn("core: stop-timeout", "component", "network-start")
 	}
 }
@@ -755,7 +754,7 @@ func isNil[T comparable](v T) bool {
 }
 
 func (c *core) aliveLoop(ctx context.Context) {
-	t := time.NewTicker(aliveEvery)
+	t := time.NewTicker(aliveEvery) // timer-ok: PENDING-OWNER aliveLoop: сигнал «жив» сторожу, ждёт решения владельца
 	defer t.Stop()
 	for {
 		select {
@@ -767,20 +766,12 @@ func (c *core) aliveLoop(ctx context.Context) {
 	}
 }
 
-func (c *core) healthLoop(ctx context.Context) {
-	t := time.NewTicker(healthEvery)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			var ms runtime.MemStats
-			runtime.ReadMemStats(&ms)
-			c.log.Info("health", "goroutines", runtime.NumGoroutine(), "heapMB", ms.HeapInuse>>20, "sysMB", ms.Sys>>20,
-				"fds", openFDs(), "logDrops", c.log.Drops())
-		}
-	}
+// logHealth — строка health по событию (смена состояния канала, запрос status), не по таймеру.
+func (c *core) logHealth() {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	c.log.Info("health", "goroutines", runtime.NumGoroutine(), "heapMB", ms.HeapInuse>>20, "sysMB", ms.Sys>>20,
+		"fds", openFDs(), "logDrops", c.log.Drops())
 }
 
 // checkUpdateAvailable: проверка по событию «канал up» или уведомлению сервера о выпуске (force — мимо интервала);

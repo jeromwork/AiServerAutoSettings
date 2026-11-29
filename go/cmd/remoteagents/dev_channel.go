@@ -115,7 +115,7 @@ func devChannelRun(ctx context.Context, args []string) int {
 	}()
 	var limit <-chan time.Time
 	if *self {
-		limit = time.After(30 * time.Second)
+		limit = time.After(30 * time.Second) // timer-ok: A dev-команда: общий дедлайн прогона
 	}
 	ups, dropped := 0, false
 	for {

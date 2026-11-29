@@ -95,7 +95,7 @@ func (p *execProc) WaitNew(ctx context.Context, outOff, errOff int, max time.Dur
 	if max > maxWait {
 		max = maxWait
 	}
-	timer := time.NewTimer(max)
+	timer := time.NewTimer(max) // timer-ok: A дедлайн одной команды shell
 	defer timer.Stop()
 
 	for {

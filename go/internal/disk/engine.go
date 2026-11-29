@@ -25,12 +25,7 @@ import (
 const (
 	DefaultSyncPort = 22001
 	failsMax        = 5
-	backoffBase     = 30 * time.Second
-	backoffMax      = 5 * time.Minute
 	stableAfter     = 120 * time.Second
-	joinRetry       = 60 * time.Second
-	joinRetryLong   = 300 * time.Second
-	joinFailsLong   = 3
 	lockName        = "engine.lock"
 )
 
@@ -61,16 +56,17 @@ type Engine struct {
 	mu   sync.Mutex
 	snap Snapshot
 
-	wake    chan struct{}
-	netFlag atomic.Bool
-	cancel  context.CancelFunc
-	done    chan struct{}
+	wake      chan struct{}
+	netFlag   atomic.Bool
+	retryFlag atomic.Bool
+	cancel    context.CancelFunc
+	done      chan struct{}
 
 	// Ниже — только горутина loop.
 	up           bool
 	fails        int
-	nextAt       time.Time
-	timer        *time.Timer
+	startBlocked bool // запуск не удался / папку держат: ждём событие (сеть, канал up, «повторить»)
+	joinBlocked  bool // регистрация не удалась: ждём событие
 	proc         api.Process
 	procOut      io.Closer
 	procAt       time.Time
@@ -78,7 +74,6 @@ type Engine struct {
 	fwd          *portForward
 	joining      bool
 	joinFails    int
-	joinNextAt   time.Time
 	joinDone     chan joinResult
 	joinCancel   context.CancelFunc
 	stopping     bool
@@ -112,6 +107,12 @@ func (e *Engine) Snapshot() Snapshot {
 // NetChanged — сменилась физическая сеть: из состояния error движок выходит и пробует снова.
 func (e *Engine) NetChanged() {
 	e.netFlag.Store(true)
+	e.poke()
+}
+
+// Retry — действие пользователя «повторить»: сбросить счётчики и блокировки, попробовать снова.
+func (e *Engine) Retry() {
+	e.retryFlag.Store(true)
 	e.poke()
 }
 
@@ -173,10 +174,6 @@ func (e *Engine) loop(ctx context.Context, updates <-chan api.ChannelState) {
 		if e.proc != nil {
 			procDone = e.proc.Done()
 		}
-		var timerC <-chan time.Time
-		if e.timer != nil {
-			timerC = e.timer.C
-		}
 		select {
 		case <-ctx.Done():
 			e.shutdown()
@@ -190,36 +187,27 @@ func (e *Engine) loop(ctx context.Context, updates <-chan api.ChannelState) {
 			if up != e.up {
 				e.up = up
 				e.log.Info("disk: channel", "up", up)
+				if up {
+					e.startBlocked, e.joinBlocked = false, false
+				}
 			}
 		case <-e.wake:
-			if e.netFlag.Swap(false) && e.snap.State == StateError {
-				e.fails, e.nextAt, e.joinFails, e.joinNextAt = 0, time.Time{}, 0, time.Time{}
-				e.log.Info("disk: net-changed, повтор после ошибки")
+			net := e.netFlag.Swap(false)
+			retry := e.retryFlag.Swap(false)
+			if net || retry {
+				e.startBlocked, e.joinBlocked = false, false
+			}
+			if retry || (net && e.snap.State == StateError) {
+				e.fails, e.joinFails = 0, 0
+				e.log.Info("disk: повтор после ошибки", "net", net, "user", retry)
 			}
 		case <-procDone:
 			e.onExit()
-		case <-timerC:
-			e.timer = nil
 		case r := <-e.joinDone:
 			e.onJoined(r)
 		}
 		e.eval(ctx)
 	}
-}
-
-func (e *Engine) arm(at time.Time) {
-	if e.timer != nil {
-		e.timer.Stop()
-	}
-	e.timer = time.NewTimer(max(time.Until(at), time.Millisecond))
-}
-
-func backoff(fails int) time.Duration {
-	d := backoffBase
-	for i := 1; i < fails && d < backoffMax; i++ {
-		d *= 2
-	}
-	return min(d, backoffMax)
 }
 
 func (e *Engine) onExit() {
@@ -237,7 +225,6 @@ func (e *Engine) onExit() {
 		e.fails = 0
 	}
 	e.fails++
-	e.nextAt = time.Now().Add(backoff(e.fails))
 	e.log.Warn("disk: syncthing-exit", "code", p.ExitCode(), "fails", e.fails)
 }
 
@@ -249,15 +236,11 @@ func (e *Engine) onJoined(r joinResult) {
 			return
 		}
 		e.joinFails++
-		wait := joinRetry
-		if e.joinFails >= joinFailsLong {
-			wait = joinRetryLong
-		}
-		e.joinNextAt = time.Now().Add(wait)
+		e.joinBlocked = true // повтор только по событию
 		e.log.Warn("disk: join-failed", "fails", e.joinFails, "err", r.err.Error())
 		return
 	}
-	e.joinFails, e.joinNextAt = 0, time.Time{}
+	e.joinFails, e.joinBlocked = 0, false
 	e.log.Info("disk: joined")
 }
 
@@ -309,9 +292,8 @@ func (e *Engine) eval(ctx context.Context) {
 		e.set(StateWait, "канал не поднят")
 		return
 	}
-	if now := time.Now(); now.Before(e.nextAt) {
-		e.arm(e.nextAt)
-		e.set(StateWait, "пауза после падения")
+	if e.startBlocked {
+		e.set(StateWait, "ждём событие (сеть, канал, «повторить»)")
 		return
 	}
 	srv := serverSyncPort(e.d.ChannelJSON, home)
@@ -333,20 +315,18 @@ func (e *Engine) eval(ctx context.Context) {
 	}
 	unlock, err := lockFile(filepath.Join(home, lockName))
 	if err != nil {
-		e.nextAt = time.Now().Add(backoffBase)
-		e.arm(e.nextAt)
+		e.startBlocked = true // снятие блокировки — событие, а не таймер
 		e.set(StateWait, "папку Диска держит другая программа")
 		return
 	}
 	if err := e.startProc(ctx, home); err != nil {
 		unlock()
 		e.fails++
-		e.nextAt = time.Now().Add(backoff(e.fails))
 		e.log.Warn("disk: start-failed", "err", err.Error(), "fails", e.fails)
 		if e.fails >= failsMax {
 			e.set(StateError, "syncthing не запускается")
 		} else {
-			e.arm(e.nextAt)
+			e.startBlocked = true
 			e.set(StateWait, "запуск не удался")
 		}
 		return
@@ -364,9 +344,12 @@ func (e *Engine) evalJoin(ctx context.Context, home string) {
 		e.set(StateWait, "канал не поднят")
 		return
 	}
-	if now := time.Now(); now.Before(e.joinNextAt) {
-		e.arm(e.joinNextAt)
-		e.set(StateWait, "повтор подключения")
+	if e.joinBlocked {
+		if e.joinFails >= failsMax {
+			e.set(StateError, "не удалось зарегистрироваться на сервере: ждём смену сети или «повторить»")
+		} else {
+			e.set(StateWait, "повтор подключения по событию (сеть, канал, «повторить»)")
+		}
 		return
 	}
 	e.joining = true
@@ -460,9 +443,6 @@ func (e *Engine) shutdown() {
 	}
 	if e.finishCancel != nil {
 		e.finishCancel()
-	}
-	if e.timer != nil {
-		e.timer.Stop()
 	}
 	if e.proc != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

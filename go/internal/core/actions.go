@@ -36,6 +36,7 @@ func (c *core) lockOp() (func(), error) {
 }
 
 func (c *core) Status() map[string]any {
+	c.logHealth()
 	m := map[string]any{
 		"version":           c.f.Version,
 		"build":             c.f.Build,
@@ -389,7 +390,7 @@ func (c *core) adoptVPNConfig(ctx context.Context, confirm bool) error {
 		return c.commitLocked()
 	}
 	c.stopTrialTimer()
-	c.trialTimer = time.AfterFunc(max(time.Until(ptr.Switch.Deadline), 0), func() { c.expireLiveTrial(time.Now()) }) // один срок окна, не опрос
+	c.trialTimer = time.AfterFunc(max(time.Until(ptr.Switch.Deadline), 0), func() { c.expireLiveTrial(time.Now()) }) // один срок окна, не опрос // timer-ok: A одноразовый дедлайн пробного периода конфига
 	return nil
 }
 

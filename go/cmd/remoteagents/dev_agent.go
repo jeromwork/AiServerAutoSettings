@@ -64,7 +64,7 @@ func (p *devFakeProc) Read(stream string, off int) api.Chunk {
 
 func (p *devFakeProc) WaitNew(ctx context.Context, outOff, errOff int, max time.Duration) {
 	deadline := time.Now().Add(max)
-	ticker := time.NewTicker(10 * time.Millisecond)
+	ticker := time.NewTicker(10 * time.Millisecond) // timer-ok: A dev-команда: ожидание вывода процесса в пределах дедлайна
 	defer ticker.Stop()
 	for {
 		p.mu.Lock()

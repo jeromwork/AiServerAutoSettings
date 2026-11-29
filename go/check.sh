@@ -28,6 +28,7 @@ case "${1:-full}" in
     exec 9>/tmp/heavy-tests.lock
     flock -x 9
     gofmt_check
+    tools/notimers.sh
     if ! golangci-lint version | grep -F "version $GOLANGCI_LINT_VERSION " >/dev/null; then
       echo "golangci-lint $GOLANGCI_LINT_VERSION is required" >&2
       exit 1

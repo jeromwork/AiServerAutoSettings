@@ -69,7 +69,7 @@ func (p *simProcess) Stop(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(2 * time.Second):
+	case <-time.After(2 * time.Second): // timer-ok: A дедлайн остановки симулятора
 		return fmt.Errorf("sim: stop-timeout")
 	}
 }

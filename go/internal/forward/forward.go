@@ -61,6 +61,7 @@ type Forwarder struct {
 	wg        sync.WaitGroup
 	sem       chan struct{}
 	retryStop chan struct{}
+	rebindCh  chan struct{}
 
 	activeCount int64
 	totalCount  int64
@@ -94,6 +95,7 @@ func New(cfg *api.Config, ch api.Channel, p api.Paths, log api.Logger, tr api.Tr
 		cancel:    cancel,
 		sem:       make(chan struct{}, connMax),
 		retryStop: make(chan struct{}),
+		rebindCh:  make(chan struct{}, 1),
 		listeners: make(map[string]*listenerEntry),
 		exposed:   make(map[string]api.Exposed),
 		chConns:   make(map[net.Conn]struct{}),
@@ -608,28 +610,25 @@ func (f *Forwarder) startLanProxy() {
 	}()
 }
 
+// retryStaticLoop — перепривязка не по таймеру, а по событию (rebindCh): смена сети, канал up, действие пользователя.
+// Порт, занятый чужим процессом, остаётся в состоянии ошибки до следующего события.
 func (f *Forwarder) retryStaticLoop() {
 	defer f.wg.Done()
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-
 	for {
 		select {
 		case <-f.retryStop:
 			return
-		case <-ticker.C:
+		case <-f.rebindCh:
 			f.mu.Lock()
 			if f.closed {
 				f.mu.Unlock()
 				return
 			}
-			// Retry static targets
 			for _, st := range f.staticTargets {
 				if l, ok := f.listeners[st.name]; !ok || !l.ok {
 					f.tryBindStaticLocked(st)
 				}
 			}
-			// Retry lanProxy
 			if l, ok := f.listeners["lanProxy"]; !ok || !l.ok {
 				f.mu.Unlock()
 				f.startLanProxy()
@@ -639,6 +638,17 @@ func (f *Forwarder) retryStaticLoop() {
 		}
 	}
 }
+
+// Rebind — событие «попробуй привязать упавшие порты снова» (действие пользователя, смена сети, канал up). Не блокирует.
+func (f *Forwarder) Rebind() {
+	select {
+	case f.rebindCh <- struct{}{}:
+	default:
+	}
+}
+
+// NetChanged — сменилась физическая сеть: перепривязать порты, которые не удалось занять.
+func (f *Forwarder) NetChanged() { f.Rebind() }
 
 func (f *Forwarder) serveForwardConn(entry *listenerEntry, toHost string, toPort int) {
 	defer f.wg.Done()
@@ -720,6 +730,7 @@ func (f *Forwarder) watchChannelState() {
 				return
 			}
 			if st.State == "up" {
+				f.Rebind()
 				f.restoreExposed()
 			} else {
 				// Channel is not up - close all active connections routed through the channel

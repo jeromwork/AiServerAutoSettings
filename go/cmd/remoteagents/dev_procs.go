@@ -58,7 +58,7 @@ func runDevProcs(ctx context.Context, args []string) int {
 			return 1
 		}
 		fmt.Printf("started sleep 600 pid=%d\n", proc.PID())
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // timer-ok: A dev-команда: пауза после запуска процесса
 		p, _ := os.FindProcess(os.Getpid())
 		_ = p.Kill()
 		return 0

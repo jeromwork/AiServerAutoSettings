@@ -256,7 +256,7 @@ func lockOperation(ctx context.Context, p api.Paths) (func(), error) {
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("supervise: op-lock-timeout: %w", ctx.Err())
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(100 * time.Millisecond): // timer-ok: A ожидание блокировки операций в пределах ctx-дедлайна
 		}
 	}
 }

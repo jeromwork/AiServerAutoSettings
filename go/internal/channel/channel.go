@@ -700,7 +700,7 @@ func (a *activityConn) idle() time.Duration { return time.Since(time.Unix(0, a.l
 // keepalive: ServerAliveInterval x CountMax. A probe is sent only when the link is silent;
 // this is a liveness protocol of the ssh link, not state polling.
 func (c *chn) keepalive(ctx context.Context, cl *ssh.Client, ac *activityConn, dead chan<- struct{}) {
-	t := time.NewTicker(c.o.Keepalive)
+	t := time.NewTicker(c.o.Keepalive) // timer-ok: PENDING-OWNER SSH keepalive, ждёт решения владельца
 	defer t.Stop()
 	miss := 0
 	for {
@@ -724,7 +724,7 @@ func (c *chn) keepalive(ctx context.Context, cl *ssh.Client, ac *activityConn, d
 			}
 			miss = 0
 			c.noteLiveRTT(time.Since(t0))
-		case <-time.After(c.o.Keepalive):
+		case <-time.After(c.o.Keepalive): // timer-ok: PENDING-OWNER SSH keepalive, ждёт решения владельца
 			if miss++; miss >= 3 {
 				close(dead)
 				return

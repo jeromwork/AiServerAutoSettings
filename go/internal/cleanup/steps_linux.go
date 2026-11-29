@@ -51,7 +51,7 @@ func (s *linuxSteps) removeProcess(ctx context.Context, t api.Trace) error {
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
 		return err
 	}
-	timer := time.NewTimer(500 * time.Millisecond)
+	timer := time.NewTimer(500 * time.Millisecond) // timer-ok: A дедлайн ожидания выхода процесса после SIGTERM
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -174,7 +174,7 @@ func (s *linuxSteps) removeAdapter(ctx context.Context, name string) error {
 			break
 		}
 		if attempt > 0 {
-			time.Sleep(2 * time.Second)
+			time.Sleep(2 * time.Second) // timer-ok: A пауза между ограниченными попытками очистки
 		}
 	}
 	cmd := exec.CommandContext(ctx, "ip", "link", "del", name)

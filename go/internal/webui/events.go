@@ -115,7 +115,7 @@ func (u *UI) handleEvents(w http.ResponseWriter, req *http.Request) {
 func callTimeout(d time.Duration, what string, f func() error) error {
 	res := make(chan error, 1)
 	go func() { res <- f() }()
-	t := time.NewTimer(d)
+	t := time.NewTimer(d) // timer-ok: A дедлайн одного вызова
 	defer t.Stop()
 	select {
 	case err := <-res:

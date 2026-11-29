@@ -31,7 +31,7 @@ func (c *chn) verifyOnce(ctx context.Context) {
 	wait := underlayQuiet
 	for attempt := 0; attempt <= underlayRetries; {
 		// тихое окно: любое новое событие начинает его заново
-		t := time.NewTimer(wait)
+		t := time.NewTimer(wait) // timer-ok: B тихое окно после события смены сети
 	quiet:
 		for {
 			select {
@@ -131,7 +131,7 @@ func (c *chn) sessionAlive(ctx context.Context) bool {
 	select {
 	case err := <-res:
 		return err == nil
-	case <-time.After(livenessWait):
+	case <-time.After(livenessWait): // timer-ok: A дедлайн проверки живости
 		return false
 	case <-ctx.Done():
 		return true

@@ -89,39 +89,23 @@ func TestJoinHappy(t *testing.T) {
 	}
 }
 
-func TestJoinRetries(t *testing.T) {
+func TestJoinNoTimerRetry(t *testing.T) {
 	calls, n := 0, 0
-	var pauses []time.Duration
 	env := JoinEnv{Home: t.TempDir(), Generate: fakeGen(&calls),
 		SSH: func(context.Context, string, []byte) ([]byte, error) {
 			n++
-			if n <= 4 {
+			if n == 1 {
 				return nil, errors.New("down")
 			}
 			return okReply(), nil
-		},
-		Sleep: func(_ context.Context, d time.Duration) error { pauses = append(pauses, d); return nil }}
-	if _, err := Join(context.Background(), env); err != nil {
-		t.Fatal(err)
+		}}
+	if _, err := Join(context.Background(), env); err == nil {
+		t.Fatal("ожидалась ошибка без повтора по таймеру")
 	}
-	want := []time.Duration{60 * time.Second, 60 * time.Second, 60 * time.Second, 300 * time.Second}
-	if len(pauses) != 4 {
-		t.Fatal(pauses)
+	if n != 1 {
+		t.Fatalf("повтор без события: ssh=%d", n)
 	}
-	for i := range want {
-		if pauses[i] != want[i] {
-			t.Fatal(pauses)
-		}
-	}
-}
-
-func TestJoinCancel(t *testing.T) {
-	calls := 0
-	ctx, cancel := context.WithCancel(context.Background())
-	env := JoinEnv{Home: t.TempDir(), Generate: fakeGen(&calls),
-		SSH:   func(context.Context, string, []byte) ([]byte, error) { return nil, errors.New("x") },
-		Sleep: func(ctx context.Context, _ time.Duration) error { cancel(); return ctx.Err() }}
-	if _, err := Join(ctx, env); !errors.Is(err, context.Canceled) {
+	if _, err := Join(context.Background(), env); err != nil { // повтор = новое событие (движок вызывает Join снова)
 		t.Fatal(err)
 	}
 }
