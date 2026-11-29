@@ -164,3 +164,12 @@ func TestVPNSelectForeignKeepsWS(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderVPNTunDNSDisabled(t *testing.T) {
+	for _, foreign := range []bool{false, true} {
+		_, raw := renderVPNOut(t, foreignRC(foreign, "Wi-Fi"))
+		if !strings.Contains(raw, `"dns_mode":"disabled"`) {
+			t.Fatalf("vpn-in без dns_mode=disabled (Windows ждал бы мёртвый DNS 172.19.8.2): %s", raw)
+		}
+	}
+}
