@@ -656,6 +656,7 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 		return api.SupExitDone
 	}
 
+	prevSafe := mode.Safe
 	for {
 		select {
 		case <-ctx.Done():
@@ -689,6 +690,13 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 		}
 
 		exe := s.path(s.Current)
+
+		mode = ResolveAutoSafe(p, mode)
+		if !mode.Safe && prevSafe {
+			log.Info("supervise: config appeared, auto-safe cleared")
+			_ = writeJSON(filepath.Join(p.State, "mode.json"), mode)
+		}
+		prevSafe = mode.Safe
 
 		var cmdArgs []string
 		cmdArgs = append(cmdArgs, "run", "--home", p.Home)

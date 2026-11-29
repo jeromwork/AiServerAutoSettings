@@ -62,8 +62,7 @@ func dispatch(ctx context.Context, args []string) int {
 		p := api.NewPaths(f.Home)
 		sargs := args[1:]
 		if !f.Mode.Safe && !hasConfig(p) { // без конфига — как `launch`: --safe (автозапуск до первой вставки конфига)
-			f.Mode.Safe = true
-			sargs = append(append([]string{}, sargs...), "--safe")
+			f.Mode.Safe, f.Mode.AutoSafe = true, true // авто-safe: снимется сам, когда конфиг появится
 		}
 		return runSupervised(ctx, p, f.Mode, sargs)
 

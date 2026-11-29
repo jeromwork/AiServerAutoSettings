@@ -4,7 +4,9 @@ package api
 // передаётся ядру аргументами и НЕ меняется ни ConfigApply, ни обновлением, ни откатом.
 // Сменить можно только: остановить сторож и запустить с другими флагами.
 type Mode struct {
-	Safe      bool `json:"safe"`      // никаких системных изменений: без TUN/VPN/LAN, DNS/NRPT/hosts/proxy/firewall, автозапуска, статических пробросов
+	Safe bool `json:"safe"` // никаких системных изменений: без TUN/VPN/LAN, DNS/NRPT/hosts/proxy/firewall, автозапуска, статических пробросов
+	// AutoSafe — Safe включён сторожем сам (нет конфига), не пользователем: снимается, когда конфиг появился.
+	AutoSafe  bool `json:"autoSafe,omitempty"`
 	NoTun     bool `json:"noTun"`     // без TUN (VPN и LAN выключены), остальное разрешено
 	NoChannel bool `json:"noChannel"` // без ssh-канала (для пакетных проверок)
 	NoSingbox bool `json:"noSingbox"` // канал напрямую (ssh-direct), ra-core не запускать
