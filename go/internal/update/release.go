@@ -1,12 +1,12 @@
 package update
 
 import (
-	"fmt"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"path/filepath"
@@ -27,6 +27,9 @@ type asset struct {
 
 type manifest struct {
 	release api.Release
+	src     *source
+	// gz — сжатая копия exe (gzip), если она есть в подписанных контрольных суммах и у источника.
+	gzURL, gzSHA string
 }
 
 func hostOf(address string) string {
@@ -36,8 +39,8 @@ func hostOf(address string) string {
 	return address
 }
 
-func (u *updater) metadata(ctx context.Context, address string) ([]byte, error) {
-	resp, err := u.get(ctx, address)
+func (u *updater) metadata(ctx context.Context, src *source, address string) ([]byte, error) {
+	resp, err := u.getVia(ctx, src, address, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -55,50 +58,81 @@ func (u *updater) metadata(ctx context.Context, address string) ([]byte, error) 
 	return b, nil
 }
 
-func (u *updater) signedManifest(ctx context.Context) (*manifest, error) {
+// signedManifest: описание выпуска из одного источника (GitHub API или копия на нашем сервере) с проверкой подписи.
+func (u *updater) signedManifest(ctx context.Context, src *source) (*manifest, error) {
 	if len(u.keys) == 0 {
 		return nil, fail("signature", "invalid: no signers configured")
 	}
 	ctx, cancel := context.WithTimeout(ctx, orDur(u.o.CheckTimeout, 30*time.Second))
 	defer cancel()
-	step(ctx, "checking", "Запрашиваю описание выпуска "+u.o.Channel+" у "+hostOf(u.o.BaseURL)+"...")
-	endpoint := strings.TrimRight(u.o.BaseURL, "/") + "/repos/" + u.o.Repo + "/releases/tags/" + url.PathEscape(u.o.Channel)
-	data, err := u.metadata(ctx, endpoint)
-	if err != nil {
-		return nil, err
-	}
-	var rel struct {
-		Assets []asset `json:"assets"`
-	}
-	if err := json.Unmarshal(data, &rel); err != nil {
-		return nil, fail("release", "invalid release JSON: "+err.Error())
-	}
-	assets := make(map[string]asset)
-	for _, a := range rel.Assets {
-		if _, ok := assets[a.Name]; ok {
-			return nil, fail("release", "duplicate asset: "+a.Name)
-		}
-		assets[a.Name] = a
-	}
 	binName := "remoteagents-" + u.os + "-" + u.arch
 	if u.os == "windows" {
 		binName += ".exe"
 	}
-	for _, n := range []string{"checksums.txt", "checksums.txt.sig", "version.txt", binName} {
-		a, ok := assets[n]
-		if !ok || a.URL == "" {
-			return nil, fail("release", "missing asset "+n)
+	// urlOf: адрес файла выпуска у источника; для GitHub — из списка ассетов, для сервера — по имени.
+	var urlOf func(name string) (string, bool)
+	if src.name == srcServer {
+		step(ctx, "checking", "Запрашиваю описание выпуска "+u.o.Channel+" у нашего сервера (через канал)...")
+		base := strings.TrimRight(u.o.Server.Base, "/")
+		urlOf = func(name string) (string, bool) { return base + "/" + name, true }
+	} else {
+		step(ctx, "checking", "Запрашиваю описание выпуска "+u.o.Channel+" у "+hostOf(u.o.BaseURL)+"...")
+		endpoint := strings.TrimRight(u.o.BaseURL, "/") + "/repos/" + u.o.Repo + "/releases/tags/" + url.PathEscape(u.o.Channel)
+		data, err := u.metadata(ctx, src, endpoint)
+		if err != nil {
+			return nil, err
 		}
-		if a.Size < 0 || a.Size > maxBinary {
-			return nil, fail("size", "invalid asset size")
+		var rel struct {
+			Assets []asset `json:"assets"`
+		}
+		if err := json.Unmarshal(data, &rel); err != nil {
+			return nil, fail("release", "invalid release JSON: "+err.Error())
+		}
+		assets := make(map[string]asset)
+		for _, a := range rel.Assets {
+			if _, ok := assets[a.Name]; ok {
+				return nil, fail("release", "duplicate asset: "+a.Name)
+			}
+			assets[a.Name] = a
+		}
+		for _, n := range []string{"checksums.txt", "checksums.txt.sig", "version.txt", binName} {
+			a, ok := assets[n]
+			if !ok || a.URL == "" {
+				return nil, fail("release", "missing asset "+n)
+			}
+			if a.Size < 0 || a.Size > maxBinary {
+				return nil, fail("size", "invalid asset size")
+			}
+		}
+		urlOf = func(name string) (string, bool) {
+			a, ok := assets[name]
+			if !ok || a.URL == "" || a.Size < 0 || a.Size > maxBinary {
+				return "", false
+			}
+			return a.URL, true
 		}
 	}
+	need := func(name string) (string, error) {
+		a, ok := urlOf(name)
+		if !ok {
+			return "", fail("release", "missing asset "+name)
+		}
+		return a, nil
+	}
 	step(ctx, "checking", "Скачиваю контрольные суммы выпуска...")
-	checksums, err := u.metadata(ctx, assets["checksums.txt"].URL)
+	sumsURL, err := need("checksums.txt")
 	if err != nil {
 		return nil, err
 	}
-	signature, err := u.metadata(ctx, assets["checksums.txt.sig"].URL)
+	checksums, err := u.metadata(ctx, src, sumsURL)
+	if err != nil {
+		return nil, err
+	}
+	sigURL, err := need("checksums.txt.sig")
+	if err != nil {
+		return nil, err
+	}
+	signature, err := u.metadata(ctx, src, sigURL)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +179,11 @@ func (u *updater) signedManifest(ctx context.Context) (*manifest, error) {
 		return nil, fail("checksums", "binary checksum missing")
 	}
 	step(ctx, "checking", "Подпись верна, читаю номер версии...")
-	versionData, err := u.metadata(ctx, assets["version.txt"].URL)
+	verURL, err := need("version.txt")
+	if err != nil {
+		return nil, err
+	}
+	versionData, err := u.metadata(ctx, src, verURL)
 	if err != nil {
 		return nil, err
 	}
@@ -162,50 +200,95 @@ func (u *updater) signedManifest(ctx context.Context) (*manifest, error) {
 	if err != nil {
 		return nil, fail("version", "invalid build: "+err.Error())
 	}
-	return &manifest{
+	binURL, err := need(binName)
+	if err != nil {
+		return nil, err
+	}
+	m := &manifest{
+		src: src,
 		release: api.Release{
 			Version: version,
 			Build:   build,
 			OS:      u.os,
 			Arch:    u.arch,
-			URL:     assets[binName].URL,
+			URL:     binURL,
 			SHA256:  sums[binName],
 		},
-	}, nil
+	}
+	// Сжатая копия — только если её сумма есть в подписанном списке.
+	if gzSum, ok := sums[binName+".gz"]; ok {
+		if gzURL, ok := urlOf(binName + ".gz"); ok {
+			m.gzURL, m.gzSHA = gzURL, gzSum
+		}
+	}
+	return m, nil
+}
+
+// sameRelease: тот же выпуск (адрес и источник не сравниваются).
+func sameRelease(a, b api.Release) bool {
+	return a.Version == b.Version && a.Build == b.Build && a.OS == b.OS && a.Arch == b.Arch && a.SHA256 == b.SHA256
 }
 
 func (u *updater) Check(ctx context.Context) (*api.Release, error) {
-	m, err := u.signedManifest(ctx)
-	if err != nil {
-		return nil, err
+	var last error
+	for _, src := range u.sources() {
+		m, err := u.signedManifest(ctx, src)
+		if err == nil {
+			step(ctx, "checking", "Источник выпуска: "+src.title()+".")
+			return &m.release, nil
+		}
+		last = err
+		u.sourceFailed(ctx, src, "check", err)
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	return &m.release, nil
+	return nil, last
 }
 
 func (u *updater) Fetch(ctx context.Context, r api.Release) (string, error) {
 	// Reauthenticate rather than trusting mutable caller-supplied Release fields.
-	m, err := u.signedManifest(ctx)
-	if err != nil {
-		return "", err
+	var last error
+	for _, src := range u.sources() {
+		m, err := u.signedManifest(ctx, src)
+		if err != nil {
+			last = err
+			u.sourceFailed(ctx, src, "manifest", err)
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		if !sameRelease(m.release, r) {
+			last = fail("release", "release changed; check again")
+			u.sourceFailed(ctx, src, "manifest", last)
+			continue
+		}
+		if m.gzURL != "" {
+			cand, err := u.fetchGz(ctx, m)
+			if err == nil {
+				return cand, nil
+			}
+			last = err
+			u.sourceFailed(ctx, src, "download-gz", err)
+			if ctx.Err() != nil {
+				break
+			}
+			if src.name == srcServer {
+				continue // сжатая копия с сервера не удалась — следующий источник (GitHub), не полный exe через канал
+			}
+		}
+		cand, err := u.fetchPlain(ctx, m)
+		if err == nil {
+			return cand, nil
+		}
+		last = err
+		u.sourceFailed(ctx, src, "download", err)
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	if m.release != r {
-		return "", fail("release", "release changed; check again")
-	}
-	step(ctx, "downloading", "Подключаюсь к "+hostOf(r.URL)+" за версией "+r.Version+"...")
-	resp, err := u.get(ctx, r.URL)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.ContentLength > maxBinary {
-		return "", fail("size", "binary exceeds 100 MiB")
-	}
-	body := &progressReader{r: resp.Body, total: resp.ContentLength, ctx: ctx}
-	cand, err := u.ReceiveDev(ctx, body, r.SHA256, r.Version)
-	if err == nil {
-		step(ctx, "verifying", "Скачано "+mib(body.n)+", контрольная сумма совпала.")
-	}
-	return cand, err
+	return "", last
 }
 
 func mib(n int64) string { return fmt.Sprintf("%.1f МиБ", float64(n)/(1<<20)) }

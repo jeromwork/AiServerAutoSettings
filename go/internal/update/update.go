@@ -38,6 +38,15 @@ type Options struct {
 	BaseURL       string
 	// Таймауты сети (0 = по умолчанию): соединение (с DNS), TLS, ответ сервера, общий срок проверки.
 	DialTimeout, TLSTimeout, HeaderTimeout, CheckTimeout time.Duration
+	// Server — копия выпуска на нашем сервере, доступная через канал; пробуется раньше GitHub (nil — только GitHub).
+	Server *ServerSource
+}
+
+// ServerSource: файлы выпуска на сервере (ra-lab) по HTTP поверх канала (Dial идёт через ssh-канал к 127.0.0.1 сервера).
+type ServerSource struct {
+	Base  string // http://127.0.0.1:8199/ra-releases/v3-latest
+	Dial  func(ctx context.Context, network, addr string) (net.Conn, error)
+	Ready func() bool // канал up
 }
 
 func orDur(d, def time.Duration) time.Duration {
@@ -83,6 +92,7 @@ type updater struct {
 	client   *http.Client
 	keys     []ssh.PublicKey
 	os, arch string
+	srvHTTP  *http.Client
 }
 
 // ErrConfigRejected: кандидат не принял текущий конфиг (старый выпуск без config check --current и т.п.).
@@ -170,32 +180,21 @@ func New(p api.Paths, log api.Logger, o Options) (api.Updater, error) {
 			return nil
 		},
 	}
+	if s := o.Server; s != nil && s.Dial != nil && s.Base != "" {
+		if sb, err := url.Parse(s.Base); err != nil || sb.Host == "" || sb.Scheme != "http" {
+			return nil, fail("url", "invalid server release base")
+		}
+		u.srvHTTP = &http.Client{
+			Transport: &http.Transport{
+				Proxy:                 nil,
+				DialContext:           s.Dial,
+				ResponseHeaderTimeout: orDur(o.HeaderTimeout, 15*time.Second),
+				IdleConnTimeout:       30 * time.Second,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
 	return u, nil
-}
-
-func (u *updater) get(ctx context.Context, address string) (*http.Response, error) {
-	parsed, err := url.Parse(address)
-	if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
-		return nil, fail("url", "invalid asset URL")
-	}
-	if strings.HasPrefix(u.o.BaseURL, "https:") && parsed.Scheme != "https" {
-		return nil, fail("url", "HTTPS required")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil, fail("http", "cannot create request")
-	}
-	req.Header.Set("User-Agent", "remoteagents-v3")
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := u.client.Do(req)
-	if err != nil {
-		return nil, fail("http", netErr(parsed.Host, err))
-	}
-	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		return nil, fail("http", fmt.Sprintf("%s ответил статусом %d", parsed.Host, resp.StatusCode))
-	}
-	return resp, nil
 }
 
 func (u *updater) ReceiveDev(ctx context.Context, body io.Reader, sha256Hex, version string) (string, error) {

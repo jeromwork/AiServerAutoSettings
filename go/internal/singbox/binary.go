@@ -21,6 +21,7 @@ import (
 	thirdparty "remoteagents/third_party"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -96,6 +97,17 @@ func installBinary(ctx context.Context, p api.Paths, log api.Logger, tr api.Trac
 		log.Info("singbox.binary.local", "from", c)
 		return dst, "local", nil
 	}
+	// Наш сервер через канал (если канал up): архив из lock под тем же именем, SHA архива и бинарника проверяются как всегда.
+	if cl, base := serverBinary(); cl != nil {
+		u := strings.TrimRight(base, "/") + "/" + path.Base(sel.URL)
+		t0 := time.Now()
+		if _, err := downloadFromInner(ctx, p, tr, sel, u, dst, cl); err == nil {
+			log.Info("singbox.binary.server", "url", u, "sec", fmt.Sprintf("%.1f", time.Since(t0).Seconds()))
+			return dst, "server", nil
+		} else {
+			log.Error("singbox.binary.server-failed", "url", u, "err", err.Error(), "fallback", "github")
+		}
+	}
 	urls := []string{sel.URL}
 	if lock.MirrorBase != "" {
 		urls = append(urls, strings.TrimRight(lock.MirrorBase, "/")+"/"+path.Base(sel.URL))
@@ -115,6 +127,29 @@ func installBinary(ctx context.Context, p api.Paths, log api.Logger, tr api.Trac
 		last = err
 	}
 	return "", "", fmt.Errorf("sing-box не получен: нет копии на этом ПК, загрузка не удалась (%v)", last)
+}
+
+var (
+	serverMu  sync.Mutex
+	serverSrc func() (*http.Client, string)
+)
+
+// SetServerSource задаёт источник «наш сервер через канал» для sing-box: fn вернёт клиент и базовый URL либо nil,
+// если канал не up. Вызывает ядро при старте.
+func SetServerSource(fn func() (*http.Client, string)) {
+	serverMu.Lock()
+	serverSrc = fn
+	serverMu.Unlock()
+}
+
+func serverBinary() (*http.Client, string) {
+	serverMu.Lock()
+	fn := serverSrc
+	serverMu.Unlock()
+	if fn == nil {
+		return nil, ""
+	}
+	return fn()
 }
 
 // fileSHA is the lower-case sha256 of a file, or "" if it cannot be read.
@@ -214,11 +249,12 @@ func installEmbedded(p api.Paths, tr api.Traces, data []byte) (string, error) {
 // downloadFrom fetches one archive, authenticates it by the pinned archive
 // sha256, extracts the binary, checks binSha256 and renames it to dst.
 func downloadFrom(ctx context.Context, p api.Paths, tr api.Traces, selected asset, url, dst string) error {
-	_, err := downloadFromInner(ctx, p, tr, selected, url, dst)
+	_, err := downloadFromInner(ctx, p, tr, selected, url, dst, nil)
 	return err
 }
 
-func downloadFromInner(ctx context.Context, p api.Paths, tr api.Traces, selected asset, url, dst string) (string, error) {
+// downloadFromInner: client nil — обычный клиент (60 с); не nil — клиент источника «наш сервер через канал».
+func downloadFromInner(ctx context.Context, p api.Paths, tr api.Traces, selected asset, url, dst string, client *http.Client) (string, error) {
 	binDir := p.Bin
 	if err := os.MkdirAll(binDir, 0700); err != nil {
 		return "", fmt.Errorf("singbox: binary: create directory: %w", err)
@@ -237,7 +273,9 @@ func downloadFromInner(ctx context.Context, p api.Paths, tr api.Traces, selected
 	if err != nil {
 		return "", fmt.Errorf("singbox: download: invalid URL")
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("singbox: download: request failed")

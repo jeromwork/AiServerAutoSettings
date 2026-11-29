@@ -90,7 +90,14 @@ VERSION=$(timeout 5 "$DIST_DIR/remoteagents-linux-amd64" version) || {
   echo "ОШИБКА: недопустимая версия сборки" >&2; exit 1;
 }
 printf '%s\n' "$VERSION" > "$DIST_DIR/version.txt"
-(cd "$DIST_DIR" && sha256sum "${TARGETS[@]}" version.txt > checksums.txt)
+# Сжатые копии exe (gzip -9: ~41% от размера; zstd -19 дал бы ~35%, но требует внешней зависимости).
+# Они входят в checksums.txt (и в подпись); клиент после распаковки проверяет SHA самого exe.
+GZ=()
+for t in "${TARGETS[@]}"; do
+  gzip -9 -n -c -- "$DIST_DIR/$t" > "$DIST_DIR/$t.gz.tmp" && mv -f -- "$DIST_DIR/$t.gz.tmp" "$DIST_DIR/$t.gz"
+  GZ+=("$t.gz")
+done
+(cd "$DIST_DIR" && sha256sum "${TARGETS[@]}" "${GZ[@]}" version.txt > checksums.txt)
 
 # Dry-run does not access signing secrets or create a pretend signature.
 if [[ "$DRY_RUN" == false ]]; then
@@ -134,6 +141,7 @@ fi
 
 ASSETS=()
 for t in "${TARGETS[@]}"; do ASSETS+=("$DIST_DIR/$t"); done
+for g in "${GZ[@]}"; do ASSETS+=("$DIST_DIR/$g"); done
 ASSETS+=("$DIST_DIR/version.txt" "$DIST_DIR/checksums.txt")
 if [[ "$DRY_RUN" == false ]]; then ASSETS+=("$DIST_DIR/checksums.txt.sig"); fi
 
@@ -196,6 +204,22 @@ ssh-keygen -Y verify -n ra3-release -f "$HERE/keys/allowed_signers" -I ra3 \
 
 echo "==> Релиз $TAG успешно опубликован и проверен."
 echo "Релиз: https://github.com/$(gh_repo repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || echo "jeromwork/AiServerAutoSettings")/releases/tag/$TAG"
+
+# Копия выпуска на сервере: клиенты берут её через канал (ra-lab, 127.0.0.1:8199/ra-releases/<тег>/<файл>, Range),
+# GitHub остаётся запасным. Атомарно: новый каталог + переименование симлинка <тег>.
+echo "==> Копия выпуска на сервер (ra-lab)..."
+REL_ROOT="${RA_RELEASES_DIR:-$HOME/.local/share/ra-lab/releases}"
+STAMP=$(date +%Y%m%d%H%M%S)-$$
+mkdir -p "$REL_ROOT/$TAG.d/$STAMP"
+for a in "${ASSETS[@]}"; do cp -- "$a" "$REL_ROOT/$TAG.d/$STAMP/"; done
+cp -- "$MIRROR_DIR"/* "$REL_ROOT/$TAG.d/$STAMP/"
+chmod 644 "$REL_ROOT/$TAG.d/$STAMP"/*
+(cd "$REL_ROOT/$TAG.d/$STAMP" && sha256sum -c checksums.txt >/dev/null)
+ln -sfn "$TAG.d/$STAMP" "$REL_ROOT/$TAG.tmp-$$"
+mv -T -- "$REL_ROOT/$TAG.tmp-$$" "$REL_ROOT/$TAG"
+# оставляем текущий и предыдущий каталог (клиент может докачивать)
+ls -1dt "$REL_ROOT/$TAG.d"/*/ | tail -n +3 | xargs -r rm -rf --
+echo "    $REL_ROOT/$TAG -> $TAG.d/$STAMP"
 
 echo "==> Уведомление подключённых ПК о выпуске (не критично)..."
 ra-lab notify-update || echo "предупреждение: ra-lab notify-update не выполнен; клиенты обновятся при следующем подключении канала" >&2

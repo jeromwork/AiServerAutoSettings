@@ -283,7 +283,9 @@ func (c *core) startComponents(ctx context.Context) {
 	}
 
 	// Обновление нужно и странице без конфига (Repo/ключи из сборки).
-	c.upd, err = update.New(c.p, log, update.Options{Repo: f.Repo, Channel: c.updateChannel(), Signers: f.Signers, Plat: c.plat, BaseURL: f.ReleaseBase})
+	c.upd, err = update.New(c.p, log, update.Options{Repo: f.Repo, Channel: c.updateChannel(), Signers: f.Signers, Plat: c.plat, BaseURL: f.ReleaseBase,
+		Server: c.serverSource()})
+	singbox.SetServerSource(c.singboxServerSource)
 	if err != nil {
 		log.Warn("core: updater-unavailable", "err", err.Error())
 		c.upd = nil

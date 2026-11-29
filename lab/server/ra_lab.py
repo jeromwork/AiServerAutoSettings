@@ -24,6 +24,7 @@ NO_AUTO_PORTS = [22, 53, 443, 1080, 2053, 3306, 5432, 8199, 8444, 9222, 47831, 5
 NO_AUTO_PROCS = ['happier', 'chrome', 'chromium', 'syncthing', 'postgres', 'mysql', 'mariadb', 'sing-box', 'tailscale',
                  '.vscode-server', 'code-', 'antigravity', 'ra_lab', 'sshd', 'docker']
 PAGE_PORT = 8199
+RELEASES = os.path.expanduser('~/.local/share/ra-lab/releases')  # копии выпусков: <тег>/<файл>; кладёт go/release.sh
 
 STATE = os.path.expanduser('~/.local/state/ra-lab')
 SIZE = 65536
@@ -552,8 +553,67 @@ def autoforward_step(miss):
                         for r in keep]
 
 
+RELEASE_PATH = re.compile(r'^/ra-releases/([A-Za-z0-9][A-Za-z0-9._-]{0,63})/([A-Za-z0-9][A-Za-z0-9._-]{0,127})$')
+
+
 class PageHandler(http.server.BaseHTTPRequestHandler):
+    def serve_release(self, head):
+        """Файл выпуска клиентам через канал (127.0.0.1:8199, наружу не открыт): GET/HEAD, Range для докачки."""
+        m = RELEASE_PATH.match(self.path.split('?', 1)[0])
+        fn = os.path.join(RELEASES, m.group(1), m.group(2)) if m else ''
+        try:
+            f = open(fn, 'rb') if m and os.path.isfile(fn) and not os.path.islink(fn) else None
+        except OSError:
+            f = None
+        if f is None:
+            self.send_error(404)
+            return
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            start, end, code = 0, size - 1, 200
+            rg = re.match(r'^bytes=(\d*)-(\d*)$', self.headers.get('Range') or '')
+            if rg and (rg.group(1) or rg.group(2)):
+                if rg.group(1):
+                    start = int(rg.group(1))
+                    end = min(int(rg.group(2)), size - 1) if rg.group(2) else size - 1
+                else:
+                    start = max(size - int(rg.group(2)), 0)
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header('Content-Range', 'bytes */%d' % size)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                code = 206
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Length', str(end - start + 1))
+            if code == 206:
+                self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, size))
+            self.end_headers()
+            if head:
+                return
+            f.seek(start)
+            left = end - start + 1
+            try:
+                while left > 0:
+                    b = f.read(min(1 << 16, left))
+                    if not b:
+                        break
+                    self.wfile.write(b)
+                    left -= len(b)
+            except OSError:
+                pass
+
+    def do_HEAD(self):
+        if self.path.startswith('/ra-releases/'):
+            return self.serve_release(True)
+        self.send_error(405)
+
     def do_GET(self):
+        if self.path.startswith('/ra-releases/'):
+            return self.serve_release(False)
         import html
         trs = ''.join('<tr><td>%s</td><td>%d</td><td><a href="http://localhost:%d">http://localhost:%d</a></td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
             html.escape(r['name']), r['port'], r['port'], r['port'], html.escape(r['proc']), 'авто' if r['auto'] else 'вручную',
