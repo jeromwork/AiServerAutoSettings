@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net"
 	"regexp"
@@ -26,8 +27,8 @@ import (
 )
 
 const (
-	rportFirst = 13340
-	rportCount = 60
+	rportFirst = 13000
+	rportCount = 7000
 	probeSize  = 65536
 	sbWait     = 15 * time.Second // wait for sing-box before ssh-direct
 	upTimeout  = 40 * time.Second // from ssh up to RALAB-CHANNEL-UP
@@ -74,7 +75,7 @@ type chn struct {
 	demand   chan struct{} // Demand: входящий запрос к локальному входу при down — одна попытка
 	demandAt time.Time     // debounce B
 	netWake  chan struct{} // NetChanged: будит только паузу между кругами; живую сессию не рвёт (иначе устаревший сигнал обрывает up)
-	rcur     int
+	rports   rportInfo     // диапазон и постоянный порт ПК: ответ сервера (ra-lab evict) или значения по умолчанию
 	handover chan struct{} // запрос «поднять новую сессию, затем закрыть старую»
 	ulEvent  chan struct{} // событие «сеть под каналом изменилась» для проверки
 	sbEvent  chan struct{} // ошибка соединения в журнале sing-box: одиночная проверка сессии
@@ -767,18 +768,61 @@ func (c *chn) keepalive(ctx context.Context, cl *ssh.Client, ac *activityConn, d
 	}
 }
 
-func (c *chn) listen(cl *ssh.Client) (net.Listener, int, error) {
+// rportInfo — диапазон обратных портов сервера и постоянный порт этого ПК (pref). Диапазон и лимит задаёт сервер (settings.json ra-lab).
+type rportInfo struct{ first, count, pref int }
+
+// defaultRports — пока сервер не ответил (старая версия ra-lab без evict): прежний диапазон, порт ПК детерминирован от имени.
+func defaultRports(pc string) rportInfo {
+	return rportInfo{first: rportFirst, count: rportCount, pref: rportFirst + int(crc32.ChecksumIEEE([]byte(pc))%uint32(rportCount))}
+}
+
+// parseRports читает строку "RALAB-RPORTS <первый> <число> <порт ПК>"; ok=false — строки нет или она неверна.
+func parseRports(out string) (rportInfo, bool) {
+	for _, ln := range strings.Split(out, "\n") {
+		f := strings.Fields(ln)
+		if len(f) != 4 || f[0] != "RALAB-RPORTS" {
+			continue
+		}
+		first, e1 := strconv.Atoi(f[1])
+		count, e2 := strconv.Atoi(f[2])
+		pref, e3 := strconv.Atoi(f[3])
+		if e1 != nil || e2 != nil || e3 != nil || count < 1 || first < 1024 || first+count > 65536 || pref < first || pref >= first+count {
+			return rportInfo{}, false
+		}
+		return rportInfo{first, count, pref}, true
+	}
+	return rportInfo{}, false
+}
+
+// errForwardDenied — x/crypto/ssh так отвечает, когда сервер отказал в tcpip-forward (порт занят и т. п.).
+func isForwardDenied(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "request denied by peer")
+}
+
+// listenRports занимает порт на сервере: сначала постоянный порт ПК, при отказе — следующие по кругу. Любая другая ошибка
+// (обрыв соединения) — сразу наружу, а не перебор всего диапазона. Исчерпание диапазона — понятная ошибка с числами.
+func listenRports(pc string, ri rportInfo, lis func(addr string) (net.Listener, error)) (net.Listener, int, error) {
 	var last error
-	for i := 0; i < rportCount; i++ {
-		port := rportFirst + c.rcur%rportCount
-		c.rcur++
-		l, err := cl.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	for i := 0; i < ri.count; i++ {
+		port := ri.first + (ri.pref-ri.first+i)%ri.count
+		l, err := lis(fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
 			return l, port, nil
 		}
+		if !isForwardDenied(err) {
+			return nil, 0, fmt.Errorf("rport: соединение потеряно при запросе порта %d: %w", port, err)
+		}
 		last = err
 	}
-	return nil, 0, fmt.Errorf("rport: no free port in %d-%d: %w", rportFirst, rportFirst+rportCount-1, last)
+	return nil, 0, fmt.Errorf("rport: свободных портов нет: все %d портов %d-%d заняты другими сессиями (ПК %s); расширьте rportFirst/rportCount в settings.json ra-lab на сервере: %w", ri.count, ri.first, ri.first+ri.count-1, pc, last)
+}
+
+func (c *chn) listen(cl *ssh.Client) (net.Listener, int, error) {
+	ri := c.rports
+	if ri.count == 0 {
+		ri = defaultRports(c.o.PC)
+	}
+	return listenRports(c.o.PC, ri, func(addr string) (net.Listener, error) { return cl.Listen("tcp", addr) })
 }
 
 func nonce() string {
@@ -1014,10 +1058,10 @@ func (c *chn) handshake(r *bufio.Reader, w io.Writer, n string, rport int) error
 	}
 }
 
-// cleanStale kills leftover "ra-lab session" processes of this PC (a crashed previous run).
-// Best effort; the new session never matches because it starts afterwards.
+// cleanStale закрывает на сервере прежние сессии этого ПК вместе с их sshd (порт освобождается сразу, по событию подключения,
+// а не по ClientAlive) и узнаёт диапазон обратных портов. Старый ra-lab без evict: прежний pkill и диапазон по умолчанию.
 func (c *chn) cleanStale(cl *ssh.Client) {
-	// Только для имён v3 (-v3): pkill по имени без суффикса мог бы убить живую сессию Лаборатории v2 того же ПК.
+	// Только для имён v3 (-v3): иначе можно было бы снять живую сессию Лаборатории v2 того же ПК.
 	if !strings.HasSuffix(c.o.PC, "-v3") {
 		return
 	}
@@ -1026,9 +1070,23 @@ func (c *chn) cleanStale(cl *ssh.Client) {
 		return
 	}
 	defer s.Close()
+	var out bytes.Buffer
+	s.Stdout = &out
+	if err = s.Run("~/.local/bin/ra-lab evict --pc " + shq(c.o.PC)); err == nil {
+		if ri, ok := parseRports(out.String()); ok {
+			c.rports = ri
+			c.log.Info("stale-clean", "pc", c.o.PC, "rports", fmt.Sprintf("%d+%d pref %d", ri.first, ri.count, ri.pref))
+			return
+		}
+	}
+	s2, err := cl.NewSession()
+	if err != nil {
+		return
+	}
+	defer s2.Close()
 	pat := "[r]a-lab session --pc " + c.o.PC + " "
-	_ = s.Run("pkill -f -- " + shq(pat) + " || true")
-	c.log.Info("stale-clean", "pc", c.o.PC)
+	_ = s2.Run("pkill -f -- " + shq(pat) + " || true")
+	c.log.Info("stale-clean", "pc", c.o.PC, "mode", "pkill (ra-lab без evict)")
 }
 
 func (c *chn) current() *ssh.Client {

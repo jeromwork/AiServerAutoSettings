@@ -19,7 +19,6 @@ import argparse, http.server, re, base64, codecs, contextlib, datetime, fcntl, g
 
 # Чёрный список автопроброса (не выкладывать): порты, части имени/командной строки процесса.
 NO_AUTO_PORTS = [22, 53, 443, 1080, 2053, 3306, 5432, 8199, 8444, 9222, 47831, 55432, 8384, 22000, 21027,
-                 range(13340, 13400),   # каналы Лаборатории
                  range(32768, 65536)]   # эфемерные порты (VS Code, happier, отладка и пр. — не dev-серверы)
 NO_AUTO_PROCS = ['happier', 'chrome', 'chromium', 'syncthing', 'postgres', 'mysql', 'mariadb', 'sing-box', 'tailscale',
                  '.vscode-server', 'code-', 'antigravity', 'ra_lab', 'sshd', 'docker']
@@ -116,6 +115,82 @@ def start_shim(pc, st):
         return None
 
 
+# --- обратные порты каналов: диапазон и лимит сессий ПК из настроек сервера ---
+RPORT_DEFAULTS = {'rportFirst': 13000, 'rportCount': 7000, 'maxPerPC': 1}
+
+
+def rport_settings():
+    """settings.json в каталоге состояния (необязателен): rportFirst, rportCount, maxPerPC. Ошибочные значения -> по умолчанию."""
+    cfg = dict(RPORT_DEFAULTS)
+    try:
+        with open(os.path.join(STATE, 'settings.json')) as f:
+            raw = json.load(f)
+        for k in RPORT_DEFAULTS:
+            if isinstance(raw.get(k), int) and not isinstance(raw.get(k), bool) and raw[k] > 0:
+                cfg[k] = raw[k]
+    except (OSError, ValueError, AttributeError):
+        pass
+    if cfg['rportFirst'] + cfg['rportCount'] > 65536:
+        cfg['rportFirst'], cfg['rportCount'] = RPORT_DEFAULTS['rportFirst'], RPORT_DEFAULTS['rportCount']
+    return cfg
+
+
+def rport_pref(pc, cfg):
+    """Постоянный порт ПК: первый + crc32(имя) % число (то же считает клиент v3: hash/crc32 IEEE)."""
+    import zlib
+    return cfg['rportFirst'] + zlib.crc32(pc.encode()) % cfg['rportCount']
+
+
+def session_procs(pc):
+    """[(старт, pid, ppid)] процессов `ra-lab session --pc <pc>`, старые первыми. /proc, без внешних команд."""
+    rows = []
+    for d in glob.glob('/proc/[0-9]*'):
+        try:
+            with open(d + '/cmdline', 'rb') as f:
+                argv = f.read().decode(errors='replace').split('\0')
+            if 'session' not in argv or '--pc' not in argv or argv[argv.index('--pc') + 1:][:1] != [pc]:
+                continue
+            if not any(os.path.basename(x) in ('ra-lab', 'ra_lab.py') for x in argv[:3]):
+                continue
+            with open(d + '/stat') as f:
+                st = f.read().rsplit(')', 1)[1].split()
+            rows.append((int(st[19]), int(d.rsplit('/', 1)[1]), int(st[1])))
+        except (OSError, ValueError, IndexError):
+            continue
+    return sorted(rows)
+
+
+def evict_pc(pc, keep, skip=()):
+    """Закрыть старые сессии ПК, оставив `keep` самых новых (skip - свои pid). Вместе с ними закрывается их sshd (порт освобождается сразу,
+    а не после ClientAlive). Событие подключения, не таймер. -> число закрытых."""
+    rows = [r for r in session_procs(pc) if r[1] not in skip]
+    old = rows[:max(0, len(rows) - keep)]
+    for _, pid, ppid in old:
+        for target in (ppid, pid):
+            try:
+                with open('/proc/%d/comm' % target) as f:
+                    ok = target == pid or f.read().strip() == 'sshd'
+                if ok and target > 1:
+                    os.kill(target, 15)
+            except OSError:
+                pass
+    return len(old)
+
+
+def cmd_evict(a):
+    """Освободить старые сессии ПК и сообщить обратные порты: RALAB-RPORTS <первый> <число> <постоянный порт>"""
+    cfg = rport_settings()
+    n = evict_pc(a.pc, cfg['maxPerPC'] - 1, skip={os.getpid(), os.getppid()})
+    print('RALAB-RPORTS %d %d %d' % (cfg['rportFirst'], cfg['rportCount'], rport_pref(a.pc, cfg)))
+    print('ra-lab: ПК %s: закрыто старых сессий: %d (лимит на ПК %d)' % (a.pc, n, cfg['maxPerPC']), file=sys.stderr)
+    busy = {r['port'] for r in server_listeners()}
+    held = sum(1 for p in range(cfg['rportFirst'], cfg['rportFirst'] + cfg['rportCount']) if p in busy)
+    if held >= cfg['rportCount'] - 2:
+        print('ra-lab: ВНИМАНИЕ: обратных портов занято %d из %d (диапазон %d-%d); расширьте rportFirst/rportCount в %s/settings.json'
+              % (held, cfg['rportCount'], cfg['rportFirst'], cfg['rportFirst'] + cfg['rportCount'] - 1, STATE), file=sys.stderr)
+    return 0
+
+
 # --- session: проба 64 КиБ и канал ---
 def cmd_session(a):
     out, inp = sys.stdout.buffer, sys.stdin.buffer
@@ -132,6 +207,7 @@ def cmd_session(a):
     token = inp.readline().strip().decode()
     st = {'port': a.port, 'token': token, 'version': a.version, 'rollback': a.rollback or '', 'pid': os.getpid()}
     write_state(a.pc, st)
+    evict_pc(a.pc, rport_settings()['maxPerPC'] - 1, skip={os.getpid(), os.getppid()})  # страховка для клиентов без evict: новая вытесняет старую
     try:
         code = call(st, 'GET', '/status', timeout=20)[0]
     except SystemExit:
@@ -864,6 +940,7 @@ def main():
         p.set_defaults(fn=fn)
     P = lambda *n, **k: (n, k)
     add('session', cmd_session, P('--pc', dest='pc', required=True), P('--nonce', required=True), P('--port', type=int, required=True), P('--version', required=True), P('--rollback'))
+    add('evict', cmd_evict, P('--pc', dest='pc', required=True))
     add('wait-up', cmd_wait_up, P('--deadline', type=int, default=90))
     add('status', cmd_status)
     add('log', cmd_log, P('-n', type=int, default=200))
