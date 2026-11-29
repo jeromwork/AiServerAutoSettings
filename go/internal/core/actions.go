@@ -7,12 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"time"
 
 	"remoteagents/internal/api"
@@ -232,6 +230,7 @@ func (c *core) ConfigApply(ctx context.Context, data []byte, password string) er
 		return fail(err)
 	}
 	c.log.Info("core: config-applied", "gen", gen)
+	c.markHappierOpen()
 	c.publishApply("restarting", "Конфиг записан, перезапускаю программу и проверяю связь с сервером...")
 	c.publishTrial()
 	c.requestQuit(api.ExitRestart, nil)
@@ -603,14 +602,6 @@ func (c *core) VPN(mode string) error {
 	c.persistWG.Add(1)
 	go func() { defer c.persistWG.Done(); _ = c.persistVPNMode(mode, mode == "off") }()
 	return nil
-}
-
-func (c *core) HappierURL() (string, error) {
-	if c.cfg == nil || c.cfg.Happier.LocalWeb == nil || !c.cfg.Happier.LocalWeb.Enabled {
-		return "", api.ErrNotSupported
-	}
-	u := url.URL{Scheme: "http", Host: "localhost:" + strconv.Itoa(c.cfg.Happier.LocalWeb.Port)}
-	return u.String(), nil
 }
 
 func (c *core) LogTail(n int) []string { return c.jr.Tail(n) }

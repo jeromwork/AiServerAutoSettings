@@ -99,7 +99,10 @@ type TunCfg struct {
 	Enabled bool
 	Address string
 }
-type HappierCfg struct{ LocalWeb *LocalWeb }
+type HappierCfg struct {
+	LocalWeb  *LocalWeb
+	KeySecret string // имя секрета (paths.secrets) с ключом аккаунта Happier; сам ключ в модель не копируется
+}
 type LocalWeb struct {
 	Enabled          bool
 	Port, ServerPort int

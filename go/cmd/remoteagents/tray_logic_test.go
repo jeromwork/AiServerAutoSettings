@@ -10,31 +10,32 @@ import (
 func TestClickTarget(t *testing.T) {
 	page := "http://127.0.0.1:9/?t=x"
 	cases := []struct {
-		lw   *api.LocalWeb
-		want string
+		lw      *api.LocalWeb
+		happier bool
+		target  string
 	}{
-		{nil, page},
-		{&api.LocalWeb{Enabled: false, Port: 5000}, page},
-		{&api.LocalWeb{Enabled: true}, defaultHappierURL},
-		{&api.LocalWeb{Enabled: true, Port: 5000}, "http://127.0.0.1:5000"},
+		{nil, false, page},
+		{&api.LocalWeb{Enabled: false, Port: 5000}, false, page},
+		{&api.LocalWeb{Enabled: true}, true, ""},
+		{&api.LocalWeb{Enabled: true, Port: 5000}, true, ""},
 	}
 	for i, c := range cases {
-		if got := clickTarget(c.lw, page); got != c.want {
-			t.Errorf("%d: %q, ждали %q", i, got, c.want)
+		if h, got := clickTarget(c.lw, page); h != c.happier || got != c.target {
+			t.Errorf("%d: %v %q", i, h, got)
 		}
 	}
 }
 
 func TestMenuView(t *testing.T) {
-	v := buildMenuView(false, "", "", "")
+	v := buildMenuView(false, false, "", "")
 	if v.Page.Enabled || v.VPN.Enabled || v.Pause.Enabled || v.Disk.Enabled || v.Happier.Enabled || v.Disk.Tip == "" {
 		t.Fatalf("без ядра всё серое, с причиной: %+v", v)
 	}
-	v = buildMenuView(true, defaultHappierURL, "ok", "auto")
+	v = buildMenuView(true, true, "ok", "auto")
 	if !v.Happier.Enabled || !v.Page.Enabled || !v.Disk.Enabled || !v.VPN.Enabled || !v.VPNOn {
 		t.Fatalf("всё доступно: %+v", v)
 	}
-	v = buildMenuView(true, "", "", "off")
+	v = buildMenuView(true, false, "", "off")
 	if v.Happier.Enabled || v.Disk.Enabled || v.VPNOn || !v.VPN.Enabled || v.Happier.Tip == "" {
 		t.Fatalf("нет Happier и Диска, VPN выключен: %+v", v)
 	}

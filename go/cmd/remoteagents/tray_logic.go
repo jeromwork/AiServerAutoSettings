@@ -1,34 +1,21 @@
 package main
 
 import (
-	"fmt"
-
 	"remoteagents/internal/api"
 	"remoteagents/internal/core"
 )
 
 // Чистая логика значка в трее (без обращения к ОС): выбор адреса для клика, состояние пунктов меню, «одно уведомление на тревогу».
 
-// defaultHappierURL — адрес Happier на этом компьютере, если в конфиге порт не указан.
-const defaultHappierURL = "http://127.0.0.1:47831"
+// happierConfigured — Happier включён в конфиге (happier.localWeb). Сам адрес (с ключом входа) собирает только ядро: core.BuildHappierURL.
+func happierConfigured(lw *api.LocalWeb) bool { return lw != nil && lw.Enabled }
 
-// happierURL — адрес Happier из конфига (happier.localWeb); "" — Happier в конфиге нет или выключен.
-func happierURL(lw *api.LocalWeb) string {
-	if lw == nil || !lw.Enabled {
-		return ""
+// clickTarget — что делает клик по значку: открыть Happier (через ядро, с проверкой), а если его нет — страницу состояния.
+func clickTarget(lw *api.LocalWeb, page string) (happier bool, target string) {
+	if happierConfigured(lw) {
+		return true, ""
 	}
-	if lw.Port > 0 {
-		return fmt.Sprintf("http://127.0.0.1:%d", lw.Port)
-	}
-	return defaultHappierURL
-}
-
-// clickTarget — что открывает клик по значку: Happier, а если его нет — страницу состояния.
-func clickTarget(lw *api.LocalWeb, page string) string {
-	if u := happierURL(lw); u != "" {
-		return u
-	}
-	return page
+	return false, page
 }
 
 // menuItemView — вид пункта меню: доступен ли, а если нет — почему (подсказка).
@@ -42,9 +29,9 @@ type menuView struct {
 	VPNOn                           bool
 }
 
-// buildMenuView решает, какие пункты доступны. coreUp — ядро отвечает; happier — адрес Happier ("" — нет);
+// buildMenuView решает, какие пункты доступны. coreUp — ядро отвечает; happier — Happier есть в конфиге;
 // diskState — состояние Диска ("" — Диск не настроен); vpnMode — режим VPN из ядра ("" — неизвестен).
-func buildMenuView(coreUp bool, happier, diskState, vpnMode string) menuView {
+func buildMenuView(coreUp, happier bool, diskState, vpnMode string) menuView {
 	v := menuView{
 		Happier: menuItemView{true, "Открыть Happier в браузере"},
 		Page:    menuItemView{coreUp, "Открыть страницу состояния и настроек"},
@@ -53,7 +40,7 @@ func buildMenuView(coreUp bool, happier, diskState, vpnMode string) menuView {
 		Pause:   menuItemView{true, "Приостановить или продолжить работу"},
 		VPNOn:   vpnMode != "" && vpnMode != "off",
 	}
-	if happier == "" {
+	if !happier {
 		v.Happier = menuItemView{false, "Happier не настроен в конфиге"}
 	}
 	if !coreUp {

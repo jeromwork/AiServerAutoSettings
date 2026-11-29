@@ -462,7 +462,7 @@ $("btn-exit").onclick = function() {
 };
 $("btn-happier").onclick = function() {
   var m = $("hmsg"), btn = this;
-  m.className = ""; m.textContent = "Запрос адреса Happier...";
+  m.className = ""; m.textContent = "Проверяю Happier...";
   var win = window.open("about:blank", "_blank");
   if (win) win.opener = null;
   busy(btn, get("/api/happier")).then(function(r) {
@@ -484,7 +484,7 @@ $("btn-happier").onclick = function() {
     } else {
       m.className = "err";
       if (win) win.close();
-      m.textContent = "Happier недоступен: " + (r.error || "ошибка");
+      m.textContent = r.error || "Happier недоступен";
     }
   }).catch(function() { if (win) win.close(); });
 };

@@ -466,6 +466,18 @@ func (c *checker) validateRest(root obj) {
 	}
 	if v, ok := root["happier"]; ok {
 		if m, ok := c.object(v, "happier"); ok {
+			if kv, has := m["key"]; has {
+				if km, ok := c.object(kv, "happier.key"); ok {
+					n, isS := km["secret"].(string)
+					pathsM, _ := root["paths"].(obj)
+					sm, _ := pathsM["secrets"].(obj)
+					if !isS || !nameRe.MatchString(n) {
+						c.schema("happier.key.secret", "must be a secret name")
+					} else if _, has := sm[n]; !has {
+						c.add("semantic", "happier-key", "happier.key.secret", "secret is not defined in paths.secrets")
+					}
+				}
+			}
 			if lw, has := m["localWeb"]; has {
 				if lm, ok := c.object(lw, "happier.localWeb"); ok {
 					c.optBool(lm, "enabled", "happier.localWeb.enabled")
@@ -706,6 +718,9 @@ func normalize(root obj, data []byte) *api.Config {
 		c.Tun.Address = a
 	}
 	if h, ok := root["happier"].(obj); ok {
+		if km, ok := h["key"].(obj); ok {
+			c.Happier.KeySecret = strOf(km["secret"])
+		}
 		if lw, ok := h["localWeb"].(obj); ok {
 			c.Happier.LocalWeb = &api.LocalWeb{Enabled: boolOf(lw, "enabled", false), Port: intOf(lw["port"], 0), ServerPort: intOf(lw["serverPort"], 0)}
 		}
