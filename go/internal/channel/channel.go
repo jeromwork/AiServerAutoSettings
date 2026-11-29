@@ -609,6 +609,7 @@ func (c *chn) pickPath(ctx context.Context, first bool) (string, string) {
 	case <-c.sb.Ready():
 		c.log.Info("sb-ready", "waited_ms", time.Since(t0).Milliseconds())
 		return "chan", c.sb.ChanAddr()
+	// timer-ok: A дедлайн ожидания события Ready sing-box
 	case <-time.After(sbWait):
 		c.log.Warn("fallback-ssh-direct", "waited_ms", time.Since(t0).Milliseconds(), "why", "sing-box не стал Ready за отведённое время")
 		return "ssh-direct", direct
@@ -863,6 +864,7 @@ func (c *chn) establish(ctx context.Context, path string, cl *ssh.Client, ac *ac
 			c.log.Warn("handshake-fail", "via", path, "err", err.Error())
 			return fail(err)
 		}
+	// timer-ok: A дедлайн подъёма сессии
 	case <-time.After(upTimeout):
 		c.log.Warn("handshake-fail", "via", path, "err", "timeout")
 		return fail(errors.New("handshake: timeout"))

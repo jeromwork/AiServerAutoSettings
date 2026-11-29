@@ -636,6 +636,7 @@ func (s *box) Stop(ctx context.Context) error {
 	}
 	live := s.live
 	s.control.Unlock()
+	// timer-ok: A захват блокировки с дедлайном ctx (TryLock), не таймер работы
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for !s.mu.TryLock() {
@@ -669,6 +670,7 @@ func (s *box) remove(path string) error {
 
 // lockState includes contention in the caller's deadline without a waiting goroutine.
 func (s *box) lockState(ctx context.Context) error {
+	// timer-ok: A захват блокировки с дедлайном ctx (TryLock), не таймер работы
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {

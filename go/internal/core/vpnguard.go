@@ -524,6 +524,7 @@ func (g *tunGuard) waitVPNReady(ctx context.Context) bool {
 	if rdy == nil {
 		return true
 	}
+	// timer-ok: A дедлайн замера мостов
 	t := time.NewTimer(vpnBridgeWait)
 	defer t.Stop()
 	select {

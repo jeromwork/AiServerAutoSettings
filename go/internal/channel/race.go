@@ -252,6 +252,7 @@ func (c *chn) race(ctx context.Context, r pathRacer, order []string) (*ssh.Clien
 	for i := 0; i < raceFirstBatch && i < len(order) && inflight < raceMaxInflight; i++ {
 		launch()
 	}
+	// timer-ok: B разнос стартов гонки сразу после события
 	timer := time.NewTimer(raceStagger)
 	defer timer.Stop()
 	for {
