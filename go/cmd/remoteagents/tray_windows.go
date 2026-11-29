@@ -39,7 +39,8 @@ type tray struct {
 
 	pause    *systray.MenuItem
 	diskItem *systray.MenuItem
-	disk     string // последнее состояние Диска (для всплывающего сообщения при переходе в error)
+	vpnNote  core.VPNNotice // одно всплывающее сообщение на переход состояния VPN (сбой сервера)
+	disk     string         // последнее состояние Диска (для всплывающего сообщения при переходе в error)
 }
 
 var theTray *tray
@@ -247,6 +248,13 @@ func (t *tray) event(kind string, data []byte) {
 		var m struct{ State, Text, Why string }
 		if json.Unmarshal(data, &m) == nil {
 			t.diskEvent(m.State, m.Text, m.Why)
+		}
+	case "vpn":
+		var m struct{ Banner struct{ Kind string } }
+		if json.Unmarshal(data, &m) == nil {
+			if text, fire := t.vpnNote.Update(m.Banner.Kind); fire {
+				go balloon("VPN RemoteAgents", text)
+			}
 		}
 	case "pause":
 		var m struct {

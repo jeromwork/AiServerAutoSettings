@@ -55,10 +55,10 @@ func TestRenderVPNNoLock(t *testing.T) {
 	}
 }
 
-// Галочка: strict_route, нет прямых исключений РФ/доменов, приватные и процессы канала остаются напрямую (канал и страница 127.0.0.1 живы).
+// Галочка: strict_route, прямые исключения РФ/доменов остаются, приватные и процессы канала остаются напрямую (канал и страница 127.0.0.1 живы).
 func TestRenderVPNLock(t *testing.T) {
 	v, raw := renderVPNOut(t, vpnRC(true, false, ""))
-	if v.Inbounds[0]["strict_route"] != true || strings.Contains(raw, "geoip-ru") || strings.Contains(raw, "example.ru") {
+	if v.Inbounds[0]["strict_route"] != true || !strings.Contains(raw, "geoip-ru") || !strings.Contains(raw, "example.ru") {
 		t.Fatalf("галочка: %s", raw)
 	}
 	if !strings.Contains(raw, `"ip_is_private":true`) || !strings.Contains(raw, "ra-lab") || !strings.Contains(raw, "127.0.0.0/8") || !strings.Contains(raw, "203.0.113.7/32") {
@@ -188,5 +188,29 @@ func TestRenderVPNUrltestNoTimeout(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("vpn-out не найден")
+	}
+}
+
+// Галочка + перекрытие: исключения РФ/доменов стоят ДО reject и идут напрямую; reject — последнее правило и только для остального трафика TUN.
+func TestRenderVPNBlockedKeepsDirectExceptions(t *testing.T) {
+	v, raw := renderVPNOut(t, vpnRC(true, true, ""))
+	di, gi, ri := -1, -1, -1
+	for i, r := range v.Route.Rules {
+		if r["domain_suffix"] != nil && r["outbound"] == "vpn-direct" {
+			di = i
+		}
+		if r["rule_set"] != nil && r["outbound"] == "vpn-direct" {
+			gi = i
+		}
+		if r["action"] == "reject" {
+			ri = i
+		}
+	}
+	if di < 0 || gi < 0 || ri < 0 || di > ri || gi > ri || ri != len(v.Route.Rules)-1 {
+		t.Fatalf("direct=%d geoip=%d reject=%d: %s", di, gi, ri, raw)
+	}
+	// reject только по inbound TUN, без условий, отклоняющих direct-трафик.
+	if v.Route.Rules[ri]["inbound"] == nil || v.Route.Rules[ri]["outbound"] != nil {
+		t.Fatalf("reject: %s", raw)
 	}
 }
