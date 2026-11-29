@@ -94,6 +94,9 @@ func (g *tunGuard) statusLocked() map[string]any {
 	if g.c.cfg != nil && g.c.cfg.VPN.DNSViaServer {
 		st["dns"] = true
 	}
+	if k := vpnBannerKind(g.mode, g.vpnState, g.lock()); k != "" {
+		st["banner"] = map[string]any{"kind": k, "text": VPNBannerText(k)}
+	}
 	if g.lock() {
 		st["lock"] = true
 		st["blocked"] = g.blocked.Load()
@@ -749,4 +752,55 @@ func (c *core) startTunGuard(ctx context.Context) {
 		return
 	}
 	go g.reconcile(ctx, "start") // по конфигу; по умолчанию (vpn off, lan пуст) ничего не включается
+}
+
+// Виды баннера/уведомления о сбое сервера.
+const (
+	BannerBlocked = "blocked" // галочка «только наш адрес» + сервер недоступен: интернет перекрыт
+	BannerDirect  = "direct"  // без галочки: fail-open, интернет идёт напрямую
+)
+
+// vpnBannerKind — какой баннер показывать по состоянию сторожа ("" — никакого; VPN выключен/работает/чужой VPN/ошибка — без баннера).
+func vpnBannerKind(mode, state string, lock bool) string {
+	if mode == "off" {
+		return ""
+	}
+	switch {
+	case state == "blocked" && lock:
+		return BannerBlocked
+	case state == "failopen":
+		return BannerDirect
+	}
+	return ""
+}
+
+// VPNBannerText — текст баннера и всплывающего сообщения.
+func VPNBannerText(kind string) string {
+	switch kind {
+	case BannerBlocked:
+		return "Включено «только через наш адрес», сервер недоступен — интернет перекрыт"
+	case BannerDirect:
+		return "Сервер недоступен — интернет идёт напрямую, не через наш адрес"
+	}
+	return ""
+}
+
+// VPNNotice — одноразовые уведомления по переходам баннера: Update(kind) вернёт текст только при смене вида на непустой
+// (повторы того же вида и возврат в "" молчат; после "" тот же вид снова даст уведомление).
+type VPNNotice struct {
+	mu   sync.Mutex
+	last string
+}
+
+func (n *VPNNotice) Update(kind string) (text string, fire bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if kind == n.last {
+		return "", false
+	}
+	n.last = kind
+	if kind == "" {
+		return "", false
+	}
+	return VPNBannerText(kind), true
 }

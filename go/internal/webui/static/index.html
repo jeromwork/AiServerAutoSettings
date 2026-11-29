@@ -19,6 +19,7 @@ pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; word-break: brea
 </style>
 </head>
 <body>
+<div id="vpn-banner" style="display:none;position:sticky;top:0;z-index:50;padding:10px 14px;margin-bottom:8px;color:#fff;font-weight:bold"><span id="vpn-banner-t"></span> <button id="vpn-banner-btn" type="button" style="display:none">Отключить и выйти напрямую</button></div>
 <h1>RemoteAgents &middot; <span id="ver">3.0</span></h1>
 <div id="pcl"></div>
 
@@ -82,7 +83,7 @@ pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; word-break: brea
   <label><input type="radio" name="vpnmode" value="off"> Выключен</label>
   <label><input type="radio" name="vpnmode" value="auto"> Авто</label>
   <label><input type="radio" name="vpnmode" value="only"> Только наш</label>
-  <label><input type="checkbox" id="vpn-lock"> Выход только через наш адрес (при сбое интернет перекрывается, а не открывается)</label>
+  <label><input type="checkbox" id="vpn-lock"> Выход только через наш адрес (кроме «напрямую»/РФ; при сбое — перекрыть, а не открыть)</label>
   <label><input type="checkbox" id="vpn-dns"> DNS через наш сервер (имена сайтов спрашиваются через туннель, а не у провайдера)</label>
   <div id="vpn-block" class="err" style="display:none"><b id="vpn-block-t"></b>
     <button id="vpn-unlock" type="button">Снять галочку</button> <button id="vpn-stop" type="button">Выключить VPN</button></div>
@@ -480,7 +481,22 @@ function onApply(a) {
 var VPNMODE = {off: "выключен", auto: "авто", only: "только наш"};
 var VPNST = {blocked: "интернет перекрыт", off: "выключен", up: "работает", failopen: "не работает, сеть открыта напрямую", foreign: "работает другой VPN", error: "ошибка"};
 
+function onBanner(b) {
+  var el = document.getElementById("vpn-banner"), btn = document.getElementById("vpn-banner-btn");
+  if (!b || !b.kind) { el.style.display = "none"; return; }
+  document.getElementById("vpn-banner-t").textContent = b.text || "";
+  el.style.background = b.kind === "blocked" ? "#b00020" : "#b26a00";
+  btn.style.display = b.kind === "blocked" ? "" : "none";
+  el.style.display = "";
+}
+document.getElementById("vpn-banner-btn").onclick = function() {
+  var c = document.getElementById("vpn-lock");
+  c.checked = false;
+  c.onchange();
+};
+
 function onVPN(v) {
+  onBanner(v.banner);
   var r = document.querySelectorAll("input[name=vpnmode]");
   for (var i = 0; i < r.length; i++) r[i].checked = r[i].value === v.mode;
   var h = "Режим: <b>" + esc(VPNMODE[v.mode] || v.mode || "—") + "</b>, состояние: <b>" + esc(VPNST[v.state] || v.state || "—") + "</b>";

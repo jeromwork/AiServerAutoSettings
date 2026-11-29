@@ -388,10 +388,10 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 			m{"port": 53, "action": "hijack-dns"})
 	}
 	rules = append(rules, m{"ip_is_private": true, "outbound": "vpn-direct"})
-	lock := rc.Cfg.VPN.LockExit // «выход только через наш адрес»: никаких прямых исключений (РФ, домены), strict_route
+	lock := rc.Cfg.VPN.LockExit // «выход только через наш адрес»: strict_route и перекрытие при сбое; прямые исключения (РФ, домены) остаются
 	var suffixes []string
 	for _, d := range rc.Cfg.VPN.Direct.Domains {
-		if !lock && strings.Trim(d, ". ") != "" {
+		if strings.Trim(d, ". ") != "" {
 			suffixes = append(suffixes, vpnIDNA(d))
 		}
 	}
@@ -407,14 +407,14 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	default:
 		route["auto_detect_interface"] = true
 	}
-	if !lock && rc.GeoIPPath != "" && vpnGeoIP(rc.Cfg.VPN.Direct.GeoIP) {
+	if rc.GeoIPPath != "" && vpnGeoIP(rc.Cfg.VPN.Direct.GeoIP) {
 		if st, err := os.Stat(rc.GeoIPPath); err == nil && st.Mode().IsRegular() {
 			rules = append(rules, m{"rule_set": []string{"geoip-ru"}, "outbound": "vpn-direct"})
 			route["rule_set"] = []m{{"type": "local", "tag": "geoip-ru", "format": "binary", "path": rc.GeoIPPath}}
 		}
 	}
 	if lock && rc.VPNBlock {
-		// Перекрыто: свой процесс программы ходит через vpn-out (проверка «вышли ли мы через наш адрес» — это и есть выход из перекрытия),
+		// Перекрыто (прямые исключения РФ/домены выше остаются и идут напрямую, отклоняется только то, что ушло бы в vpn-out): свой процесс программы ходит через vpn-out (проверка «вышли ли мы через наш адрес» — это и есть выход из перекрытия),
 		// остальное отклоняется. Исключения выше (приватные сети, процессы канала/Лаборатории) остаются: канал и страница 127.0.0.1 живы.
 		if self := selfProcName(); self != "" {
 			rules = append(rules, m{"process_name": []string{self}, "outbound": "vpn-out"})
