@@ -505,7 +505,8 @@ func (c *core) startNetwork(ctx context.Context) {
 		go c.watchSysProxy(ctx) // событие реестра (Windows) → предупреждение о системном прокси
 	}
 	if c.getCh() != nil || !isNil(c.getVpnSb()) {
-		go c.watchNet(ctx) // события смены сети → перестроить выход sing-box (канал и VPN) и канал
+		go c.watchPower(ctx) // сон/пробуждение → канал (проверка сессии, потери вокруг сна не в счёт)
+		go c.watchNet(ctx)   // события смены сети → перестроить выход sing-box (канал и VPN) и канал
 	}
 
 	// 8. forward (поверх канала).

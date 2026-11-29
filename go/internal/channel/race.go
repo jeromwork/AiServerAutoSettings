@@ -125,6 +125,9 @@ func (c *chn) msSnapshot() map[string]int {
 func (c *chn) markBad(n string, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.powerGuard {
+		return // неудача рядом со сном — сеть ещё не поднялась, путь не виноват
+	}
 	if c.badUntil == nil {
 		c.badUntil, c.losses = map[string]time.Time{}, map[string][]time.Time{}
 	}

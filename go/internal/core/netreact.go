@@ -255,3 +255,20 @@ func (c *core) underlayOwn() {
 	}
 	c.underlay()
 }
+
+// watchPower — события сна/пробуждения ОС → канал (Suspend/Resume). Без опроса; канал платформы закрыт — выходим.
+func (c *core) watchPower(ctx context.Context) {
+	for e := range platform.WatchPower(ctx) {
+		ch := c.getCh()
+		switch e {
+		case platform.PowerSuspend:
+			if p, ok := ch.(interface{ Suspend() }); ok {
+				p.Suspend()
+			}
+		case platform.PowerResume:
+			if p, ok := ch.(interface{ Resume() }); ok {
+				p.Resume()
+			}
+		}
+	}
+}
