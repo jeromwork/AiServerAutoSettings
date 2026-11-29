@@ -74,6 +74,11 @@ func (c *core) Status() map[string]any {
 	if c.tun != nil {
 		m["vpn"] = c.tun.status()
 	}
+	if lp := c.lanProbe; lp != nil {
+		if st := lp.status(); len(st) > 0 {
+			m["lanForeign"] = st
+		}
+	}
 	if sp := c.sysProxyStatus(); sp != nil {
 		m["sysproxy"] = sp
 	}

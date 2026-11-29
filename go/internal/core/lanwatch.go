@@ -19,8 +19,9 @@ const lanDebounce = 2 * time.Second
 // после события сети пересчитывает Decide; изменился набор «наше» — apply (пересборка ЛВС), изменились уступленные части —
 // события lan-ceded / lan-restored в журнал.
 type lanWatch struct {
-	compute func() ([]netip.Prefix, []forward.Ceded) // живые маршруты → решение
-	apply   func(ctx context.Context)                // набор ours изменился
+	compute func() ([]netip.Prefix, []forward.Ceded)         // живые маршруты → решение
+	apply   func(ctx context.Context)                        // набор ours изменился
+	onCeded func(ctx context.Context, ceded []forward.Ceded) // после каждого пересчёта: что уступлено (проба «та же сеть»)
 	log     api.Logger
 
 	inited bool
@@ -59,6 +60,9 @@ func (w *lanWatch) check(ctx context.Context) {
 	w.ceded, w.ours, w.inited = cur, key, true
 	if changed {
 		w.apply(ctx)
+	}
+	if w.onCeded != nil {
+		w.onCeded(ctx, ceded)
 	}
 }
 

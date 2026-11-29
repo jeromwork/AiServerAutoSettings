@@ -288,5 +288,7 @@ func (c *core) watchLAN(ctx context.Context) {
 		compute: func() ([]netip.Prefix, []forward.Ceded) { return singbox.LANDecide(c.cfg, liveRoutes()) },
 		apply:   func(ctx context.Context) { c.tun.reconcile(ctx, "lan-routes") },
 	}
+	c.lanProbe = &lanProber{cfg: func() *api.Config { return c.cfg }, log: c.log, probe: realLANProbe, notify: c.lanProbeChanged}
+	w.onCeded = c.lanProbe.update
 	w.run(ctx, debounce(ctx, resilientWatch(ctx, c.log, platform.WatchNet, netWatchMaxClosed), lanDebounce))
 }

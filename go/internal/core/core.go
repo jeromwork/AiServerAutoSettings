@@ -64,6 +64,7 @@ type quitReq struct {
 type core struct {
 	geo         geoipState     // тревога geoip-missing и загрузка списков (geoip.go)
 	alerts      *AlertSet      // активные тревоги (alerts.go)
+	lanProbe    *lanProber     // проба «та же сеть» за чужим адаптером (lanprobe.go)
 	flt         faultCore      // имитация отказов (fault.go)
 	alertsDirty atomic.Bool    // набор изменился без оповещения (warn): всё равно опубликовать
 	persistWG   sync.WaitGroup // фоновые записи режима VPN (тесты ждут завершения до очистки TempDir)

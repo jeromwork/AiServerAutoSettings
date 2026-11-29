@@ -86,6 +86,7 @@ type GeoIPList struct {
 type LANCfg struct {
 	Name, Host, TestHost string
 	Port, TestPort       int
+	TestHostKeys         []string // отпечатки SSH-ключа testHost (SHA256:<base64>)
 	Share                LANShare
 }
 type LANShare struct {

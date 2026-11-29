@@ -429,6 +429,19 @@ func (c *checker) validateRest(root obj) {
 					c.schema("lan.testHost", "must be a string")
 				}
 			}
+			if v, has := m["testHostKeys"]; has {
+				l, isL := v.([]any)
+				if !isL || !allStrings(v) {
+					c.schema("lan.testHostKeys", "must be an array of strings")
+				} else {
+					for _, x := range l {
+						if !fingerprintRe.MatchString(x.(string)) {
+							c.schema("lan.testHostKeys", "must be SHA256:<base64> fingerprints")
+							break
+						}
+					}
+				}
+			}
 			if sh, has := m["share"]; has {
 				if sm, ok := c.object(sh, "lan.share"); ok {
 					c.optBool(sm, "enabled", "lan.share.enabled")
@@ -596,6 +609,9 @@ func boolOf(m obj, key string, def bool) bool {
 	return def
 }
 
+// fingerprintRe — отпечаток SSH-ключа как у ssh-keygen -lf: SHA256:<base64 без =>.
+var fingerprintRe = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+
 func strList(v any) []string {
 	arr, _ := v.([]any)
 	out := make([]string, 0, len(arr))
@@ -679,7 +695,7 @@ func normalize(root obj, data []byte) *api.Config {
 	}
 	for _, m := range maps(root["lan"]) {
 		l := api.LANCfg{Name: strOf(m["name"]), Host: strOf(m["host"]), TestHost: strOf(m["testHost"]),
-			Port: intOf(m["port"], 22), TestPort: intOf(m["testPort"], 0)}
+			Port: intOf(m["port"], 22), TestPort: intOf(m["testPort"], 0), TestHostKeys: strList(m["testHostKeys"])}
 		sh, _ := m["share"].(obj)
 		l.Share = api.LANShare{Enabled: boolOf(sh, "enabled", true), Subnets: strList(sh["subnets"]), Domains: strList(sh["domains"])}
 		c.LAN = append(c.LAN, l)

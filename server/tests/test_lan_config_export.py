@@ -1,6 +1,7 @@
 """LAN computer config export: public settings only, all IO in temporary paths."""
 import copy
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -92,6 +93,24 @@ class LanConfigExportTests(unittest.TestCase):
                 self.assertNotIn('forwards', row['share'])
             self.assertFalse(any(k.startswith('lan-') for k in exported['secrets']))
             self.assertEqual(json.loads(snapshot.read_text()), data, 'server snapshot must stay intact')
+
+    def test_test_host_keys_scanned_or_warned(self):
+        with tempfile.TemporaryDirectory(prefix='lan-hostkeys-') as directory:
+            env = Env(directory)
+            snapshot = Path(env.c['serverConfig'])
+            snapshot.write_text(json.dumps({'lan': networks()[:1]}))
+            exported, p = env.export()
+            self.assertNotIn('testHostKeys', exported['lan'][0])
+            self.assertIn('Предупреждение', p.stderr.decode())
+            key = Path(directory) / 'hostkey'
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+            fake = Path(directory) / 'fake-keyscan'
+            fake.write_text('#!/bin/sh\ncat ' + str(key) + '.pub\n'); fake.chmod(0o755)
+            expect = subprocess.run(['ssh-keygen', '-lf', str(key) + '.pub'], capture_output=True, check=True).stdout.decode().split()[1]
+            env.c['lanKeyscan'] = str(fake); env.write()
+            exported, p = env.export()
+            self.assertEqual(exported['lan'][0]['testHostKeys'], [expect])
+            self.assertNotIn('Предупреждение', p.stderr.decode())
 
     def test_legacy_crlf_share_defaults_and_export_does_not_mutate_source(self):
         with tempfile.TemporaryDirectory(prefix='lan-config-old-') as directory:
