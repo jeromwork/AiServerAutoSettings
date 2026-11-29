@@ -27,23 +27,26 @@ var (
 	badAfterFailTTL = 2 * time.Minute
 )
 
-// raceVerify — дешёвая настоящая проверка пути после рукопожатия: сессия и тривиальная команда на сервере (то же, чем начинает
-// establish: NewSession+exec). Заменяется в тестах. Серверные сессии ПК не трогает (claim делает только победитель).
+// raceVerify — дешёвая настоящая проверка пути после рукопожатия: глобальный запрос keepalive@openssh.com с ответом (его же шлёт
+// keepalive канала). Любой ответ (и OpenSSH, и Go x/crypto отвечают, пусть «нет») доказывает, что SSH-транспорт жив в обе стороны
+// до сервера, а не только баннер дошёл. Сессии/exec не используем: первая операция establish (cleanStale: pkill, затем session с
+// ra-lab) повторно небезопасна — снимает серверные сессии этого ПК. Ключи сервера (repo: server/remoteagents_config.py, строки
+// authorized_keys без command=/restrict; sshd только LoginGraceTime/MaxStartups/ClientAlive*) ограничений на exec не вводят, но
+// запрос от них и не зависит. Заменяется в тестах.
 var raceVerify = func(ctx context.Context, cl *ssh.Client) error {
-	sess, err := cl.NewSession()
-	if err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	go func() { done <- sess.Run("true") }()
+	vctx, cancel := context.WithTimeout(ctx, raceVerifyTimeout)
+	defer cancel()
+	res := make(chan error, 1)
+	go func() { _, _, err := cl.SendRequest("keepalive@openssh.com", true, nil); res <- err }()
 	select {
-	case err = <-done:
-	case <-ctx.Done():
-		err = ctx.Err()
+	case err := <-res:
+		return err
+	case <-vctx.Done():
+		return errors.New("сервер не ответил на запрос")
 	}
-	_ = sess.Close()
-	return err
 }
+
+var raceVerifyTimeout = 5 * time.Second
 
 // pathRacer — sing-box, у которого есть вход на каждый путь.
 type pathRacer interface {

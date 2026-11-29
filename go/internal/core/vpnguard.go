@@ -179,6 +179,9 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 	}
 	ifs, _ := c.plat.Interfaces()
 	wantVPN := false
+	if reason == "net-changed" || reason == "foreign-changed" {
+		g.exclReset(true) // сеть другая — прежний выбор мостов недействителен
+	}
 
 	// VPN
 	switch {

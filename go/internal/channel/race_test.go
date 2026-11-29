@@ -21,7 +21,7 @@ var realRaceVerify = raceVerify
 // Остальные тесты гонки используют заглушку SSH без сессий: настоящая проверка включается в своих тестах.
 func init() { raceVerify = func(context.Context, *ssh.Client) error { return nil } }
 
-// sshExecStub — SSH-сервер, принимающий сессию и exec (работающий путь); reject — только рукопожатие, сессии отклоняет.
+// sshExecStub — SSH-сервер, отвечающий на глобальные запросы (работающий путь); reject — только рукопожатие, на запросы молчит.
 func sshExecStub(t *testing.T, hk ssh.Signer, reject bool) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -43,25 +43,12 @@ func sshExecStub(t *testing.T, hk ssh.Signer, reject bool) string {
 				if err != nil {
 					return
 				}
-				go ssh.DiscardRequests(reqs)
+				if !reject {
+					go ssh.DiscardRequests(reqs) // Go-сервер отвечает «нет» на неизвестный запрос — это и есть ответ
+				}
 				go func() {
 					for nc := range chans {
-						if reject {
-							_ = nc.Reject(ssh.Prohibited, "нет сессий")
-							continue
-						}
-						ch, rq, _ := nc.Accept()
-						go func() {
-							for r := range rq {
-								if r.Type == "exec" {
-									_ = r.Reply(true, nil)
-									_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
-									_ = ch.Close()
-									continue
-								}
-								_ = r.Reply(false, nil)
-							}
-						}()
+						_ = nc.Reject(ssh.Prohibited, "test")
 					}
 				}()
 				_ = conn.Wait()
@@ -71,9 +58,11 @@ func sshExecStub(t *testing.T, hk ssh.Signer, reject bool) string {
 	return l.Addr().String()
 }
 
-// Рукопожатие прошло, а сессия на сервере не работает — путь не победитель; гонка продолжается и берёт рабочий.
+// Рукопожатие прошло, а сервер не отвечает на запросы — путь не победитель; гонка продолжается и берёт рабочий.
 func TestRaceHandshakeOKButSessionFailsIsNotWinner(t *testing.T) {
 	raceVerify = realRaceVerify
+	defer func(d time.Duration) { raceVerifyTimeout = d }(raceVerifyTimeout)
+	raceVerifyTimeout = 300 * time.Millisecond
 	defer func() { raceVerify = func(context.Context, *ssh.Client) error { return nil } }()
 	good := newSigner(t)
 	sb := &raceSB{paddr: map[string]string{"half": sshExecStub(t, good, true), "full": sshExecStub(t, good, false)}}

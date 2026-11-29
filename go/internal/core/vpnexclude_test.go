@@ -45,3 +45,22 @@ func TestExcludeBridgeOnBadExit(t *testing.T) {
 		t.Fatalf("после исчерпания список сброшен: %v", g.excluded())
 	}
 }
+
+// Смена сети сбрасывает исключённые мосты.
+func TestExcludeResetOnNetChange(t *testing.T) {
+	sb := &nowSb{now: "a", all: []string{"a", "b"}}
+	sb.eff.VPN = true
+	c := &core{log: &fake.Logger{}, plat: &fvPlat{}, vsb: sb, cfg: &api.Config{}}
+	c.tun = &tunGuard{c: c, mode: "auto", vpnState: "up", lanState: "off", inst: "testinst"}
+	g := c.tun
+	g.mu.Lock()
+	g.excludeBridgeLocked(context.Background(), "x")
+	g.mu.Unlock()
+	if len(g.excluded()) != 1 {
+		t.Fatal("не исключён")
+	}
+	g.reconcile(context.Background(), "net-changed")
+	if len(g.excluded()) != 0 {
+		t.Fatalf("после смены сети: %v", g.excluded())
+	}
+}
