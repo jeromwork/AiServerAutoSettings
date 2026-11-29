@@ -241,6 +241,7 @@ func (u *UI) registerHandlers(mux *http.ServeMux) {
 	mux.HandleFunc("/api/vpn", u.handleVPN)
 	mux.HandleFunc("/api/vpn/check", u.handleVPNCheck)
 	mux.HandleFunc("/api/vpn/lock", u.handleVPNLock)
+	mux.HandleFunc("/api/vpn/dns", u.handleVPNDNS)
 	mux.HandleFunc("/api/vpn/off", u.handleVPNOff)
 	mux.HandleFunc("/api/disk/open", u.handleDiskOpen)
 	mux.HandleFunc("/revert", u.handleConfigRevert)
@@ -562,6 +563,31 @@ func (u *UI) handleVPNLock(w http.ResponseWriter, req *http.Request) {
 	}
 	ctx := context.WithoutCancel(req.Context())
 	if err := callTimeout(configCallTimeout, "смена галочки «выход только через наш адрес»", func() error { return u.act.ConfigSetVPNLock(ctx, on == "1") }); err != nil {
+		replyJSON(w, http.StatusOK, map[string]any{"ok": false, "problems": []string{err.Error()}})
+		return
+	}
+	replyJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleVPNDNS — POST /api/vpn/dns on=1|0: галочка «DNS через наш сервер» (vpn.dnsViaServer в сохранённом конфиге).
+func (u *UI) handleVPNDNS(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !u.checkAuth(w, req) {
+		return
+	}
+	if !parseForm(w, req) {
+		return
+	}
+	on := req.PostFormValue("on")
+	if on != "0" && on != "1" {
+		replyJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "on должен быть 0 или 1"})
+		return
+	}
+	ctx := context.WithoutCancel(req.Context())
+	if err := callTimeout(configCallTimeout, "смена галочки «DNS через наш сервер»", func() error { return u.act.ConfigSetVPNDNS(ctx, on == "1") }); err != nil {
 		replyJSON(w, http.StatusOK, map[string]any{"ok": false, "problems": []string{err.Error()}})
 		return
 	}

@@ -68,6 +68,9 @@ func (a *Actions) ConfigSetVPN(ctx context.Context, mode string) error {
 func (a *Actions) ConfigSetVPNLock(ctx context.Context, on bool) error {
 	return api.ErrNotSupported
 }
+func (a *Actions) ConfigSetVPNDNS(ctx context.Context, on bool) error {
+	return api.ErrNotSupported
+}
 func (a *Actions) CheckExit(ctx context.Context) (map[string]any, error) {
 	return nil, api.ErrNotSupported
 }

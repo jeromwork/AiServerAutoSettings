@@ -59,6 +59,8 @@ type VPNCfg struct {
 	ExitIPs []string
 	// LockExit — галочка «выход только через наш адрес» (vpn.lockExit): strict_route, без прямых исключений РФ, при сбое — перекрытие, а не fail-open.
 	LockExit bool
+	// DNSViaServer — галочка «DNS через наш сервер» (vpn.dnsViaServer): sing-box VPN сам отвечает на DNS из TUN (hijack-dns) и спрашивает 8.8.8.8 по DoH через vpn-out. Не зависит от LockExit.
+	DNSViaServer bool
 	// Nodes — собственные узлы VPN (vpn.nodes): имя → расшифрованный outbound sing-box (JSON с полем type). Работают без paths/server.
 	Nodes map[string]json.RawMessage
 }

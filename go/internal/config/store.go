@@ -590,6 +590,11 @@ func SetVPNLock(p api.Paths, on bool, log api.Logger) (string, error) {
 	return setVPNField(p, "lockExit", on, log)
 }
 
+// SetVPNDNS меняет только vpn.dnsViaServer («DNS через наш сервер») и применяет тем же путём.
+func SetVPNDNS(p api.Paths, on bool, log api.Logger) (string, error) {
+	return setVPNField(p, "dnsViaServer", on, log)
+}
+
 func setVPNField(p api.Paths, field string, val any, log api.Logger) (string, error) {
 	if log == nil {
 		log = nopLog{}

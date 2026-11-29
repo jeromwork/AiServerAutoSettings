@@ -321,6 +321,46 @@ func (c *core) ConfigSetVPNLock(ctx context.Context, on bool) error {
 	return nil
 }
 
+// ConfigSetVPNDNS: меняет только vpn.dnsViaServer («DNS через наш сервер») и применяет на ходу: конфиг VPN перерисовывается и процесс
+// перезапускается (событие, не таймер). Пробного окна нет: галочка не перекрывает интернет и снимается тем же способом.
+func (c *core) ConfigSetVPNDNS(ctx context.Context, on bool) error {
+	c.publishApply("applying", "Меняю галочку «DNS через наш сервер» в конфиге...")
+	fail := func(err error) error {
+		text := c.explainApplyErr(err)
+		c.log.Warn("core: config-vpn-dns-failed", "text", text)
+		c.publishApply("error", text)
+		return errors.New(text)
+	}
+	if c.f.Mode.Safe {
+		return fail(api.ErrSafe)
+	}
+	unlock, err := c.lockOp()
+	if err != nil {
+		return fail(err)
+	}
+	defer unlock()
+	gen, err := config.SetVPNDNS(c.p, on, c.log)
+	if err != nil {
+		return fail(err)
+	}
+	c.log.Info("core: config-vpn-dns-applied", "gen", gen, "dns", on)
+	if err := c.adoptVPNConfig(ctx, true); err != nil {
+		return fail(err)
+	}
+	if g := c.tun; g != nil && c.cfg != nil {
+		g.mu.Lock()
+		if vsb := c.getVpnSb(); !isNil(vsb) && vsb.Effective().VPN {
+			if err := g.restartVPN(context.WithoutCancel(ctx)); err != nil {
+				c.log.Warn("core: config-vpn-dns-restart", "err", err.Error())
+			}
+		}
+		g.event("vpn.dns", "on", on)
+		g.mu.Unlock()
+	}
+	c.publishApply("ready", "Галочка «DNS через наш сервер» изменена и сохранена в конфиге.")
+	return nil
+}
+
 // adoptVPNConfig: после записи нового поколения (меняется только vpn.mode/lockExit) принимает его без перезапуска:
 // в памяти обновляются gen и vpn-поля конфига. confirm — изменение безопасное (выключение): поколение подтверждается сразу;
 // иначе пробное окно остаётся открытым: подтверждает проверка выхода (confirmLiveTrial), по сроку — откат на ходу (expireLiveTrial).
@@ -334,10 +374,10 @@ func (c *core) adoptVPNConfig(ctx context.Context, confirm bool) error {
 	if c.cfg != nil {
 		if g := c.tun; g != nil {
 			g.mu.Lock()
-			c.cfg.VPN.Mode, c.cfg.VPN.LockExit = cfg.VPN.Mode, cfg.VPN.LockExit
+			c.cfg.VPN.Mode, c.cfg.VPN.LockExit, c.cfg.VPN.DNSViaServer = cfg.VPN.Mode, cfg.VPN.LockExit, cfg.VPN.DNSViaServer
 			g.mu.Unlock()
 		} else {
-			c.cfg.VPN.Mode, c.cfg.VPN.LockExit = cfg.VPN.Mode, cfg.VPN.LockExit
+			c.cfg.VPN.Mode, c.cfg.VPN.LockExit, c.cfg.VPN.DNSViaServer = cfg.VPN.Mode, cfg.VPN.LockExit, cfg.VPN.DNSViaServer
 		}
 	}
 	ptr, e := config.ReadPointers(c.p)
@@ -429,7 +469,7 @@ func (c *core) expireLiveTrial(now time.Time) {
 	if c.cfg != nil && c.tun != nil {
 		g := c.tun
 		g.mu.Lock()
-		c.cfg.VPN.Mode, c.cfg.VPN.LockExit = cfg.VPN.Mode, cfg.VPN.LockExit
+		c.cfg.VPN.Mode, c.cfg.VPN.LockExit, c.cfg.VPN.DNSViaServer = cfg.VPN.Mode, cfg.VPN.LockExit, cfg.VPN.DNSViaServer
 		g.mu.Unlock()
 		if oldMode != cfg.VPN.Mode {
 			g.setMode(context.Background(), cfg.VPN.Mode)

@@ -91,6 +91,9 @@ func (g *tunGuard) statusLocked() map[string]any {
 	if r, ok := g.exit.Load().(exitResult); ok {
 		st["exit"] = r
 	}
+	if g.c.cfg != nil && g.c.cfg.VPN.DNSViaServer {
+		st["dns"] = true
+	}
 	if g.lock() {
 		st["lock"] = true
 		st["blocked"] = g.blocked.Load()

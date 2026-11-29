@@ -379,9 +379,15 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 		rules = append(rules, m{"inbound": []string{VPNProbeInbound}, "outbound": "vpn-out"})
 	}
 	rules = append(rules,
-		m{"process_name": vpnDirectProcs, "outbound": "vpn-direct"},
-		m{"action": "sniff"},
-		m{"ip_is_private": true, "outbound": "vpn-direct"})
+		m{"process_name": vpnDirectProcs, "outbound": "vpn-direct"}, // процессы канала/Лаборатории (в т.ч. их DNS) идут мимо туннеля и мимо hijack
+		m{"action": "sniff"})
+	dnsVia := rc.Cfg.VPN.DNSViaServer // «DNS через наш сервер»: sing-box отвечает на DNS из TUN сам (hijack-dns), наружу — DoH через vpn-out
+	if dnsVia {
+		rules = append(rules,
+			m{"protocol": "dns", "action": "hijack-dns"},
+			m{"port": 53, "action": "hijack-dns"})
+	}
+	rules = append(rules, m{"ip_is_private": true, "outbound": "vpn-direct"})
 	lock := rc.Cfg.VPN.LockExit // «выход только через наш адрес»: никаких прямых исключений (РФ, домены), strict_route
 	var suffixes []string
 	for _, d := range rc.Cfg.VPN.Direct.Domains {
@@ -418,10 +424,14 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	route["rules"] = rules
 	tun := m{"type": "tun", "tag": "vpn-in", "interface_name": name,
 		"address": []string{"172.19.8.1/30", "fdfe:dcba:9877::1/126"}, "mtu": 1400,
-		"dns_mode":   "disabled",                                   // не вешать 172.19.8.2 DNS-сервером на адаптер: в конфиге нет dns/hijack-dns, он не отвечал бы (~11 с ожидания на каждое имя)
 		"auto_route": true, "strict_route": lock && !rc.ForeignVPN, // рядом с чужим TUN (Happ) strict_route/WFP вешает открытие адаптера
 		"route_address":         SplitRoutes(rc.VPNSplit),
 		"route_exclude_address": excludeSet(rc, sel.hosts)}
+	if !dnsVia {
+		// Без галочки: не вешать 172.19.8.2 DNS-сервером на адаптер: в конфиге нет dns/hijack-dns, он не отвечал бы (~11 с ожидания на каждое имя).
+		// С галочкой dns_mode не задан: адаптер получает DNS 172.19.8.2 (адрес TUN), его отвечает hijack-dns.
+		tun["dns_mode"] = "disabled"
+	}
 	if lock && vpnGOOS == "linux" {
 		// Linux: sing-box сам ставит таблицу nftables и ip rule и снимает их при выходе; остатки после kill убирает platform.SweepVPNLock.
 		tun["auto_redirect"] = true
@@ -444,8 +454,20 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	if rc.ForeignVPN && rc.LogFile != "" {
 		logCfg = m{"level": "debug", "output": rc.LogFile, "timestamp": true}
 	}
-	return json.Marshal(m{"log": logCfg, "inbounds": inbounds, "outbounds": outs, "route": route,
-		"experimental": m{"clash_api": m{"external_controller": fmt.Sprintf("127.0.0.1:%d", rc.ClashPort), "secret": rc.ClashSecret}}})
+	cfg := m{"log": logCfg, "inbounds": inbounds, "outbounds": outs, "route": route,
+		"experimental": m{"clash_api": m{"external_controller": fmt.Sprintf("127.0.0.1:%d", rc.ClashPort), "secret": rc.ClashSecret}}}
+	if dnsVia {
+		// Удалённый DNS — DoH 8.8.8.8 через vpn-out (сервер режет UDP, остаётся TCP/TLS). Адрес — IP, имён для разрешения нет.
+		// Имена в самом конфиге (узлы, vpn-direct) — локальным системным resolver-ом, иначе они ждали бы туннель, который сами поднимают.
+		// Если туннель лёг, DNS недоступен (запасного resolver-а нет): с галочкой «только наш адрес» это и так перекрытие, без неё — снимите галочку DNS.
+		cfg["dns"] = m{
+			"servers": []m{
+				{"type": "https", "tag": "remote", "server": "8.8.8.8", "detour": "vpn-out"},
+				{"type": "local", "tag": "local"}},
+			"final": "remote"}
+		route["default_domain_resolver"] = "local"
+	}
+	return json.Marshal(cfg)
 }
 
 // vpnTestInterval — период urltest: рядом с чужим VPN чаще, чтобы результат был быстро и после смены сети.

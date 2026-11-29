@@ -201,3 +201,23 @@ func TestTunCrashPersistsOff(t *testing.T) {
 	waitFor(t, func() bool { return savedVPN(t, c).VPN.Mode == "off" })
 	c.persistWG.Wait() // запись закончена до очистки TempDir
 }
+
+func TestSetVPNDNSLive(t *testing.T) {
+	c, _ := liveCore(t, map[string]any{"mode": "auto"})
+	if err := c.ConfigSetVPNDNS(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	noRestart(t, c)
+	if !c.cfg.VPN.DNSViaServer || !savedVPN(t, c).VPN.DNSViaServer || c.tun.statusLocked()["dns"] != true {
+		t.Fatalf("dns не включён: mem=%v", c.cfg.VPN.DNSViaServer)
+	}
+	if ptr, _ := config.ReadPointers(c.p); ptr.Switch != nil {
+		t.Fatalf("пробного окна быть не должно: %+v", ptr)
+	}
+	if err := c.ConfigSetVPNDNS(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if c.cfg.VPN.DNSViaServer || savedVPN(t, c).VPN.DNSViaServer {
+		t.Fatal("dns не выключен")
+	}
+}
