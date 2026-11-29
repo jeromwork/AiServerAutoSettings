@@ -752,29 +752,83 @@ var bindCheck = func(port int) error {
 	return u.Close()
 }
 
+// Выбор портов: сначала эфемерный порт ОС (до osTries попыток), затем случайные порты широкого диапазона
+// (rangeLo..rangeHi) мимо исключённых диапазонов Windows (Hyper-V/WSL/Happ резервируют большие блоки TCP и UDP отдельно).
+const (
+	osTries          = 24
+	randTries        = 600
+	rangeLo, rangeHi = 20000, 60000
+)
+
+// excludedPorts — зарезервированные диапазоны портов ОС (Windows: netsh excludedportrange; иначе пусто). Подменяется в тестах.
+var excludedPorts = platformExcludedPorts
+
+type portRange struct{ lo, hi int }
+
+func excluded(rs []portRange, p int) bool {
+	for _, r := range rs {
+		if p >= r.lo && p <= r.hi {
+			return true
+		}
+	}
+	return false
+}
+
 // allocPorts выбирает n различных портов, проходящих bindCheck.
 func allocPorts(n int) ([]int, error) {
 	ports := make([]int, 0, n)
-	for tries := 0; len(ports) < n && tries < 50; tries++ {
+	have := func(p int) bool {
+		for _, q := range ports {
+			if q == p {
+				return true
+			}
+		}
+		return false
+	}
+	var last error
+	tries := 0
+	for ; len(ports) < n && tries < osTries; tries++ {
 		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 		if err != nil {
-			return nil, fmt.Errorf("singbox: port: %w", err)
+			last = err
+			continue
 		}
 		port := l.Addr().(*net.TCPAddr).Port
 		_ = l.Close()
-		dup := false
-		for _, p := range ports {
-			dup = dup || p == port
+		if have(port) {
+			continue
 		}
-		if dup || bindCheck(port) != nil {
+		if err := bindCheck(port); err != nil {
+			last = err
 			continue
 		}
 		ports = append(ports, port)
 	}
 	if len(ports) < n {
-		return nil, fmt.Errorf("singbox: port: no bindable port found")
+		ex := excludedPorts()
+		for i := 0; len(ports) < n && i < randTries; i++ {
+			tries++
+			port := rangeLo + int(randUint32()%uint32(rangeHi-rangeLo))
+			if have(port) || excluded(ex, port) {
+				continue
+			}
+			if err := bindCheck(port); err != nil {
+				last = err
+				continue
+			}
+			ports = append(ports, port)
+		}
+	}
+	if len(ports) < n {
+		return nil, fmt.Errorf("singbox: port: no bindable port found (tries %d, last error: %v)", tries, last)
 	}
 	return ports, nil
+}
+
+func randUint32() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
 }
 
 // startWithPorts — apply с повтором на других портах, если sing-box вышел из-за порта.
@@ -784,6 +838,8 @@ func (s *box) startWithPorts(ctx context.Context) error {
 	for attempt := 0; ; attempt++ {
 		if bindCheck(s.rc.ChanPort) != nil || bindCheck(s.rc.ClashPort) != nil {
 			if err = s.reallocPorts(); err != nil {
+				s.gaveUp, s.gaveUpE = true, s.rc.Effective // повтор по NetChanged/Apply, не навсегда
+				s.log.Error("singbox.port-failed", "err", err.Error(), "reason", "нет свободного локального порта: повтор при смене сети или действии пользователя")
 				return err
 			}
 		}

@@ -256,3 +256,17 @@ func TestInterruptedDownloadResumesWithRange(t *testing.T) {
 		t.Fatalf("want Range request after the cut, hits=%v", f.hits)
 	}
 }
+
+func TestServerHTMLIsUnavailableNotError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html>page</html>"))
+	}))
+	defer srv.Close()
+	u := &updater{o: Options{Server: &ServerSource{Base: srv.URL}}}
+	src := &source{name: srcServer, client: srv.Client()}
+	_, err := u.getVia(context.Background(), src, srv.URL+"/x", 0)
+	if !errors.Is(err, errSourceUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+}

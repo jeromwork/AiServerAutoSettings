@@ -118,3 +118,38 @@ func TestPathNamesAreNotRegisteredAsSecrets(t *testing.T) {
 		t.Fatalf("настоящие секреты не зарегистрированы: %v", l.got)
 	}
 }
+
+func TestAllocPortsWideFallback(t *testing.T) {
+	old, oldEx := bindCheck, excludedPorts
+	defer func() { bindCheck, excludedPorts = old, oldEx }()
+	// Эфемерные порты ОС «запрещены» (как при больших блоках Hyper-V), широкий диапазон ниже свободен, кроме исключённого куска.
+	bindCheck = func(p int) error {
+		if p >= 32768 {
+			return errors.New("denied")
+		}
+		return nil
+	}
+	excludedPorts = func() []portRange { return []portRange{{20000, 25000}} }
+	ports, err := allocPorts(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ports {
+		if p < 25001 || p >= 32768 {
+			t.Fatalf("port %d outside allowed window", p)
+		}
+	}
+	if ports[0] == ports[1] {
+		t.Fatal("duplicate ports")
+	}
+}
+
+func TestAllocPortsFailureHasReason(t *testing.T) {
+	old := bindCheck
+	defer func() { bindCheck = old }()
+	bindCheck = func(int) error { return errors.New("boom-reason") }
+	_, err := allocPorts(1)
+	if err == nil || !strings.Contains(err.Error(), "singbox: port") || !strings.Contains(err.Error(), "boom-reason") {
+		t.Fatalf("err = %v", err)
+	}
+}

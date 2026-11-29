@@ -64,7 +64,11 @@ func (u *updater) logEv(level, event string, kv ...any) {
 
 // sourceFailed: причина отказа источника — в журнал страницы, errors.log (Error) и переход на запасной.
 func (u *updater) sourceFailed(ctx context.Context, src *source, stage string, err error) {
-	u.logEv("error", "update.source-failed", "source", src.name, "stage", stage, "err", err.Error())
+	level := "error"
+	if errors.Is(err, errSourceUnavailable) {
+		level = "info" // нет ответа/файла/не тот тип: источник просто недоступен, это не поломка
+	}
+	u.logEv(level, "update.source-failed", "source", src.name, "stage", stage, "err", err.Error())
 	if src.name == srcServer {
 		step(ctx, "checking", "Наш сервер не подошёл ("+stage+": "+err.Error()+"); перехожу на GitHub.")
 	}
@@ -96,7 +100,7 @@ func (u *updater) getVia(ctx context.Context, src *source, address string, from 
 	}
 	resp, err := src.client.Do(req)
 	if err != nil {
-		return nil, fail("http", netErr(parsed.Host, err))
+		return nil, unavailable(src, fail("http", netErr(parsed.Host, err)))
 	}
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		_ = resp.Body.Close()
@@ -104,9 +108,23 @@ func (u *updater) getVia(ctx context.Context, src *source, address string, from 
 	}
 	if resp.StatusCode != http.StatusOK && !(from > 0 && resp.StatusCode == http.StatusPartialContent) {
 		_ = resp.Body.Close()
-		return nil, fail("http", fmt.Sprintf("%s ответил статусом %d", parsed.Host, resp.StatusCode))
+		return nil, unavailable(src, fail("http", fmt.Sprintf("%s ответил статусом %d", parsed.Host, resp.StatusCode)))
+	}
+	if src.name == srcServer && strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/html") {
+		_ = resp.Body.Close() // старый сервер на неизвестный путь отдаёт страницу, а не 404
+		return nil, unavailable(src, fail("http", parsed.Host+" вернул страницу вместо файла"))
 	}
 	return resp, nil
+}
+
+// errSourceUnavailable — наш сервер не ответил/нет файла/вернул страницу: переход на GitHub без ошибки в errors.log.
+var errSourceUnavailable = errors.New("source unavailable")
+
+func unavailable(src *source, err error) error {
+	if src.name != srcServer {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errSourceUnavailable, err)
 }
 
 var errRangeNotSatisfiable = errors.New("update: range not satisfiable")

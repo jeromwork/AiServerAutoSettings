@@ -45,7 +45,9 @@ func explainNetErr(err error) string {
 		return "В конфиге не указан сервер."
 	case has("singbox: lock", "singbox: binary", "executable file not found", "no such file"):
 		return "Не найден или не создан sing-box (нужен для канала)."
-	case has("singbox: config", "singbox: check", "singbox: port"):
+	case has("singbox: port"):
+		return "Нет свободного локального порта для sing-box (" + e + "): повторю при смене сети или после «Применить»."
+	case has("singbox: config", "singbox: check"):
 		return "Конфиг sing-box не принят: проверьте маршруты в конфиге."
 	case has("singbox:"):
 		return "Не запустился sing-box: " + e
@@ -63,6 +65,15 @@ func (c *core) failStart(err error) {
 		text = "В конфиге нет имени компьютера латиницей."
 	}
 	text = sanitize(text)
+	if strings.Contains(err.Error(), "singbox: port") {
+		// Не фатально: порт освободится/найдётся позже; sing-box повторит запуск по NetChanged/Apply, откат конфига не нужен.
+		c.log.Error("core: net-port", "text", text, "err", err.Error())
+		c.errMu.Lock()
+		c.lastErr = text
+		c.errMu.Unlock()
+		c.publishStatus()
+		return
+	}
 	c.log.Error("core: net-fatal", "text", text, "err", err.Error())
 	c.errMu.Lock()
 	c.lastErr = text
