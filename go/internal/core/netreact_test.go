@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"remoteagents/internal/singbox"
 	"testing"
 	"time"
 
@@ -78,7 +79,7 @@ type fvPlat struct {
 func (p *fvPlat) Interfaces() ([]api.Iface, error) {
 	ifs := []api.Iface{wifi("192.168.1.5")}
 	if !p.noAdapter {
-		ifs = append(ifs, api.Iface{Name: "ra3-testinst-vpn", Up: true})
+		ifs = append(ifs, api.Iface{Name: singbox.AdapterName("testinst", "vpn"), Up: true})
 	}
 	return ifs, nil
 }
@@ -88,7 +89,7 @@ func (p *fvPlat) ExitIface(string) string {
 	if p.exit != "" {
 		return p.exit
 	}
-	return "ra3-testinst-vpn"
+	return singbox.AdapterName("testinst", "vpn")
 }
 
 type fvSb struct {

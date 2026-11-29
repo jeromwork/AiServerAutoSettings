@@ -44,3 +44,19 @@ func TestWakeBeforeWaitIsKept(t *testing.T) {
 		t.Fatal("ранний Wake потерян")
 	}
 }
+
+// Остановка своего VPN при идущей попытке подключения: попытка не обрывается (в отличие от Underlay -> NetChanged).
+func TestUnderlayOwnDoesNotAbortConnecting(t *testing.T) {
+	c := newWakeChn()
+	cancelled := false
+	c.started, c.cancel, c.sessCancel = true, func() {}, func() { cancelled = true }
+	c.st.State = "connecting"
+	c.UnderlayOwn()
+	if cancelled || c.netPending {
+		t.Fatalf("идущая попытка оборвана: cancelled=%v netPending=%v", cancelled, c.netPending)
+	}
+	c.Underlay() // контроль: обычный Underlay при не-up обрывает
+	if !cancelled || !c.netPending {
+		t.Fatal("контроль: Underlay должен обрывать попытку")
+	}
+}

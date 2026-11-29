@@ -87,3 +87,24 @@ func unmarshalOneOrMany(raw json.RawMessage, dst any) error {
 	}
 	return json.Unmarshal([]byte("["+string(raw)+"]"), dst)
 }
+
+// removeTunByName — GUID адаптера по имени (Get-NetAdapter, в том числе скрытые) и pnputil /remove-device SWD\WINTUN\{GUID}.
+// Имя уже проверено на «наше» (ra3-<hex>-vpn|lan), в скрипт попадает только оно.
+func removeTunByName(ctx context.Context, name string) error {
+	out, err := psRun(ctx, "$a=Get-NetAdapter -Name '"+name+"' -IncludeHidden -ErrorAction SilentlyContinue; if($a){ $a.InterfaceGuid }")
+	if err != nil {
+		return fmt.Errorf("поиск адаптера %s: %w", name, err)
+	}
+	guid := strings.TrimSpace(string(out))
+	if guid == "" {
+		return nil // уже исчез
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, "pnputil.exe", "/remove-device", `SWD\WINTUN\`+guid)
+	cmd.SysProcAttr = wincon.HiddenAttr()
+	if o, e := cmd.CombinedOutput(); e != nil {
+		return fmt.Errorf("удаление адаптера %s: %w: %s", name, e, strings.TrimSpace(string(o)))
+	}
+	return nil
+}

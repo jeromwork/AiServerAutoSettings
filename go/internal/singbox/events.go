@@ -29,9 +29,11 @@ func classify(line string) string {
 
 // tap — построчный читатель потока sing-box; каждую интересную строку превращает в вызов on(класс).
 type tap struct {
-	mu  sync.Mutex
-	buf []byte
-	on  func(kind string)
+	mu      sync.Mutex
+	buf     []byte
+	on      func(kind string)
+	gate    bool // процесс: «смена сети» до строки «sing-box started» — запись о собственном старте (updated default interface), а не смена сети
+	started bool
 }
 
 func (t *tap) Write(p []byte) (int, error) {
@@ -50,7 +52,11 @@ func (t *tap) Write(p []byte) (int, error) {
 		if i < 0 {
 			break
 		}
-		if k := classify(string(t.buf)); k != "" {
+		line := string(t.buf)
+		if t.gate && !t.started && strings.Contains(line, "sing-box started") {
+			t.started = true
+		}
+		if k := classify(line); k != "" && !(k == EvNetworkChanged && t.gate && !t.started) {
 			t.on(k)
 		}
 		t.buf = t.buf[:0]
@@ -65,7 +71,7 @@ func (s *box) outWriters() (io.Writer, io.Writer) {
 		return nil, nil
 	}
 	mk := func() io.Writer {
-		return io.MultiWriter(s.log.Writer(api.StreamSB, s.Name()), &tap{on: s.o.OnEvent})
+		return io.MultiWriter(s.log.Writer(api.StreamSB, s.Name()), &tap{on: s.o.OnEvent, gate: true})
 	}
 	return mk(), mk()
 }

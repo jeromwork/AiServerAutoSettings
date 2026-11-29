@@ -22,7 +22,11 @@ func AdapterName(instance, part string) string {
 	if len(instance) < 8 {
 		return ""
 	}
-	return "ra3-" + instance[:8] + "-" + part
+	name := "ra3-" + instance[:8] + "-" + part
+	if runtime.GOOS != "windows" && len(name) > 15 { // Linux IFNAMSIZ: имя интерфейса не длиннее 15 символов
+		name = "ra3-" + instance[:8] + "-" + part[:1]
+	}
+	return name
 }
 
 var vpnExclude = []string{

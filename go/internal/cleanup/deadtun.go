@@ -3,6 +3,7 @@ package cleanup
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 )
 
@@ -52,4 +53,16 @@ func selectDeadTun(devs []TunDevice, liveGUIDs []string) []TunDevice {
 // own — имена наших адаптеров (vpn, lan; сейчас для журнала). Вызывать по событиям: перед стартом TUN и при ошибке его открытия.
 func RemoveDeadTunDevices(ctx context.Context, own []string) (Report, error) {
 	return removeDeadTun(ctx, own)
+}
+
+// ownTunName — имя адаптера, которое можно удалять принудительно: только наше ra3-<8 hex>-(vpn|lan).
+var ownTunName = regexp.MustCompile(`^ra3-[0-9a-f]{8}-(vpn|lan)$`)
+
+// RemoveTunByName — удалить свой TUN-адаптер по имени (Windows), даже если он числится живым: для адаптера убитого нами же процесса,
+// который так и не исчез. Чужие имена отвергаются; вызывать только когда наш sing-box этот адаптер не держит. На других ОС — no-op.
+func RemoveTunByName(ctx context.Context, name string) error {
+	if !ownTunName.MatchString(name) {
+		return errors.New("cleanup: удаление адаптера: имя не наше: " + name)
+	}
+	return removeTunByName(ctx, name)
 }

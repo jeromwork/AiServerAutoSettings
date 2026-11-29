@@ -438,6 +438,20 @@ func (c *chn) Underlay() {
 	c.NetChanged()
 }
 
+// UnderlayOwn: сеть под каналом изменилась по нашему действию (остановили свой VPN). Живая сессия — обычная проверка (Underlay).
+// Идущую попытку подключения не обрываем: она уже идёт по нынешнему состоянию сети, сброс только терял секунды.
+func (c *chn) UnderlayOwn() {
+	c.mu.Lock()
+	up := c.started && c.cancel != nil && c.st.State == "up"
+	st := c.st
+	c.mu.Unlock()
+	if up {
+		c.Underlay()
+		return
+	}
+	c.log.Info("underlay-own", "session", st.Session, "state", st.State, "action", "none")
+}
+
 func (c *chn) takeNetReason() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -19,7 +19,7 @@ func (p *splitPlat) ExitIface(a string) string {
 	if p.g.split.Load() < 9 && a != probeAddrs[0] {
 		return "HappTun"
 	}
-	return "ra3-testinst-vpn"
+	return singbox.AdapterName("testinst", "vpn")
 }
 
 func newSplitCore(p *splitPlat) (*core, *fvSb) {

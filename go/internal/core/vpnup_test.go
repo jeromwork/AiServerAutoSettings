@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"remoteagents/internal/singbox"
 	"testing"
 	"time"
 
@@ -64,7 +65,7 @@ type lanPlat struct {
 func (p *lanPlat) Interfaces() ([]api.Iface, error) {
 	ifs, _ := p.fvPlat.Interfaces()
 	if *p.lan {
-		ifs = append(ifs, api.Iface{Name: "ra3-testinst-lan", Up: true})
+		ifs = append(ifs, api.Iface{Name: singbox.AdapterName("testinst", "lan"), Up: true})
 	}
 	return ifs, nil
 }

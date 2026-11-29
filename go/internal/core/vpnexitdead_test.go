@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"remoteagents/internal/singbox"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func exitDeadCore(t *testing.T, lock bool, reach bool) (*core, *clashSb) {
 	}
 	vpnBridgeWait = 100 * time.Millisecond
 	c, _, pl := newFixBCore("")
-	pl.exit = "ra3-testinst-vpn"
+	pl.exit = singbox.AdapterName("testinst", "vpn")
 	sb := &clashSb{members: map[string]int{"a": 0, "b": 0}} // мосты не отвечают на пробу (выход мёртв)
 	sb.eff.VPN = true
 	c.vsb = sb

@@ -245,3 +245,13 @@ func (c *core) underlay() {
 		ch.Underlay()
 	}
 }
+
+// underlayOwn — сеть под каналом изменилась по нашему действию (остановка своего VPN): живую сессию проверяет канал,
+// идущую попытку подключения не обрывает.
+func (c *core) underlayOwn() {
+	if ch, ok := c.getCh().(interface{ UnderlayOwn() }); ok {
+		ch.UnderlayOwn()
+		return
+	}
+	c.underlay()
+}

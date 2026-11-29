@@ -8,3 +8,6 @@ import "context"
 func removeDeadTun(ctx context.Context, own []string) (Report, error) {
 	return Report{Found: []string{}, Removed: []string{}, Unremoved: []string{errDeadTunUnsupported.Error()}}, nil
 }
+
+// removeTunByName — no-op: на linux/darwin адаптер исчезает вместе с процессом.
+func removeTunByName(ctx context.Context, name string) error { return nil }

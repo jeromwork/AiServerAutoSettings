@@ -52,3 +52,4 @@ contabo-support-request.txt
 
 # sing-box embedded by build.sh (never commit binaries)
 go/internal/singbox/embedded/
+/go/tmp/

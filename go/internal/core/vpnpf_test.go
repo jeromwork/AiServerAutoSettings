@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"remoteagents/internal/singbox"
 	"testing"
 )
 
@@ -43,7 +44,7 @@ func TestPFAppliedWithLockAndRemovedWithoutIt(t *testing.T) {
 	g.mu.Lock()
 	g.syncPF(context.Background(), true, true)
 	g.mu.Unlock()
-	if !pf.active || pf.tun != "ra3-testinst-vpn" {
+	if !pf.active || pf.tun != singbox.AdapterName("testinst", "vpn") {
 		t.Fatalf("якорь не стоит: %+v", pf)
 	}
 	c.cfg.VPN.LockExit = false
