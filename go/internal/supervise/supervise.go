@@ -724,10 +724,12 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 				return 1
 			}
 			if s.Stopped != "" {
-				log.Warn(fmt.Sprintf("3 падения → stopped (%s)", s.Stopped))
+				log.Warn(fmt.Sprintf("supervise: stopped: %s", s.Stopped))
 				return api.SupExitDone
 			}
-			// без паузы: перезапуск сразу; от петли защищает счётчик падений в transition (3 падения → stopped)
+			if !pauseBeforeRestart(ctx, s, log) {
+				return api.SupExitDone
+			}
 			continue
 		}
 
@@ -738,7 +740,6 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 		exitFinal := false
 		rollbackMsg := false
 		rollbackReasonStr := ""
-		ranLong := false
 		configRestart := false
 		handoverReq := false
 
@@ -893,9 +894,6 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 			} else {
 				add(lastSignalTime.Add(aliveTimeout))
 			}
-			if goodSeen && !ranLong {
-				add(startTime.Add(time.Duration(api.LongRunSec) * time.Second))
-			}
 			if dl, ok := peekSwitchDeadline(p); ok && !(switchBusy && !dl.After(time.Now())) {
 				add(dl) // занятая операция: просроченный дедлайн ждёт следующего сообщения ядра, не крутится таймером
 			}
@@ -961,15 +959,6 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 					}
 				}
 
-				if goodSeen && !ranLong && now.Sub(startTime) >= time.Duration(api.LongRunSec)*time.Second {
-					ranLong = true
-					protocolErr = s.clearFailures(ctx)
-					if protocolErr != nil {
-						stop()
-						break processLoop
-					}
-				}
-
 				{
 					expired, err := checkSwitchExpire(p, log)
 					switchBusy = errors.Is(err, api.ErrBusy)
@@ -1008,9 +997,6 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 		if handoverReq && protocolErr == nil {
 			runCleanup(ctx, p, log, "exit")
 			return api.SupExitHandover
-		}
-		if goodSeen && !ranLong && time.Since(startTime) >= time.Duration(api.LongRunSec)*time.Second && protocolErr == nil {
-			protocolErr = s.clearFailures(ctx)
 		}
 		if protocolErr != nil {
 			runCleanup(ctx, p, log, "crash")
@@ -1061,7 +1047,10 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 			log.Info(fmt.Sprintf("непроверенная → lastGood: откат с %s на %s (%s)", prevCurrent, s.Current, reason))
 		}
 		if s.Stopped != "" {
-			log.Warn(fmt.Sprintf("3 падения → stopped (%s)", s.Stopped))
+			log.Warn(fmt.Sprintf("supervise: stopped: %s", s.Stopped))
+			return api.SupExitDone
+		}
+		if s.Current == prevCurrent && !pauseBeforeRestart(ctx, s, log) {
 			return api.SupExitDone
 		}
 
@@ -1087,5 +1076,33 @@ func waitLockFree(ctx context.Context, path string) error {
 		return ctx.Err()
 	case err := <-res:
 		return err
+	}
+}
+
+// restartPauses — пауза перед повторным запуском той же версии по номеру падения в серии (1-е — сразу).
+// Серия сбрасывается событием good (markGood), а не временем работы. Переменная — чтобы тесты не ждали.
+var restartPauses = []time.Duration{0, time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
+
+func restartPause(streak int) time.Duration {
+	if streak <= 0 {
+		return 0
+	}
+	return restartPauses[min(streak, len(restartPauses))-1]
+}
+
+// pauseBeforeRestart ждёт паузу серии падений; false — отменён ctx (сторож завершается).
+func pauseBeforeRestart(ctx context.Context, s *slots, log api.Logger) bool {
+	d := restartPause(s.FailsGood + s.FailsBoot)
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	log.Warn(fmt.Sprintf("supervise: падение подряд №%d, перезапуск через %d с", s.FailsGood+s.FailsBoot, int(d.Seconds())))
+	t := time.NewTimer(d) // timer-ok: A дедлайн паузы перед перезапуском ядра
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }

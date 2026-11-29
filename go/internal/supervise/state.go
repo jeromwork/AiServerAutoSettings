@@ -35,7 +35,10 @@ type slotState struct {
 	FailsBoot      int    `json:"failsBoot"`
 	MemRestarts    int    `json:"memRestarts"`
 	RollbackReason string `json:"rollbackReason"`
-	Stopped        string `json:"stopped"`
+	// Restarts/LastCrash — только для показа («перезапусков ядра: N, последняя причина»); решений по ним нет.
+	Restarts  int    `json:"restarts,omitempty"`
+	LastCrash string `json:"lastCrash,omitempty"`
+	Stopped   string `json:"stopped"`
 	// Bad — версия, с которой последний раз откатились (авто- или ручной откат): автообновление её не ставит
 	// повторно (иначе цикл «обновился — откатился»); ручное «Обновить» разрешено. Сбрасывается, когда она стала good.
 	Bad string `json:"bad,omitempty"`
@@ -230,16 +233,6 @@ func (s *slots) confirmGood(ctx context.Context) error {
 	return nil
 }
 
-func (s *slots) clearFailures(ctx context.Context) error {
-	unlock, err := lockOperation(ctx, s.p)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	s.FailsGood = 0
-	return s.save()
-}
-
 func lockOperation(ctx context.Context, p api.Paths) (func(), error) {
 	// A core may still hold LockOp while finishing Stage/Apply. Do not lose a
 	// death or good event merely because it raced with that operation.
@@ -308,6 +301,7 @@ func (s *slots) markGood() {
 	}
 	s.RollbackReason = "" // версия подтверждена: причина прошлого отката больше не передаётся
 	s.FailsBoot = 0
+	s.FailsGood = 0 // событие good сбрасывает серию падений (и паузу перед перезапуском)
 }
 
 func (s *slots) pending() (string, error) {
@@ -397,32 +391,33 @@ func (s *slots) transition(ctx context.Context, code int, silence, rollback bool
 			return err
 		}
 	}
-	s.RollbackReason = reason
+	s.Restarts++
+	s.LastCrash = reason
 	if s.Current != s.LastGood {
 		switch {
 		case s.LastGood != "" && s.exists(s.LastGood):
 			s.Bad = s.Current
 			s.Current = s.LastGood
+			s.RollbackReason = reason
 			s.FailsGood = 0
 			s.FailsBoot = 0
 			s.MemRestarts = 0
 		case s.Current != s.embedded && s.exists(s.embedded):
 			s.Bad = s.Current
 			s.Current = s.embedded
+			s.RollbackReason = reason
 			s.FailsGood = 0
 			s.FailsBoot = 0
 			s.MemRestarts = 0
 		default:
-			s.FailsBoot++
-			if s.FailsBoot >= api.MaxFailsBoot {
-				s.Stopped = "boot-failures"
-			}
+			// единственная версия (embedded без lastGood): остановка потеряла бы ПК — только растущая пауза
+			s.RollbackReason = ""
+			s.FailsBoot = min(s.FailsBoot+1, 1000)
 		}
 	} else {
-		s.FailsGood++
-		if s.FailsGood >= api.MaxFailsGood {
-			s.Stopped = "good-failures"
-		}
+		// подтверждённая версия: никогда не останавливаем, версия не менялась — это не откат
+		s.RollbackReason = ""
+		s.FailsGood = min(s.FailsGood+1, 1000)
 	}
 	return s.save()
 }
