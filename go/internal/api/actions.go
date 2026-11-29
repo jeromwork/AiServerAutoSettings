@@ -17,7 +17,7 @@ type Actions interface {
 	Status() map[string]any
 	UpdateCheck(ctx context.Context) (*Release, error)
 	UpdateNow(ctx context.Context) error
-	NotifyUpdate() // сервер опубликовал выпуск: проверить обновление сразу (в фоне)
+	NotifyUpdate()                                                                // сервер опубликовал выпуск: проверить обновление сразу (в фоне)
 	InstallDev(ctx context.Context, body io.Reader, sha256, version string) error // /update агента (ra3 push)
 	ConfigCheck(data []byte, password string) error
 	ConfigApply(ctx context.Context, data []byte, password string) error
@@ -28,7 +28,7 @@ type Actions interface {
 	ConfigSetVPNDNS(ctx context.Context, on bool) error    // vpn.dnsViaServer («DNS через наш сервер») в сохранённом конфиге + применение
 	CheckExit(ctx context.Context) (map[string]any, error) // проверка внешнего адреса выхода по кнопке; итог = статус VPN
 	SetControl(on bool) error
-	SetAutostart(on bool) error // «Запускать при входе»: запомнить выбор и сразу создать/снять задачу (Планировщик/systemd/launchd)
+	SetAutostart(on bool) error   // «Запускать при входе»: запомнить выбор и сразу создать/снять задачу (Планировщик/systemd/launchd)
 	SwitchPath(name string) error // → Channel.ForcePath
 	VPN(mode string) error        // до N1b → ErrNotSupported; в Safe → ErrSafe
 	HappierURL() (string, error)

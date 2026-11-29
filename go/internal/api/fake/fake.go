@@ -74,7 +74,7 @@ func (a *Actions) ConfigSetVPNDNS(ctx context.Context, on bool) error {
 func (a *Actions) CheckExit(ctx context.Context) (map[string]any, error) {
 	return nil, api.ErrNotSupported
 }
-func (a *Actions) SetControl(on bool) error { return nil }
+func (a *Actions) SetControl(on bool) error   { return nil }
 func (a *Actions) SetAutostart(on bool) error { return nil }
 func (a *Actions) SwitchPath(name string) error {
 	fmt.Printf("fake: SwitchPath %s\n", name)
@@ -89,7 +89,7 @@ func (a *Actions) LogZip(w io.Writer) error                        { return erro
 func (a *Actions) LogSend(ctx context.Context) error               { fmt.Println("fake: LogSend"); return nil }
 func (a *Actions) Leftovers(ctx context.Context) ([]string, error) { return nil, nil }
 func (a *Actions) Restart(ctx context.Context) error               { fmt.Println("fake: Restart"); return nil }
-func (a *Actions) NotifyUpdate() {}
+func (a *Actions) NotifyUpdate()                                   {}
 
 func (a *Actions) Rollback(ctx context.Context, reason string) error {
 	fmt.Printf("fake: Rollback %s\n", reason)
