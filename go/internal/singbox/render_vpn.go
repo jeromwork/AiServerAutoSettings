@@ -379,7 +379,7 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 		direct["bind_interface"] = rc.DefaultIface
 	}
 	outs = append(outs,
-		m{"type": "urltest", "tag": "vpn-out", "outbounds": sel.finals, "url": VPNProbeURL, "interval": vpnTestInterval(rc.ForeignVPN), "timeout": "5s", "tolerance": 100, "interrupt_exist_connections": false},
+		m{"type": "urltest", "tag": "vpn-out", "outbounds": sel.finals, "url": VPNProbeURL, "interval": vpnTestInterval(rc.ForeignVPN), "tolerance": 100, "interrupt_exist_connections": false},
 		direct)
 	// Журнал sing-box VPN — только предупреждения: в info попадают адреса сайтов. Под чужим VPN для разбора — info в файл.
 	logCfg := m{"level": "warn"}

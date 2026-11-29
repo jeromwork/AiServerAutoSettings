@@ -801,6 +801,12 @@ func (c *core) checkUpdateAvailable(ctx context.Context) {
 		return
 	}
 	c.log.Info("core: update-available", "version", r.Version)
+	if !c.isDevBuild() {
+		if err := c.updateNow(ctx, false); err != nil {
+			c.log.Warn("core: auto-update", "err", err.Error())
+		}
+		return
+	}
 	c.publishUpdate("available", "Доступна версия "+r.Version+" (установлена "+c.f.Version+"). Нажмите «Обновить», когда удобно.")
 }
 
