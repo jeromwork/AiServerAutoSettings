@@ -66,8 +66,18 @@ func nodeAddrs(cfg *api.Config) []string {
 	return out
 }
 
-// serverReachable — хотя бы один узел VPN принимает соединение (параллельно, первый успех, не дольше 3 с). Без узлов — false.
+// serverReachable — жив ли наш сервер (109). Основной признак — состояние канала до него: есть канал и он up → жив
+// (канал down → отказ типа (а)). TCP к узлам vpn.nodes — только когда канала нет совсем (узлы часто мосты/relay, их ответ
+// о 109 ничего не говорит; UDP-узлы дали бы ложный отказ).
 func (g *tunGuard) serverReachable(ctx context.Context) bool {
+	if ch := g.c.getCh(); !isNil(ch) {
+		return ch.State().State == "up"
+	}
+	return g.nodesReachable(ctx)
+}
+
+// nodesReachable — хотя бы один узел VPN принимает соединение (параллельно, первый успех, не дольше 3 с). Без узлов — false.
+func (g *tunGuard) nodesReachable(ctx context.Context) bool {
 	addrs := nodeAddrs(g.c.cfg)
 	if len(addrs) == 0 {
 		return false

@@ -10,17 +10,30 @@ import (
 	"remoteagents/internal/api"
 )
 
+type stChan struct {
+	api.Channel
+	st string
+}
+
+func (s stChan) State() api.ChannelState { return api.ChannelState{State: s.st} }
+
+// exitDeadCore: reach=true — канал up (109 жив), false — канал down.
 func exitDeadCore(t *testing.T, lock bool, reach bool) (*core, *clashSb) {
 	t.Helper()
 	old, oldW := dialServer, vpnBridgeWait
 	t.Cleanup(func() { dialServer, vpnBridgeWait = old, oldW })
-	dialServer = func(context.Context, string) bool { return reach }
+	dialServer = func(context.Context, string) bool { return !reach } // TCP к узлам не должен влиять, пока канал есть
+	state := "down"
+	if reach {
+		state = "up"
+	}
 	vpnBridgeWait = 100 * time.Millisecond
 	c, _, pl := newFixBCore("")
 	pl.exit = "ra3-testinst-vpn"
 	sb := &clashSb{members: map[string]int{"a": 0, "b": 0}} // мосты не отвечают на пробу (выход мёртв)
 	sb.eff.VPN = true
 	c.vsb = sb
+	c.ch = stChan{st: state}
 	c.cfg = &api.Config{VPN: api.VPNCfg{LockExit: lock,
 		Nodes: map[string]json.RawMessage{"n": json.RawMessage(`{"server":"203.0.113.7","server_port":443}`)}}}
 	c.tun.vpnState = "up"
@@ -103,5 +116,19 @@ func TestNodeAddrs(t *testing.T) {
 	got := nodeAddrs(cfg)
 	if len(got) != 2 || got[0] != "1.2.3.4:8443" || got[1] != "x.example:443" {
 		t.Fatalf("%v", got)
+	}
+}
+
+// Канала нет совсем — запасной признак: TCP к узлам.
+func TestServerReachableNoChannelFallsBackToNodes(t *testing.T) {
+	c, _ := exitDeadCore(t, false, true)
+	c.ch = nil
+	dialServer = func(context.Context, string) bool { return true }
+	if !c.tun.serverReachable(context.Background()) {
+		t.Fatal("узел отвечает, канала нет — ожидался true")
+	}
+	dialServer = func(context.Context, string) bool { return false }
+	if c.tun.serverReachable(context.Background()) {
+		t.Fatal("узел молчит — ожидался false")
 	}
 }
