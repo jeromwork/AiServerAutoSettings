@@ -14,27 +14,12 @@ import (
 	thirdparty "remoteagents/third_party"
 )
 
-// InstallSyncthing кладёт syncthingtray (закреплён в disk.lock.json) в p.Bin и возвращает путь.
+// InstallSyncthing кладёт syncthing (Windows — syncthingtray) (закреплён в disk.lock.json) в p.Bin и возвращает путь.
 // Порядок как у sing-box: файл уже в bin с binSha256, локальная копия Лаборатории, загрузка по url, зеркало релиза.
 func InstallSyncthing(ctx context.Context, p api.Paths, log api.Logger, tr api.Traces) (string, error) {
-	var lock struct {
-		Assets []struct {
-			asset
-			Target string `json:"target"`
-		} `json:"assets"`
-	}
-	if err := json.Unmarshal(thirdparty.DiskLock, &lock); err != nil {
-		return "", fmt.Errorf("Диск: встроенный список версий повреждён")
-	}
-	var sel asset
-	for _, a := range lock.Assets {
-		if a.OS == runtime.GOOS && a.Arch == runtime.GOARCH {
-			sel = a.asset
-			break
-		}
-	}
-	if sel.SHA256 == "" || sel.BinPath == "" || len(sel.BinSHA256) != 64 {
-		return "", fmt.Errorf("Диск есть только для Windows (для %s/%s нет сборки)", runtime.GOOS, runtime.GOARCH)
+	sel, err := selectDiskAsset(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(p.Bin, 0700); err != nil {
 		return "", fmt.Errorf("Диск: не создать папку %s: %v", p.Bin, err)
@@ -81,4 +66,28 @@ func InstallSyncthing(ctx context.Context, p api.Paths, log api.Logger, tr api.T
 		last = err
 	}
 	return "", fmt.Errorf("Диск: syncthing не получен, загрузка не удалась (%v)", last)
+}
+
+// selectDiskAsset выбирает запись disk.lock.json для ОС/архитектуры.
+func selectDiskAsset(goos, goarch string) (asset, error) {
+	var lock struct {
+		Assets []asset `json:"assets"`
+	}
+	if err := json.Unmarshal(thirdparty.DiskLock, &lock); err != nil {
+		return asset{}, fmt.Errorf("Диск: встроенный список версий повреждён")
+	}
+	for _, a := range lock.Assets {
+		if a.OS == goos && a.Arch == goarch && a.SHA256 != "" && a.BinPath != "" && len(a.BinSHA256) == 64 {
+			return a, nil
+		}
+	}
+	return asset{}, fmt.Errorf("Диск: для %s/%s нет сборки syncthing", goos, goarch)
+}
+
+// DiskBinArgs — аргументы перед "serve": Windows запускает через syncthingtray ("syncthing"), остальные — syncthing напрямую.
+func DiskBinArgs(goos string) []string {
+	if goos == "windows" {
+		return []string{"syncthing"}
+	}
+	return nil
 }
