@@ -189,6 +189,11 @@ func (c *checker) validate(root obj) {
 					c.schema("vpn.lockExit", "must be true or false")
 				}
 			}
+			if l, has := vpn["dnsViaServer"]; has {
+				if _, isBool := l.(bool); !isBool {
+					c.schema("vpn.dnsViaServer", "must be true or false")
+				}
+			}
 			if e, has := vpn["exitIPs"]; has {
 				arr, ok := e.([]any)
 				if !ok {
@@ -642,6 +647,7 @@ func normalize(root obj, data []byte) *api.Config {
 	vpn, _ := root["vpn"].(obj)
 	c.VPN = api.VPNCfg{Mode: "off", Bridges: strList(vpn["bridges"]), ExitIPs: strList(vpn["exitIPs"]), Direct: api.VPNDirect{Domains: ruDomains}}
 	c.VPN.LockExit, _ = vpn["lockExit"].(bool)
+	c.VPN.DNSViaServer, _ = vpn["dnsViaServer"].(bool)
 	if len(c.Servers) == 0 {
 		c.VPN.Mode = "auto" // «только VPN»: без режима в конфиге VPN включён сам
 	}
