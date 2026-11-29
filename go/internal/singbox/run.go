@@ -816,7 +816,7 @@ func vpnBinaryName() string {
 
 // prepareVPN — перед запуском процесса VPN: свободный clash-порт и своя копия исполняемого файла.
 func (s *box) prepareVPN(ctx context.Context) error {
-	if bindCheck(s.rc.ClashPort) != nil {
+	if bindCheck(s.rc.ClashPort) != nil || bindCheck(s.rc.ChanPort) != nil { // вход проб (vpn-probe) тоже: порт мог быть занят чужим процессом
 		if err := s.reallocPorts(); err != nil {
 			return err
 		}
