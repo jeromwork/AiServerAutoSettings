@@ -210,7 +210,7 @@ func TestResilientWatchReopensAfterClose(t *testing.T) {
 		}
 		return ch
 	}
-	out := resilientWatch(ctx, &fake.Logger{}, open, 10*time.Millisecond)
+	out := resilientWatch(ctx, &fake.Logger{}, open, 3)
 	select {
 	case <-out: // событие после переоткрытия
 	case <-time.After(2 * time.Second):
@@ -242,4 +242,21 @@ func TestNetSignatureIgnoresOurTun(t *testing.T) {
 
 func (s *fvSb) Clash(context.Context, string, string, any, any) error {
 	return errors.New("singbox: clash-connect: request failed")
+}
+
+// Закрытия подряд без событий: после лимита переоткрытие прекращается (error), канал закрывается.
+func TestResilientWatchGivesUpAfterLimit(t *testing.T) {
+	opens := 0
+	open := func(context.Context) <-chan struct{} {
+		opens++
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	out := resilientWatch(context.Background(), &fake.Logger{}, open, 3)
+	for range out { // события после переоткрытий допустимы; ждём закрытия
+	}
+	if opens != 4 {
+		t.Fatalf("opens=%d, ждали 4 (1 + 3 переоткрытия)", opens)
+	}
 }

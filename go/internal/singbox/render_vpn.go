@@ -444,7 +444,7 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 		direct["bind_interface"] = rc.DefaultIface
 	}
 	outs = append(outs,
-		m{"type": "urltest", "tag": "vpn-out", "outbounds": sel.finals, "url": VPNProbeURL, "interval": vpnTestInterval(rc.ForeignVPN), "tolerance": 100, "interrupt_exist_connections": false},
+		m{"type": "urltest", "tag": "vpn-out", "outbounds": sel.finals, "url": VPNProbeURL, "interval": vpnTestInterval(rc.ForeignVPN), "idle_timeout": vpnTestInterval(rc.ForeignVPN), "tolerance": 100, "interrupt_exist_connections": false},
 		direct)
 	// Журнал sing-box VPN — только предупреждения: в info попадают адреса сайтов. Под чужим VPN для разбора — info в файл.
 	logCfg := m{"level": "warn"}
@@ -484,6 +484,8 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 // vpnTestInterval — интервал urltest. Фоновый опрос запрещён (всё по событиям): интервал заведомо больше времени жизни
 // процесса, так что периодического замера нет; замер мостов идёт по событиям (старт, смена сети, провал выхода) через
 // Clash API GET /group/vpn-out/delay (core.waitBridges/raceMembers), которое и обновляет выбор группы.
+// ВАЖНО: sing-box требует interval <= idle_timeout (иначе FATAL при старте, VPN не поднимается), поэтому idle_timeout
+// в конфиге задан тем же значением (по умолчанию он 30m).
 func vpnTestInterval(_ bool) string {
 	return "8760h"
 }

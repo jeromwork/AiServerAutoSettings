@@ -38,7 +38,7 @@ func cmdLog(ctx context.Context, stateDir, pc string, follow bool, count int, in
 		return nil
 	}
 
-	ticker := time.NewTicker(interval) // timer-ok: PENDING-OWNER ra3 log -f: опрос журнала в CLI, замена — подписка на события ядра
+	ticker := time.NewTicker(interval) // timer-ok: A CLI разработчика ra3 log -f: у агента нет потока/уведомления о записи журнала (только GET /log), в ядре не работает
 	defer ticker.Stop()
 
 	for {

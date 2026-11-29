@@ -670,12 +670,11 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 
 		if _, err := checkSwitchExpire(p, log); err != nil {
 			if errors.Is(err, api.ErrBusy) {
-				select {
-				case <-ctx.Done():
+				// ждём освобождения замка операции (блокирующий захват ОС — событие), потом перепроверяем
+				if waitLockFree(ctx, filepath.Join(p.State, api.LockOp)) != nil {
 					return api.SupExitDone
-				case <-time.After(100 * time.Millisecond): // timer-ok: PENDING-OWNER повтор при занятой блокировке операции — событийной замены нет
-					continue
 				}
+				continue
 			}
 			log.Error("supervise: switch-check", "err", err)
 			return 1
@@ -728,11 +727,7 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 				log.Warn(fmt.Sprintf("3 падения → stopped (%s)", s.Stopped))
 				return api.SupExitDone
 			}
-			select {
-			case <-ctx.Done():
-				return api.SupExitDone
-			case <-time.After(500 * time.Millisecond): // timer-ok: PENDING-OWNER пауза перед перезапуском ядра после падения (вне этапа T2)
-			}
+			// без паузы: перезапуск сразу; от петли защищает счётчик падений в transition (3 падения → stopped)
 			continue
 		}
 
@@ -1073,5 +1068,24 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 		if err := s.prune(); err != nil {
 			log.Warn("supervise: prune", "err", err)
 		}
+	}
+}
+
+// waitLockFree ждёт, пока замок освободят (блокирующий захват в горутине и сразу отпускаем), или ctx.
+// Горутина при отмене ctx дожидается замка и отпускает его; процесс при этом завершается — утечки нет.
+func waitLockFree(ctx context.Context, path string) error {
+	res := make(chan error, 1)
+	go func() {
+		unlock, err := lockFileWait(path)
+		if err == nil {
+			unlock()
+		}
+		res <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-res:
+		return err
 	}
 }

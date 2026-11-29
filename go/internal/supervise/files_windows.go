@@ -12,7 +12,12 @@ import (
 	"remoteagents/internal/api"
 )
 
-func lockFile(path string) (func(), error) {
+func lockFile(path string) (func(), error) { return lockFileMode(path, false) }
+
+// lockFileWait — блокирующий захват: возвращается, когда замок освободили (событие ОС, не опрос).
+func lockFileWait(path string) (func(), error) { return lockFileMode(path, true) }
+
+func lockFileMode(path string, wait bool) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
@@ -21,7 +26,11 @@ func lockFile(path string) (func(), error) {
 		return nil, err
 	}
 	var o windows.Overlapped
-	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o); err != nil {
+	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK)
+	if !wait {
+		flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
+	}
+	if err := windows.LockFileEx(windows.Handle(f.Fd()), flags, 0, 1, 0, &o); err != nil {
 		_ = f.Close()
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
 			return nil, api.ErrBusy

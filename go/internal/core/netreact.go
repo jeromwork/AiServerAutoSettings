@@ -12,13 +12,15 @@ import (
 
 const (
 	netDebounce       = 700 * time.Millisecond
-	netWatchReopenGap = 5 * time.Second // минимум между переоткрытиями WatchNet
+	netWatchMaxClosed = 5 // подряд закрытий WatchNet без единого события, после которых переоткрытие прекращается (error)
 )
 
 // resilientWatch — источник событий сети, переживающий закрытие канала WatchNet (ошибка netlink/сокета):
-// логирует, ждёт gap (одноразовый таймер, не опрос) и открывает заново; после переоткрытия шлёт событие,
-// т.к. изменения за время простоя могли пропасть. Закрывается только по ctx.
-func resilientWatch(ctx context.Context, log api.Logger, open func(context.Context) <-chan struct{}, gap time.Duration) <-chan struct{} {
+// логирует и сразу (без пауз) открывает заново; после переоткрытия шлёт событие, т.к. изменения за время
+// простоя могли пропасть. Счётчик подряд закрытий без единого события сбрасывается на первом событии; при превышении
+// maxClosed — error в журнал и выход (источник закрывается; смену сети дальше доставляют события канала/действия пользователя).
+// Закрывается по ctx или по превышению лимита.
+func resilientWatch(ctx context.Context, log api.Logger, open func(context.Context) <-chan struct{}, maxClosed int) <-chan struct{} {
 	out := make(chan struct{}, 1)
 	emit := func() {
 		select {
@@ -28,6 +30,7 @@ func resilientWatch(ctx context.Context, log api.Logger, open func(context.Conte
 	}
 	go func() {
 		defer close(out)
+		closed := 0
 		for first := true; ; first = false {
 			wctx, cancel := context.WithCancel(ctx)
 			in := open(wctx)
@@ -44,6 +47,7 @@ func resilientWatch(ctx context.Context, log api.Logger, open func(context.Conte
 					if !ok {
 						break loop
 					}
+					closed = 0
 					emit()
 				}
 			}
@@ -51,14 +55,12 @@ func resilientWatch(ctx context.Context, log api.Logger, open func(context.Conte
 			if ctx.Err() != nil {
 				return
 			}
-			log.Warn("core: net-watch закрыт, переоткрываю", "gap", gap.String())
-			t := time.NewTimer(gap) // timer-ok: PENDING-OWNER пауза переоткрытия net-watch после закрытия (событийной замены нет)
-			select {
-			case <-ctx.Done():
-				t.Stop()
+			closed++
+			if closed > maxClosed {
+				log.Error("core: net-watch закрывается сразу после открытия, переоткрытие прекращено", "closed", closed-1)
 				return
-			case <-t.C:
 			}
+			log.Warn("core: net-watch закрыт, переоткрываю", "closed", closed)
 		}
 	}()
 	return out
@@ -215,7 +217,7 @@ func (c *core) watchNet(ctx context.Context) {
 	}
 	n.last, n.inited = n.sig(), true
 	n.lastFV, n.fvInit = n.foreign(), true
-	for range debounce(ctx, resilientWatch(ctx, c.log, platform.WatchNet, netWatchReopenGap), netDebounce) {
+	for range debounce(ctx, resilientWatch(ctx, c.log, platform.WatchNet, netWatchMaxClosed), netDebounce) {
 		go c.checkSysProxy(ctx, "net-changed") // macOS: прокси без своего события — по смене сети; на Windows дубль гасится сравнением
 		rebuilt := n.onChange(ctx)
 		fc := n.foreignChanged()
