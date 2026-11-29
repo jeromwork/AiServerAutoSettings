@@ -49,7 +49,7 @@ func TestParsers(t *testing.T) {
 		}
 	}
 	d := ParseDarwinRoutes(read(t, "darwin_netstat.txt"))
-	if !has(d, "10.8.0.0/24", "utun4") || !has(d, "192.168.88.0/24", "en0") || !has(d, "169.254.0.0/16", "en0") || !has(d, "127.0.0.0/8", "lo0") || !has(d, "192.168.88.1/32", "en0") {
+	if !has(d, "10.8.0.0/24", "utun4") || !has(d, "192.168.88.0/24", "utun4") || !has(d, "192.168.1.0/24", "en0") || !has(d, "169.254.0.0/16", "en0") || !has(d, "127.0.0.0/8", "lo0") || !has(d, "192.168.1.1/32", "en0") {
 		t.Fatalf("darwin: %v", d)
 	}
 	for _, r := range d {
@@ -108,7 +108,7 @@ func TestFullTunnelAllOurs(t *testing.T) {
 		t.Fatal(err)
 	}
 	ours, ceded := Decide(pfx("192.168.88.0/24", "10.5.0.0/16"), rs, nil)
-	if !reflect.DeepEqual(ours, pfx("192.168.88.0/24", "10.5.0.0/16")) || len(ceded) != 0 {
+	if !reflect.DeepEqual(ours, pfx("10.5.0.0/16", "192.168.88.0/24")) || len(ceded) != 0 {
 		t.Fatalf("%v %v", ours, ceded)
 	}
 }
