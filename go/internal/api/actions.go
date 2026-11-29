@@ -17,6 +17,7 @@ type Actions interface {
 	Status() map[string]any
 	UpdateCheck(ctx context.Context) (*Release, error)
 	UpdateNow(ctx context.Context) error
+	NotifyUpdate() // сервер опубликовал выпуск: проверить обновление сразу (в фоне)
 	InstallDev(ctx context.Context, body io.Reader, sha256, version string) error // /update агента (ra3 push)
 	ConfigCheck(data []byte, password string) error
 	ConfigApply(ctx context.Context, data []byte, password string) error

@@ -3,6 +3,7 @@
 
   ra-lab session ...   служебная: её запускает ssh ПК (проба 64 КиБ и канал), руками не вызывается
   ra-lab wait-up [--deadline 90] [--pc ИМЯ]      ждать подключения ПК
+  ra-lab notify-update                            сообщить всем ПК о новом выпуске v3 (клиент проверит и обновится сам)
   ra-lab status | log [-n N] | rank | exec "<cmd>" [--shell powershell|cmd] [--max-time S] [--cwd D] | kill <id> |
          read <удалённый путь> [локальный] | write <удалённый путь> <локальный|-> | restart | switch <путь> | vpn [off|auto|only] | push [--wait] |
          collect [--every 20]   (долгая: докачивает журнал ПК в ~/work/logs-in/lab/<ПК>/, живёт и после закрытия лаборатории)
@@ -449,6 +450,22 @@ def cmd_switch(a):
     print('переключение на %s запрошено' % a.path)
 
 
+def cmd_notify_update(a):
+    """Выпуск опубликован: событие всем подключённым ПК (v3: ручка update-notify), клиент сам проверяет и ставит."""
+    names = [os.path.basename(p)[:-5] for p in glob.glob(os.path.join(state_dir(), '*.json')) if os.path.basename(p) not in REGISTRIES]
+    n = 0
+    for pc in sorted(names):
+        try:
+            st = read_state(pc)
+            req = urllib.request.Request('http://127.0.0.1:%d/update-notify' % st['port'], data=b'{}', method='POST',
+                                         headers={'Authorization': 'Bearer ' + st['token'], 'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                n += r.status == 200
+        except (SystemExit, urllib.error.URLError, OSError, ValueError, KeyError):
+            print('%s: не уведомлён (нет канала)' % pc)
+    print('уведомлено ПК: %d из %d' % (n, len(names)))
+
+
 def cmd_vpn(a):
     st = read_state(a.pc)
     if a.mode:
@@ -577,6 +594,7 @@ def main():
     add('write', cmd_write, P('remote'), P('local'))
     add('restart', cmd_restart)
     add('switch', cmd_switch, P('path'))
+    add('notify-update', cmd_notify_update)
     add('vpn', cmd_vpn, P('mode', nargs='?', choices=['off', 'auto', 'only']))
     add('expose', cmd_expose, P('name', type=name_arg), P('server_port', type=port_arg), P('--pc-port', type=port_arg))
     add('unexpose', cmd_unexpose, P('name', type=name_arg))

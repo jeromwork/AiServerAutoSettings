@@ -196,3 +196,6 @@ ssh-keygen -Y verify -n ra3-release -f "$HERE/keys/allowed_signers" -I ra3 \
 
 echo "==> Релиз $TAG успешно опубликован и проверен."
 echo "Релиз: https://github.com/$(gh_repo repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || echo "jeromwork/AiServerAutoSettings")/releases/tag/$TAG"
+
+echo "==> Уведомление подключённых ПК о выпуске (не критично)..."
+ra-lab notify-update || echo "предупреждение: ra-lab notify-update не выполнен; клиенты обновятся при следующем подключении канала" >&2

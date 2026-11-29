@@ -57,6 +57,9 @@ func (a *Agent) dispatch(r *http.Request, route string, body []byte) response {
 		return a.handleVPN(body)
 	case "update":
 		return a.handleUpdate(r, body)
+	case "update-notify":
+		a.d.Act.NotifyUpdate()
+		return ok(map[string]any{"accepted": true})
 	case "rollback":
 		return a.handleRollback(body)
 	case "expose":

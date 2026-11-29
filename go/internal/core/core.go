@@ -617,7 +617,7 @@ func (c *core) watchChannel(ctx context.Context, ch <-chan api.ChannelState, uns
 				c.failStart(errors.New(st.Reason))
 			}
 			if st.State == "up" {
-				go c.checkUpdateAvailable(c.runCtx) // не ctx сети: перезапуск канала/сети его отменяет
+				go c.checkUpdateAvailable(c.runCtx, false) // не ctx сети: перезапуск канала/сети его отменяет
 				c.upOnce.Store(true)
 				c.clearLastErr()
 				if c.gen != "" {
@@ -779,14 +779,15 @@ func (c *core) healthLoop(ctx context.Context) {
 	}
 }
 
-// checkUpdateAvailable: проверка по событию «канал up»; новая не-bad версия ставится сама (dev-сборка — только событие «available»).
-func (c *core) checkUpdateAvailable(ctx context.Context) {
+// checkUpdateAvailable: проверка по событию «канал up» или уведомлению сервера о выпуске (force — мимо интервала);
+// новая не-bad версия ставится сама (dev-сборка — только событие «available»).
+func (c *core) checkUpdateAvailable(ctx context.Context, force bool) {
 	if c.upd == nil || ctx.Err() != nil || (c.cfg != nil && !c.cfg.Update.Auto) {
 		return
 	}
 	now := time.Now().UnixNano()
 	last := c.updCheckAt.Load()
-	if last != 0 && now-last < int64(updateCheckGap) {
+	if !force && last != 0 && now-last < int64(updateCheckGap) {
 		return
 	}
 	if !c.updCheckAt.CompareAndSwap(last, now) {

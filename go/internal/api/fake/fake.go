@@ -87,6 +87,8 @@ func (a *Actions) LogZip(w io.Writer) error                        { return erro
 func (a *Actions) LogSend(ctx context.Context) error               { fmt.Println("fake: LogSend"); return nil }
 func (a *Actions) Leftovers(ctx context.Context) ([]string, error) { return nil, nil }
 func (a *Actions) Restart(ctx context.Context) error               { fmt.Println("fake: Restart"); return nil }
+func (a *Actions) NotifyUpdate() {}
+
 func (a *Actions) Rollback(ctx context.Context, reason string) error {
 	fmt.Printf("fake: Rollback %s\n", reason)
 	return nil
