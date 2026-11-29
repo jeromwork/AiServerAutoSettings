@@ -2,7 +2,6 @@ package channel
 
 import (
 	"context"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,16 +9,12 @@ import (
 	"time"
 )
 
-// Замер путей селектора chan: реальный HTTP-запрос через каждый путь (Clash API /proxies/<имя>/delay), а не голый
-// TCP-connect: чужой TUN (Happ) может сам принять TCP. Запускается только по событиям (старт канала, смена сети,
-// смена чужого VPN, обрыв сессии), периодических опросов нет.
+// Замер путей селектора chan — по реальной работе канала: SSH-рукопожатие до 109 через вход пути + ответ сервера на
+// keepalive@openssh.com (та же проверка, что в гонке, raceVerify). Синтетических целей (127.0.0.1:1080, gstatic) нет.
+// Запускается только по событиям (старт канала, смена сети, смена чужого VPN, обрыв сессии), периодических опросов нет.
+var measureTimeout = 5 * time.Second
+
 const (
-	measureTimeout = 3 * time.Second
-	// Цели замера. Первая — mixed-in сервера (127.0.0.1:1080 у выхода пути): любой HTTP-ответ (400) приходит с самого
-	// сервера, без выхода в интернет и без 104. Серверный sing-box при этом пропускает и интернет (route.final), поэтому
-	// запасная цель — gstatic, если на сервере mixed-in нет.
-	measureURL  = "http://127.0.0.1:1080/"
-	measureURL2 = "http://www.gstatic.com/generate_204"
 	// Гистерезис: с живого пути уходим, только если новый быстрее и на долю, и на абсолют.
 	hystRatio = 0.7
 	hystMinMs = 30
@@ -30,14 +25,10 @@ func (c *chn) measurePaths(names []string) map[string]int {
 	if c.measureFn != nil {
 		return c.measureFn(names)
 	}
-	out := c.measureVia(names, measureURL)
-	if len(out) == 0 { // на сервере нет локальной цели — пробуем интернет-цель
-		out = c.measureVia(names, measureURL2)
+	r := c.racer()
+	if r == nil {
+		return nil
 	}
-	return out
-}
-
-func (c *chn) measureVia(names []string, target string) map[string]int {
 	var mu sync.Mutex
 	out := map[string]int{}
 	var wg sync.WaitGroup
@@ -45,17 +36,19 @@ func (c *chn) measureVia(names []string, target string) map[string]int {
 		wg.Add(1)
 		go func(n string) {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), measureTimeout+time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), measureTimeout)
 			defer cancel()
-			var r struct {
-				Delay int `json:"delay"`
+			t := time.Now()
+			cl, _, err := c.dialPath(ctx, r, n)
+			if err != nil {
+				return
 			}
-			q := url.Values{"url": {target}, "timeout": {"3000"}}
-			if err := c.sb.Clash(ctx, "GET", "/proxies/"+url.PathEscape(n)+"/delay?"+q.Encode(), nil, &r); err != nil || r.Delay <= 0 {
+			defer cl.Close()
+			if raceVerify(ctx, cl) != nil {
 				return
 			}
 			mu.Lock()
-			out[n] = r.Delay
+			out[n] = max(int(time.Since(t).Milliseconds()), 1)
 			mu.Unlock()
 		}(n)
 	}
