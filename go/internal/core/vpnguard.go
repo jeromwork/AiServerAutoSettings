@@ -60,7 +60,7 @@ func (g *tunGuard) canTUN(what string) bool {
 	g.c.log.Error("tun.need-admin", "what", what, "why", NeedAdminWhy)
 	if !g.noAdminNote {
 		g.noAdminNote = true
-		platform.Notify("RemoteAgents", strings.ToUpper(what[:1])+what[1:]+" не включён: "+NeedAdminWhy)
+		platform.Notify("RemoteAgents", what+" не включён: "+NeedAdminWhy)
 	}
 	return false
 }
