@@ -85,6 +85,40 @@ type Forwarder struct {
 	bindCB   func(busy string)
 	bindLast string
 	bindSent bool
+
+	busyStep  int         // шаг растущей паузы повтора привязки занятого порта (под bindMu)
+	busyTimer *time.Timer // одноразовый дедлайн следующей попытки (под bindMu)
+}
+
+// busyBackoff — пауза между повторами привязки занятого порта (ОС не даёт события «порт освободился»).
+var busyBackoff = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
+
+// armBusyRetry — пока есть занятые порты: следующая попытка по дедлайну с растущей паузой (2→5→15→30 с, потолок 30 с);
+// всё привязано — повторы прекращаются. Событийные Rebind (сеть, канал up) работают независимо.
+func (f *Forwarder) armBusyRetry(busy string) {
+	f.bindMu.Lock()
+	defer f.bindMu.Unlock()
+	if busy == "" {
+		f.busyStep = 0
+		if f.busyTimer != nil {
+			f.busyTimer.Stop()
+			f.busyTimer = nil
+		}
+		return
+	}
+	if f.busyTimer != nil {
+		return // дедлайн уже взведён
+	}
+	d := busyBackoff[f.busyStep]
+	if f.busyStep < len(busyBackoff)-1 {
+		f.busyStep++
+	}
+	f.busyTimer = time.AfterFunc(d, func() { // timer-ok: A одноразовый дедлайн повтора привязки занятого порта, растущая пауза
+		f.bindMu.Lock()
+		f.busyTimer = nil
+		f.bindMu.Unlock()
+		f.Rebind()
+	})
 }
 
 // SetBindAlert — получатель итога привязки фиксированных портов (Happier, пробросы, прокси ЛВС): busy — список
@@ -116,6 +150,7 @@ func (f *Forwarder) BusyPorts() string {
 // flushBind — сообщить итог привязки, если он изменился. Без f.mu.
 func (f *Forwarder) flushBind() {
 	busy := f.BusyPorts()
+	f.armBusyRetry(busy)
 	f.bindMu.Lock()
 	cb := f.bindCB
 	if cb == nil || (f.bindSent && busy == f.bindLast) {
@@ -243,6 +278,7 @@ func (f *Forwarder) Stop(ctx context.Context) error {
 	}
 	f.closed = true
 	f.cancel()
+	f.armBusyRetry("")
 	close(f.retryStop)
 
 	// Close internal socks

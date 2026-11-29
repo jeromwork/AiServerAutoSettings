@@ -166,3 +166,24 @@ func TestBuildOf(t *testing.T) {
 		t.Fatal("-test — dev: автообновление выключено")
 	}
 }
+
+// Отказ «выход 104 мёртв» снят: событие перепроверки запускается только при установленном exitDead; без него — ничего.
+func TestRecheckExitDeadOnlyWhenDead(t *testing.T) {
+	var g *tunGuard
+	g.recheckExitDead(nil, "x") // nil-защита
+	g = &tunGuard{}
+	g.recheckExitDead(nil, "x") // exitDead не стоит — checkExit не вызывается (иначе паника на nil core)
+}
+
+// Тревога exit104-dead снимается, как только статус VPN приходит без cause (успешная перепроверка), и тост «Восстановлено» один.
+func TestAlertExit104DeadClearsOnceNoDup(t *testing.T) {
+	c := &core{alerts: NewAlertSet()}
+	k := &sinkRec{}
+	c.alerts.AddSink(k)
+	c.alertsObserve("vpn", map[string]any{"state": "up", "cause": "exit104", "lock": true})
+	c.alertsObserve("vpn", map[string]any{"state": "up"})
+	c.alertsObserve("vpn", map[string]any{"state": "up"})
+	if len(k.cleared) != 1 || len(c.alerts.List()) != 0 {
+		t.Fatalf("cleared=%v list=%+v", k.cleared, c.alerts.List())
+	}
+}

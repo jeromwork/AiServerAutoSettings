@@ -119,6 +119,16 @@ func proxyFn(u *url.URL) func(*http.Request) (*url.URL, error) {
 	return http.ProxyURL(u)
 }
 
+// recheckExitDead — событие «выход мог ожить» (снят отказ, канал up): если стоит отказ «выход 104 мёртв», перепроверить выход.
+// Успешная проверка снимает exitDead и тревогу exit104-dead (статус vpn публикуется без cause). Без опроса.
+func (g *tunGuard) recheckExitDead(ctx context.Context, why string) {
+	if g == nil || !g.exitDead.Load() {
+		return
+	}
+	g.c.log.Info("vpn.exit-recheck", "why", why)
+	go g.checkExit(ctx, "button") // "button": проверка допустима и до готовности мостов
+}
+
 // checkExit — одна проверка выхода (по событию). Если уже идёт — не запускает вторую. Результат кладётся в снимок статуса VPN.
 func (g *tunGuard) checkExit(ctx context.Context, reason string) {
 	// Проверка выхода по событию «мост выбран» (проба туннеля прошла → "up"). Прочие события до готовности мостов не проверяют:

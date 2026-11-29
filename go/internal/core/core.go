@@ -669,6 +669,7 @@ func (c *core) watchChannel(ctx context.Context, ch <-chan api.ChannelState, uns
 					}
 				}
 				c.publishReady("Связь с сервером установлена, конфиг принят.")
+				c.tun.recheckExitDead(c.runCtx, "channel-up")
 				c.sendGood()
 			}
 			c.logHealth()

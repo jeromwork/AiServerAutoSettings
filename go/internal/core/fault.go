@@ -75,6 +75,9 @@ func (c *core) fault(ctx context.Context, target, op string, dur time.Duration, 
 		if on && c.tun != nil {
 			go c.tun.checkExit(context.WithoutCancel(ctx), "button") // событие: сразу показать, как программа видит «104 мёртв»
 		}
+		if !on && c.tun != nil {
+			c.tun.recheckExitDead(context.WithoutCancel(ctx), "fault-off") // отказ снят (в т.ч. дедлайном): тревога exit104-dead снимается перепроверкой
+		}
 	case strings.HasPrefix(target, "port:"):
 		n, err := strconv.Atoi(strings.TrimPrefix(target, "port:"))
 		if err != nil || n < 1 || n > 65535 {
