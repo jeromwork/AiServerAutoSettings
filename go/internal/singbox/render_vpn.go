@@ -427,11 +427,8 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 		"auto_route": true, "strict_route": lock && !rc.ForeignVPN, // рядом с чужим TUN (Happ) strict_route/WFP вешает открытие адаптера
 		"route_address":         SplitRoutes(rc.VPNSplit),
 		"route_exclude_address": excludeSet(rc, sel.hosts)}
-	if !dnsVia {
-		// Без галочки: не вешать 172.19.8.2 DNS-сервером на адаптер: в конфиге нет dns/hijack-dns, он не отвечал бы (~11 с ожидания на каждое имя).
-		// С галочкой dns_mode не задан: адаптер получает DNS 172.19.8.2 (адрес TUN), его отвечает hijack-dns.
-		tun["dns_mode"] = "disabled"
-	}
+	// Всегда: адаптеру не назначается DNS (172.19.8.2 вешал ожидание ~11 с и оставался на адаптере после снятия галочки).
+	tun["dns_mode"] = "disabled"
 	if lock && vpnGOOS == "linux" {
 		// Linux: sing-box сам ставит таблицу nftables и ip rule и снимает их при выходе; остатки после kill убирает platform.SweepVPNLock.
 		tun["auto_redirect"] = true
