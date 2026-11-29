@@ -174,3 +174,28 @@ func TestBusyFlagLifecycle(t *testing.T) {
 		t.Fatalf("состояние без Busy: %+v", st)
 	}
 }
+
+// Замер идёт через ворота: не больше K рукопожатий одновременно, мс — от получения слота, без ожидания.
+func TestMeasureThroughGate(t *testing.T) {
+	old := raceHandshakeCap
+	raceHandshakeCap = 150 * time.Millisecond
+	defer func() { raceHandshakeCap = old }()
+	good := newSigner(t)
+	var cur, max int32
+	sb := &raceSB{paddr: map[string]string{}}
+	for i := 0; i < 8; i++ {
+		n := "h" + string(rune('a'+i))
+		sb.paddr[n] = countListener(t, &cur, &max)
+		sb.names = append(sb.names, n)
+	}
+	sb.paddr["ok"] = sshStub(t, good)
+	sb.names = append(sb.names, "ok") // ok — 9-й: ждёт слот за зависшими (≥150 мс)
+	c := newRaceChan(t, sb, good)
+	ms := c.measurePaths(sb.names)
+	if m := atomic.LoadInt32(&max); m > int32(raceHandshakeK) || m == 0 {
+		t.Fatalf("одновременных рукопожатий %d", m)
+	}
+	if v := ms["ok"]; v <= 0 || v >= 100 {
+		t.Fatalf("мс включает ожидание слота: %d", v)
+	}
+}

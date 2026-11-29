@@ -37,6 +37,7 @@ type hsGate struct {
 	maxSeen int
 	drops   int // из них закончились обрывом (EOF/reset/forcibly closed)
 	waiters []*hsWaiter
+	at      map[int]time.Time // когда путь получил слот (для замера без ожидания)
 }
 type hsWaiter struct {
 	idx int
@@ -45,7 +46,11 @@ type hsWaiter struct {
 
 func newHSGate(k int) *hsGate { return &hsGate{k: max(k, 1)} }
 
-func (g *hsGate) grantLocked() {
+func (g *hsGate) grantLocked(idx int) {
+	if g.at == nil {
+		g.at = map[int]time.Time{}
+	}
+	g.at[idx] = time.Now()
 	g.active++
 	g.begun++
 	if g.active > g.maxSeen {
@@ -56,7 +61,7 @@ func (g *hsGate) grantLocked() {
 func (g *hsGate) acquire(ctx context.Context, idx int) (func(), error) {
 	g.mu.Lock()
 	if g.active < g.k {
-		g.grantLocked()
+		g.grantLocked(idx)
 		g.mu.Unlock()
 		return g.release, nil
 	}
@@ -96,9 +101,12 @@ func (g *hsGate) release() {
 	}
 	w := g.waiters[bi]
 	g.waiters = append(g.waiters[:bi], g.waiters[bi+1:]...)
-	g.grantLocked()
+	g.grantLocked(w.idx)
 	close(w.ch)
 }
+
+// slotAt — момент получения слота путём idx.
+func (g *hsGate) slotAt(idx int) time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.at[idx] }
 
 func (g *hsGate) noteDrop() { g.mu.Lock(); g.drops++; g.mu.Unlock() }
 
