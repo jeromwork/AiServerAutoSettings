@@ -168,6 +168,9 @@ func runCLI(ctx context.Context, name string, args []string) int {
 	case "pause", "resume":
 		return cliPause(p, name == "pause")
 
+	case "debug":
+		return cliDebug(p, fs.Args())
+
 	case "update":
 		fmt.Fprintln(os.Stderr, "update: run through the web page or the running core (api.Actions.UpdateNow)")
 		return 1
@@ -347,4 +350,54 @@ func diskShellCall(p api.Paths, cmd, path string) (string, error) {
 		return "", errors.New(r.Error)
 	}
 	return r.Message, nil
+}
+
+// cliDebug — `remoteagents debug fault <цель> on|off` | `debug fault list`: отладочная имитация отказов в живом ядре (только память, до перезапуска).
+func cliDebug(p api.Paths, a []string) int {
+	const usage = "usage: remoteagents debug fault <path|server|exit104|port:N> on|off | debug fault list"
+	if len(a) < 2 || a[0] != "fault" {
+		fmt.Fprintln(os.Stderr, usage)
+		return 2
+	}
+	target, op := "", a[1]
+	if op != "list" {
+		if len(a) < 3 {
+			fmt.Fprintln(os.Stderr, usage)
+			return 2
+		}
+		target, op = a[1], a[2]
+	}
+	b, err := os.ReadFile(filepath.Join(p.State, core.UIURLFile))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "core is not running (no webui address)")
+		return 1
+	}
+	u, err := url.Parse(strings.TrimSpace(string(b)))
+	if err != nil || u.Host == "" {
+		fmt.Fprintln(os.Stderr, "debug: bad webui address")
+		return 1
+	}
+	u.Path = "/api/fault"
+	cl := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	resp, err := cl.PostForm(u.String(), url.Values{"target": {target}, "op": {op}})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "debug: core did not answer:", err)
+		return 1
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var r struct {
+		OK     bool     `json:"ok"`
+		Error  string   `json:"error"`
+		Faults []string `json:"faults"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&r) != nil || !r.OK {
+		fmt.Fprintln(os.Stderr, "debug:", r.Error)
+		return 1
+	}
+	if len(r.Faults) == 0 {
+		fmt.Println("faults: none")
+	} else {
+		fmt.Println("faults: " + strings.Join(r.Faults, ", "))
+	}
+	return 0
 }

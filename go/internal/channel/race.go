@@ -343,6 +343,9 @@ func raceError(tried []string, fails map[string]string, extra ...string) error {
 // dialPath — SSH-рукопожатие по входу пути. Отказ TCP на входе sing-box (перезапуск, порт ещё не слушает) — не отказ пути:
 // ждём событие Ready (или короткий шаг, если Ready уже закрыт) и берём адрес заново — порты могли смениться.
 func (c *chn) dialPath(ctx context.Context, r pathRacer, name string) (*ssh.Client, *activityConn, error) {
+	if err := c.faultErr(name); err != nil {
+		return nil, nil, err
+	}
 	var lastErr error
 	ready0 := c.sb.Ready()
 	for attempt := 0; ; attempt++ {

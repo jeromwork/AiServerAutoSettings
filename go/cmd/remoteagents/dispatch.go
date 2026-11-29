@@ -75,7 +75,7 @@ func dispatch(ctx context.Context, args []string) int {
 		}
 		return c.Run(ctx, args[2:])
 
-	case "open", "status", "config", "update", "leftovers", "rollback", "pause", "resume", "disk-shell":
+	case "open", "status", "config", "update", "leftovers", "rollback", "pause", "resume", "disk-shell", "debug":
 		return runCLI(ctx, args[0], args[1:])
 
 	case "install", "uninstall":

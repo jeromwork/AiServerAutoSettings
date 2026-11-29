@@ -96,6 +96,7 @@ type chn struct {
 
 	powerGuard bool          // от Suspend до подтверждения связи после Resume: потери связи не метят путь плохим
 	resEvent   chan struct{} // Resume при живой сессии: немедленная проверка живости
+	flt        faultState    // имитация отказов (fault.go)
 }
 
 // New validates the configuration (strict hostKey is mandatory) and builds the channel.
@@ -895,6 +896,10 @@ func (k *conn) closeOnce() {
 // connect поднимает соединение до RALAB-CHANNEL-UP. Ничего не публикует (c.client, состояние) — это делает вызывающий.
 // При каждом подключении снимаются прежние серверные сессии этого ПК («последняя побеждает»).
 func (c *chn) connect(ctx context.Context, path, addr string) (*conn, error) {
+	if err := c.faultErr(path); err != nil {
+		c.log.Warn("dial-fail", "via", path, "addr", addr, "err", err.Error())
+		return nil, err
+	}
 	cl, ac, err := c.dial(ctx, addr)
 	if err != nil {
 		c.log.Warn("dial-fail", "via", path, "addr", addr, "err", err.Error())
@@ -1014,6 +1019,10 @@ func (c *chn) session(ctx context.Context, first bool) (string, error) {
 			return path, fmt.Errorf("%w: server session ended", errWasUp)
 		case <-c.kick:
 			return path, fmt.Errorf("%w: path switch", errWasUp)
+		case <-c.flt.events():
+			if c.faultBlocked(path) {
+				return path, fmt.Errorf("%w: fault-injected", errWasUp)
+			}
 		case <-c.handover:
 			pend := c.takePending()
 			if c.racer() == nil { // без входов по путям — прежний порядок: выбор в селекторе chan

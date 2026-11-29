@@ -248,6 +248,7 @@ func (u *UI) registerHandlers(mux *http.ServeMux) {
 	mux.HandleFunc("/api/events", u.handleEvents)
 	mux.HandleFunc("/api/restart", u.handleRestart)
 	mux.HandleFunc("/api/pause", u.handlePause)
+	mux.HandleFunc("/api/fault", u.handleFault)
 	mux.HandleFunc("/api/disk/shell", u.handleDiskShell)
 	mux.HandleFunc("/api/exit", u.handleExit)
 	mux.HandleFunc("/exit", u.handleExit)
@@ -764,4 +765,31 @@ func (u *UI) handleDiskShell(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	replyJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+}
+
+// handleFault — POST /api/fault target=<цель> op=on|off|list: отладочная имитация отказов (E6); нужна поддержка в Actions (ядро).
+func (u *UI) handleFault(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !u.checkAuth(w, req) {
+		return
+	}
+	if !parseForm(w, req) {
+		return
+	}
+	fa, ok := u.act.(interface {
+		Fault(ctx context.Context, target, op string) ([]string, error)
+	})
+	if !ok {
+		replyJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "not-supported"})
+		return
+	}
+	list, err := fa.Fault(context.WithoutCancel(req.Context()), req.PostFormValue("target"), req.PostFormValue("op"))
+	if err != nil {
+		replyJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	replyJSON(w, http.StatusOK, map[string]any{"ok": true, "faults": list})
 }

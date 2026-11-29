@@ -140,13 +140,13 @@ func (g *tunGuard) checkExit(ctx context.Context, reason string) {
 	res := exitResult{Expected: expectedExitIPs(c.cfg), At: time.Now().Format(time.RFC3339), Reason: reason}
 	res.Known = len(res.Expected) > 0
 	px := g.probeProxy() // адрес выхода — через vpn-out нашего VPN, а не напрямую из процесса программы (он мимо туннеля)
-	ip, rem, err := fetchExitIPVia(ctx, px)
+	ip, rem, err := fetchExitFault(ctx, px)
 	if err != nil && px != nil && ctx.Err() == nil {
 		// Первый запрос после подъёма мог попасть на ещё прогревающийся мост: один повтор сразу (по событию «ответа нет», не по таймеру)
 		// при том же процессе VPN; адрес входа перечитывается — перезапуск VPN поменял бы порт.
 		if px2 := g.probeProxy(); px2 != nil {
 			px = px2
-			ip, rem, err = fetchExitIPVia(ctx, px)
+			ip, rem, err = fetchExitFault(ctx, px)
 		}
 	}
 	if err != nil {
@@ -226,4 +226,12 @@ func (g *tunGuard) exitConfirmed(res exitResult) bool {
 	}
 	_, ok := g.tunExitOK()
 	return ok
+}
+
+// fetchExitFault — fetchExitIPVia с имитацией «выход 104 мёртв» (debug fault exit104): адрес не получен, сервер при этом доступен.
+func fetchExitFault(ctx context.Context, px *url.URL) (string, string, error) {
+	if faultExit104.Load() {
+		return "", "", errors.New("fault-injected: выход 104")
+	}
+	return fetchExitIPVia(ctx, px)
 }

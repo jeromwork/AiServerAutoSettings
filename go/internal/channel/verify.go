@@ -98,6 +98,10 @@ func (c *chn) probePath(ctx context.Context) bool {
 	if path == "" {
 		return false
 	}
+	if c.faultErr(path) != nil {
+		c.log.Info("underlay-probe", "via", path, "ok", false, "err", "fault-injected")
+		return false
+	}
 	pctx, cancel := context.WithTimeout(ctx, c.o.DialTimeout)
 	defer cancel()
 	cl, _, err := c.dial(pctx, addr)

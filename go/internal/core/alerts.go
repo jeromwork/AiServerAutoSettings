@@ -29,6 +29,7 @@ const (
 	AlertUpdateFailed   = "update-failed"     // обновление не выполнено
 	AlertUpdateRollback = "update-rolledback" // новая версия не заработала, возвращена прежняя
 	AlertLanError       = "lan-error"         // TUN ЛВС не поднялся
+	// AlertFault (fault.go) — включена имитация отказа
 )
 
 // Alert — активная тревога.

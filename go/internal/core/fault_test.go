@@ -1,0 +1,86 @@
+package core
+
+import (
+	"context"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+
+	"remoteagents/internal/api"
+	"remoteagents/internal/api/fake"
+)
+
+type faultCh struct {
+	api.Channel
+	on map[string]bool
+}
+
+func (f *faultCh) SetFault(t string, on bool) error { f.on[t] = on; return nil }
+func (f *faultCh) FaultList() []string              { return nil }
+
+func faultAlertText(c *core) string {
+	for _, a := range c.alerts.List() {
+		if a.ID == AlertFault {
+			return a.Text
+		}
+	}
+	return ""
+}
+
+func TestFaultExit104AndAlert(t *testing.T) {
+	c := &core{alerts: NewAlertSet(), log: &fake.Logger{}}
+	defer faultExit104.Store(false)
+	if _, err := c.Fault(context.Background(), "exit104", "on"); err != nil {
+		t.Fatal(err)
+	}
+	if !faultExit104.Load() {
+		t.Fatal("exit104 не включён")
+	}
+	if _, _, err := fetchExitFault(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "fault-injected") {
+		t.Fatalf("ожидался fault-injected: %v", err)
+	}
+	if txt := faultAlertText(c); !strings.Contains(txt, "Включена имитация отказа") || !strings.Contains(txt, "exit104") {
+		t.Fatalf("тревога: %q", txt)
+	}
+	if _, err := c.Fault(context.Background(), "exit104", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if faultExit104.Load() || faultAlertText(c) != "" {
+		t.Fatal("off не снял отказ и тревогу")
+	}
+}
+
+func TestFaultPortHeldWhileOn(t *testing.T) {
+	l, _ := net.Listen("tcp", "127.0.0.1:0")
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	c := &core{alerts: NewAlertSet(), log: &fake.Logger{}}
+	tg := "port:" + strconv.Itoa(port)
+	if _, err := c.Fault(context.Background(), tg, "on"); err != nil {
+		t.Fatal(err)
+	}
+	if l2, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port)); err == nil {
+		l2.Close()
+		t.Fatal("порт не занят")
+	}
+	if _, err := c.Fault(context.Background(), tg, "off"); err != nil {
+		t.Fatal(err)
+	}
+	l3, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatalf("порт не освобождён: %v", err)
+	}
+	l3.Close()
+}
+
+func TestFaultPathGoesToChannel(t *testing.T) {
+	fc := &faultCh{on: map[string]bool{}}
+	c := &core{alerts: NewAlertSet(), log: &fake.Logger{}, ch: fc}
+	if list, err := c.Fault(context.Background(), "ws-sslip", "on"); err != nil || len(list) != 1 || !fc.on["ws-sslip"] {
+		t.Fatalf("list=%v err=%v on=%v", list, err, fc.on)
+	}
+	if _, err := c.Fault(context.Background(), "ws-sslip", "off"); err != nil || fc.on["ws-sslip"] {
+		t.Fatalf("off: %v", err)
+	}
+}
