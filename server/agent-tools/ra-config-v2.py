@@ -33,6 +33,32 @@ if '--no-fetch' not in sys.argv:
     open(d + '/sp.json', 'w').write(sh('ra-lab', 'exec', 'ssh -n -o BatchMode=yes -o ConnectTimeout=8 sparfum cat /opt/rd-entry/client.json', '--max-time', '20', t=30))
     sp = json.load(open(d + '/sp.json'))
     entries, secrets = ['sparfum'], {'sparfum': json.dumps(sp, separators=(',', ':'))}
+def exit_ips():
+    """Ожидаемые внешние адреса выхода VPN (vpn.exitIPs). Порядок источников: RA_EXIT_IPS (через запятую) -> master-config proxyOut.exitIp
+    (server-apply, если лежит на сервере) -> адрес proxy-out из /etc/sing-box/config.json (egress-прокси сервера; IP-литерал).
+    Ничего не найдено -> [] (клиент тогда сравнивает с IP узлов vpn.nodes и пишет known=false)."""
+    import ipaddress
+    def ok(v):
+        try: return str(ipaddress.ip_address(str(v).strip()))
+        except ValueError: return None
+    if os.environ.get('RA_EXIT_IPS'):
+        return [x for x in map(ok, os.environ['RA_EXIT_IPS'].split(',')) if x]
+    def jload(path):
+        r = subprocess.run(['sudo', 'cat', path], capture_output=True, text=True, timeout=10)
+        return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
+    for f in ('/etc/remoteagents/server-apply/server-apply.json', '/etc/remoteagents/server-apply/master.json'):
+        try: v = ok((jload(f).get('proxyOut') or {}).get('exitIp'))
+        except Exception: v = None
+        if v: return [v]
+    try:
+        for o in jload('/etc/sing-box/config.json').get('outbounds', []):
+            if o.get('tag') == 'proxy-out':
+                v = ok(o.get('server'))
+                if v: return [v]
+    except Exception:
+        pass
+    return []
+EXIT_IPS = exit_ips()
 pub = open('/etc/ssh/ssh_host_ed25519_key.pub').read().split()
 subnets = json.load(open('/tmp/ra-lan.json')) if os.path.exists('/tmp/ra-lan.json') else None
 cfg = {"format": "remoteagents-2", "name": name,

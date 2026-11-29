@@ -64,10 +64,13 @@ func SplitRoutes(n int) []string {
 	return out
 }
 
-// VPNProbeURL — адрес проверки туннеля (не РФ → всегда через vpn-out).
 // VPNProbeAddr — адрес для проверки интерфейса выхода (не РФ, не в исключениях vpnExclude → по маршрутам идёт в наш TUN).
 const VPNProbeAddr = "8.8.8.8:53"
 
+// VPNProbeInbound — тег локального mixed-входа проверок (127.0.0.1:ChanPort), всегда ведущего в vpn-out.
+const VPNProbeInbound = "vpn-probe"
+
+// VPNProbeURL — адрес проверки туннеля (не РФ → всегда через vpn-out).
 const VPNProbeURL = "https://www.gstatic.com/generate_204"
 
 // resolveHost — IP узла для исключения из TUN; имена — через системный DNS с пределом 3 с (событийно: только при сборке конфига).
@@ -324,11 +327,16 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	if name == "" {
 		return nil, errors.New("singbox: vpn: instance")
 	}
-	rules := []m{
-		{"process_name": vpnDirectProcs, "outbound": "vpn-direct"},
-		{"action": "sniff"},
-		{"ip_is_private": true, "outbound": "vpn-direct"},
+	rules := []m{}
+	if rc.ChanPort > 0 {
+		// Локальный вход проверок программы (проба туннеля, адрес выхода): всегда в vpn-out. Процесс программы (ra-core) в vpnDirectProcs
+		// и по TUN идёт мимо туннеля, поэтому проверять через него нельзя; этот вход стоит первым правилом.
+		rules = append(rules, m{"inbound": []string{VPNProbeInbound}, "outbound": "vpn-out"})
 	}
+	rules = append(rules,
+		m{"process_name": vpnDirectProcs, "outbound": "vpn-direct"},
+		m{"action": "sniff"},
+		m{"ip_is_private": true, "outbound": "vpn-direct"})
 	lock := rc.Cfg.VPN.LockExit // «выход только через наш адрес»: никаких прямых исключений (РФ, домены), strict_route
 	var suffixes []string
 	for _, d := range rc.Cfg.VPN.Direct.Domains {
@@ -372,6 +380,10 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 		// Linux: sing-box сам ставит таблицу nftables и ip rule и снимает их при выходе; остатки после kill убирает platform.SweepVPNLock.
 		tun["auto_redirect"] = true
 	}
+	inbounds := []m{tun}
+	if rc.ChanPort > 0 {
+		inbounds = append(inbounds, m{"type": "mixed", "tag": VPNProbeInbound, "listen": "127.0.0.1", "listen_port": rc.ChanPort})
+	}
 	outs := append([]m(nil), sel.outs...)
 	direct := m{"type": "direct", "tag": "vpn-direct"}
 	if rc.ForeignVPN && rc.DefaultIface != "" {
@@ -386,7 +398,7 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	if rc.ForeignVPN && rc.LogFile != "" {
 		logCfg = m{"level": "debug", "output": rc.LogFile, "timestamp": true}
 	}
-	return json.Marshal(m{"log": logCfg, "inbounds": []m{tun}, "outbounds": outs, "route": route,
+	return json.Marshal(m{"log": logCfg, "inbounds": inbounds, "outbounds": outs, "route": route,
 		"experimental": m{"clash_api": m{"external_controller": fmt.Sprintf("127.0.0.1:%d", rc.ClashPort), "secret": rc.ClashSecret}}})
 }
 

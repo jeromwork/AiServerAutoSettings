@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,6 +66,7 @@ type box struct {
 	binSource      string
 	binErr         string
 	running        bool
+	missSig        string // последний записанный набор пропущенных путей (событие пишется при изменении)
 
 	// Снимок для чтения без s.mu: Start держит s.mu до 150 с (загрузка/запуск), а Status/Ready/Effective
 	// зовут страница и канал — они не должны ждать.
@@ -297,6 +300,7 @@ func (s *box) render(e api.Effective) ([]byte, error) {
 	if s.isVPN() {
 		return RenderVPN(rc)
 	}
+	rc.OnPaths = s.noteMissedPaths
 	if s.o.RawConfig == "" {
 		return Render(rc)
 	}
@@ -944,4 +948,25 @@ func (s *box) saveDiag(values any) {
 	}
 	_ = os.MkdirAll(s.p.Logs, 0o755)
 	_ = os.WriteFile(filepath.Join(s.p.Logs, "vpn-config.last.json"), b, 0o600)
+}
+
+// noteMissedPaths — событие singbox.paths-skipped о путях, не попавших в конфиг канала; повтор того же набора не пишется.
+func (s *box) noteMissedPaths(miss map[string]string) {
+	keys := make([]string, 0, len(miss))
+	for k := range miss {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, k := range keys {
+		parts = append(parts, k+": "+miss[k])
+	}
+	sig := strings.Join(parts, "; ")
+	s.vmu.Lock()
+	same := s.missSig == sig
+	s.missSig = sig
+	s.vmu.Unlock()
+	if !same && sig != "" {
+		s.log.Warn("singbox.paths-skipped", "count", len(miss), "msg", sig)
+	}
 }

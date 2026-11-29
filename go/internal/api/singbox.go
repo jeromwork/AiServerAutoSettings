@@ -16,6 +16,7 @@ type RenderContext struct {
 	ChanPort     int
 	PathPort     func(name string) int // локальный порт входа, ведущего прямо в путь name (0 — входы по путям не нужны/нет порта)
 	ClashPort    int
+	OnPaths      func(miss map[string]string) // render канала: пропущенные пути (имя → причина); вызывается при каждой сборке, дедуп — у вызывающего
 	ClashSecret  string
 	GeoIPPath    string   // State/geoip-ru.srs ("" — нет файла)
 	LANSocks     string   // "127.0.0.1:port" внутреннего SOCKS (Forwarder.InternalSocks); "" — LAN недоступен
