@@ -19,7 +19,7 @@ $d=@(Get-PnpDevice -Class Net -ErrorAction SilentlyContinue | Where-Object { $_.
 ConvertTo-Json -Compress -InputObject ([pscustomobject]@{live=$live;dev=$d})`
 
 func psRun(ctx context.Context, script string) ([]byte, error) {
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	cmd.SysProcAttr = wincon.HiddenAttr()
@@ -57,7 +57,7 @@ func removeDeadTun(ctx context.Context, own []string) (Report, error) {
 	for _, d := range selectDeadTun(devs, v.Live) {
 		label := d.InstanceID + " (" + d.FriendlyName + ", " + d.Status + ")"
 		rep.Found = append(rep.Found, label)
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		cmd := exec.CommandContext(cctx, "pnputil.exe", "/remove-device", d.InstanceID)
 		cmd.SysProcAttr = wincon.HiddenAttr()
 		o, e := cmd.CombinedOutput()

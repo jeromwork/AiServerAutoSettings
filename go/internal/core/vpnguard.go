@@ -29,22 +29,24 @@ type tunGuard struct {
 	vpnWhy       string
 	lanState     string // off | up | skipped-v2 | no-subnets | error
 	lanWhy       string
-	lastForeign  string       // последний чужой VPN, о котором писали в журнал
-	underlay     string       // адаптер, через который реально идёт трафик к нашему серверу (поверх чего работает VPN)
-	split        atomic.Int32 // длина нарезки route_address VPN (этап 1b), 0 — стандартные 0/1
-	bypass       string       // адаптер, куда уходят пробы мимо нашего TUN после нарезки ("" — нет)
-	blocked      atomic.Bool  // этап 3a: VPN перекрывает интернет (vpn.lockExit + сбой/непроверенный выход); читается при сборке конфига VPN
-	pfh          pfHolder     // этап 4: pf-якорь галочки (macOS)
-	pfWhy        string       // почему pf-блок не действует (— действует или не нужен)
-	lanOff       bool         // ЛВС выключена после падения до смены сети
-	exitBusy     atomic.Bool  // проверка выхода уже идёт
-	exitPending  atomic.Value // string: причина отложенной проверки, пришедшей во время идущей
-	bridgesReady atomic.Bool  // мост выбран (проба туннеля прошла) — с этого момента проверка выхода осмысленна
-	bridgeBusy   atomic.Bool  // замер группы по жалобе уже идёт (debounce B: пачка жалоб — один замер)
-	exitDead     atomic.Bool  // отказ (б): сервер (мост) доступен, выход 104 не работает; мосты не исключаются
-	dnsDirect    atomic.Bool  // запасной прямой DNS при неподтверждённом выходе (без lockExit)
-	exit         atomic.Value // exitResult, последний итог проверки выхода
-	inst         string       // тесты: экземпляр вместо c.clean.Instance()
+	lastForeign  string                                                  // последний чужой VPN, о котором писали в журнал
+	underlay     string                                                  // адаптер, через который реально идёт трафик к нашему серверу (поверх чего работает VPN)
+	split        atomic.Int32                                            // длина нарезки route_address VPN (этап 1b), 0 — стандартные 0/1
+	bypass       string                                                  // адаптер, куда уходят пробы мимо нашего TUN после нарезки ("" — нет)
+	blocked      atomic.Bool                                             // этап 3a: VPN перекрывает интернет (vpn.lockExit + сбой/непроверенный выход); читается при сборке конфига VPN
+	pfh          pfHolder                                                // этап 4: pf-якорь галочки (macOS)
+	pfWhy        string                                                  // почему pf-блок не действует (— действует или не нужен)
+	lanOff       bool                                                    // ЛВС выключена после падения до смены сети
+	cleanOnce    sync.Once                                               // чистка мёртвых адаптеров перед первым подъёмом TUN — один раз за жизнь ядра
+	cleanFn      func(context.Context, []string) (cleanup.Report, error) // тесты: подмена RemoveDeadTunDevices
+	exitBusy     atomic.Bool                                             // проверка выхода уже идёт
+	exitPending  atomic.Value                                            // string: причина отложенной проверки, пришедшей во время идущей
+	bridgesReady atomic.Bool                                             // мост выбран (проба туннеля прошла) — с этого момента проверка выхода осмысленна
+	bridgeBusy   atomic.Bool                                             // замер группы по жалобе уже идёт (debounce B: пачка жалоб — один замер)
+	exitDead     atomic.Bool                                             // отказ (б): сервер (мост) доступен, выход 104 не работает; мосты не исключаются
+	dnsDirect    atomic.Bool                                             // запасной прямой DNS при неподтверждённом выходе (без lockExit)
+	exit         atomic.Value                                            // exitResult, последний итог проверки выхода
+	inst         string                                                  // тесты: экземпляр вместо c.clean.Instance()
 	exclMu       sync.Mutex
 	excl         map[string]bool // мосты, исключённые из vpn-out после неверного выхода/провала пробы
 	exclTries    int
@@ -314,7 +316,7 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 // applyLAN — состояние ЛВС в общем sing-box; возвращает факт (поднят ли TUN ЛВС).
 func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, want bool) bool {
 	if want && !sb.Effective().LAN {
-		g.cleanDeadTun(ctx, "lan-start")
+		g.cleanDeadTunOnce(ctx)
 	}
 	c := g.c
 	if want && !sb.Effective().LAN && !g.canTUN("ЛВС") {
@@ -361,12 +363,16 @@ func (g *tunGuard) applyVPN(ctx context.Context, vsb api.Singbox, reason string,
 		}
 		actx, cancel := context.WithTimeout(ctx, to)
 		if want {
-			g.cleanDeadTun(ctx, "start") // перед подъёмом — убрать свои мёртвые адаптеры (иначе открытие рядом с чужим TUN виснет)
+			g.cleanDeadTunOnce(ctx) // один раз за жизнь ядра, фоном: убрать свои мёртвые адаптеры (иначе открытие рядом с чужим TUN виснет)
 		}
 		err := vsb.Apply(actx, api.Effective{VPN: want})
 		cancel()
 		if err != nil && want {
+			// ошибка открытия: чистка синхронно и одна повторная попытка подъёма
 			g.cleanDeadTun(ctx, "open-failed")
+			actx, cancel = context.WithTimeout(ctx, to)
+			err = vsb.Apply(actx, api.Effective{VPN: want})
+			cancel()
 		}
 		if err != nil && want && g.lastForeign != "" {
 			c.log.Error("vpn.apply-failed", "reason", reason, "err", err.Error())
@@ -909,11 +915,16 @@ func (g *tunGuard) bridgeComplaint(ctx context.Context) {
 }
 
 // cleanDeadTun — убрать мёртвые адаптеры wintun, оставшиеся от убитых sing-box (только свои; по событию: старт TUN, ошибка открытия).
+func (g *tunGuard) cleanDeadTunOnce(ctx context.Context) {
+	g.cleanOnce.Do(func() { go g.cleanDeadTun(ctx, "first-start") })
+}
+
 func (g *tunGuard) cleanDeadTun(ctx context.Context, why string) {
-	if g.c.clean == nil {
-		return
+	fn := g.cleanFn
+	if fn == nil {
+		fn = cleanup.RemoveDeadTunDevices
 	}
-	rep, err := cleanup.RemoveDeadTunDevices(ctx, []string{g.adapter("vpn"), g.adapter("lan")})
+	rep, err := fn(ctx, []string{g.adapter("vpn"), g.adapter("lan")})
 	if err != nil {
 		g.c.log.Error("tun.dead-clean", "why", why, "err", err.Error())
 		return
