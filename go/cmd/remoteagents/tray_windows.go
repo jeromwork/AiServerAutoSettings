@@ -57,7 +57,7 @@ func startTray(ctx context.Context, home string, cancel func()) func() {
 		systray.Quit()
 		select {
 		case <-done:
-		case <-time.After(2 * time.Second):
+		case <-time.After(2 * time.Second): // timer-ok: A дедлайн выхода трея
 		}
 	}
 }

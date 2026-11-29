@@ -180,7 +180,7 @@ func (p *proc) Stop(ctx context.Context) error {
 	default:
 	}
 	p.basket.soft(p.cmd)
-	t := time.NewTimer(5 * time.Second)
+	t := time.NewTimer(5 * time.Second) // timer-ok: A дедлайн мягкой остановки процесса
 	defer t.Stop()
 	select {
 	case <-p.done:

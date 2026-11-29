@@ -98,7 +98,7 @@ func (c *Cleaner) Run(ctx context.Context, reason string) []string {
 					issues = append(issues, err.Error())
 				}
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond) // timer-ok: A пауза между попытками очистки, ограничена числом попыток
 		}
 	}
 
@@ -130,7 +130,7 @@ func (c *Cleaner) Run(ctx context.Context, reason string) []string {
 			addr := t.Data["addr"]
 			deadline := time.Now().Add(500 * time.Millisecond)
 			for isPortListening(ctx, addr) && time.Now().Before(deadline) {
-				time.Sleep(50 * time.Millisecond)
+				time.Sleep(50 * time.Millisecond) // timer-ok: A опрос закрытия порта в пределах дедлайна 500 мс
 			}
 			if isPortListening(ctx, addr) {
 				removeErr = fmt.Errorf("listener %s still open", addr)

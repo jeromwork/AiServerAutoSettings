@@ -52,7 +52,7 @@ func resilientWatch(ctx context.Context, log api.Logger, open func(context.Conte
 				return
 			}
 			log.Warn("core: net-watch закрыт, переоткрываю", "gap", gap.String())
-			t := time.NewTimer(gap)
+			t := time.NewTimer(gap) // timer-ok: PENDING-OWNER пауза переоткрытия net-watch после закрытия (событийной замены нет)
 			select {
 			case <-ctx.Done():
 				t.Stop()
@@ -93,7 +93,7 @@ func debounce(ctx context.Context, in <-chan struct{}, d time.Duration) <-chan s
 					return
 				}
 				if t == nil {
-					t = time.NewTimer(d)
+					t = time.NewTimer(d) // timer-ok: B debounce после события смены сети
 				} else {
 					if !t.Stop() {
 						select {
@@ -224,6 +224,9 @@ func (c *core) watchNet(ctx context.Context) {
 		case rebuilt:
 			if d := c.getDisk(); d != nil {
 				d.NetChanged()
+			}
+			if fw, ok := c.getFw().(interface{ NetChanged() }); ok {
+				fw.NetChanged()
 			}
 			c.tun.reconcile(ctx, "net-changed")
 		case fc:

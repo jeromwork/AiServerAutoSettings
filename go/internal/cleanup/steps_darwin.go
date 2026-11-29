@@ -51,7 +51,7 @@ func (s *darwinSteps) removeProcess(ctx context.Context, t api.Trace) error {
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
 		return err
 	}
-	timer := time.NewTimer(500 * time.Millisecond)
+	timer := time.NewTimer(500 * time.Millisecond) // timer-ok: A дедлайн ожидания выхода процесса после SIGTERM
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():

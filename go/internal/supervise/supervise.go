@@ -67,7 +67,7 @@ func (p *execProcess) Stop(ctx context.Context) error {
 		return nil
 	}
 	stopProcessGroup(p.cmd)
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(5 * time.Second) // timer-ok: A дедлайн остановки процесса
 	defer timer.Stop()
 
 	select {
@@ -84,7 +84,7 @@ func (p *execProcess) Stop(ctx context.Context) error {
 	select {
 	case <-p.done:
 		return nil
-	case <-time.After(2 * time.Second):
+	case <-time.After(2 * time.Second): // timer-ok: A дедлайн остановки процесса
 		return fmt.Errorf("supervise: stop-timeout: process did not exit")
 	}
 }
@@ -386,6 +386,19 @@ func runCleanup(ctx context.Context, p api.Paths, log api.Logger, reason string)
 	}
 }
 
+// peekSwitchDeadline — дедлайн ожидающего переключения конфига (без блокировки: только чтение для расчёта таймера).
+func peekSwitchDeadline(p api.Paths) (time.Time, bool) {
+	b, err := os.ReadFile(filepath.Join(p.Config, "switch.json"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	var sw struct{ Deadline time.Time }
+	if json.Unmarshal(b, &sw) != nil || sw.Deadline.IsZero() {
+		return time.Time{}, false
+	}
+	return sw.Deadline, true
+}
+
 func checkSwitchExpire(p api.Paths, log api.Logger) (bool, error) {
 	unlock, err := lockFile(filepath.Join(p.State, api.LockOp))
 	if err != nil {
@@ -660,7 +673,7 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 				select {
 				case <-ctx.Done():
 					return api.SupExitDone
-				case <-time.After(100 * time.Millisecond):
+				case <-time.After(100 * time.Millisecond): // timer-ok: PENDING-OWNER повтор при занятой блокировке операции — событийной замены нет
 					continue
 				}
 			}
@@ -718,7 +731,7 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 			select {
 			case <-ctx.Done():
 				return api.SupExitDone
-			case <-time.After(500 * time.Millisecond):
+			case <-time.After(500 * time.Millisecond): // timer-ok: PENDING-OWNER пауза перед перезапуском ядра после падения (вне этапа T2)
 			}
 			continue
 		}
@@ -826,7 +839,7 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 			defer func() {
 				select {
 				case <-proc.Done():
-				case <-time.After(2 * time.Second):
+				case <-time.After(2 * time.Second): // timer-ok: A дедлайн дочитывания stderr после выхода процесса
 					return
 				}
 				if c := proc.ExitCode(); c != 0 && len(tail) > 0 {
@@ -851,7 +864,7 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 			defer close(readersDone)
 			select {
 			case <-proc.Done():
-				timer := time.NewTimer(time.Second)
+				timer := time.NewTimer(time.Second) // timer-ok: A дедлайн дренажа stdout/stderr после выхода процесса
 				defer timer.Stop()
 				select {
 				case <-stdoutDone:
@@ -870,12 +883,31 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 			_ = stdoutReader.Close()
 		}()
 		procDone := proc.Done()
-		tickInterval := 1000 * time.Millisecond
-		if fast {
-			tickInterval = 100 * time.Millisecond
+		// Одноразовый дедлайн-таймер (A): ближайший из silence/alive/long-run/switch-expire; пересчитывается после каждого сообщения ядра.
+		deadlineTimer := time.NewTimer(time.Hour) // timer-ok: A единственный дедлайн цикла; заводится заново через rearm
+		switchBusy := false
+		rearm := func() {
+			var next time.Time
+			add := func(t time.Time) {
+				if next.IsZero() || t.Before(next) {
+					next = t
+				}
+			}
+			if s.Current != s.LastGood {
+				add(startTime.Add(silenceTimeout))
+			} else {
+				add(lastSignalTime.Add(aliveTimeout))
+			}
+			if goodSeen && !ranLong {
+				add(startTime.Add(time.Duration(api.LongRunSec) * time.Second))
+			}
+			if dl, ok := peekSwitchDeadline(p); ok && !(switchBusy && !dl.After(time.Now())) {
+				add(dl) // занятая операция: просроченный дедлайн ждёт следующего сообщения ядра, не крутится таймером
+			}
+			switchBusy = false
+			deadlineTimer.Reset(max(time.Until(next), time.Millisecond))
 		}
-		ticker := time.NewTicker(tickInterval)
-		switchTick := 0
+		rearm()
 
 	processLoop:
 		for {
@@ -887,6 +919,7 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 						stop()
 						break processLoop
 					}
+					rearm()
 				} else {
 					messages = nil
 				}
@@ -904,7 +937,7 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 				}
 				break processLoop
 			case <-ctx.Done():
-				ticker.Stop()
+				deadlineTimer.Stop()
 				stop()
 				childCancel()
 				readCancel()
@@ -915,17 +948,17 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 				<-readersDone
 				runCleanup(ctx, p, log, "exit")
 				return api.SupExitDone
-			case <-ticker.C:
+			case <-deadlineTimer.C:
 				now := time.Now()
 				if s.Current != s.LastGood {
-					if now.Sub(startTime) > silenceTimeout {
+					if now.Sub(startTime) >= silenceTimeout {
 						silenceFired = true
 						log.Warn(fmt.Sprintf("тишина %d с: версия %s не прислала good за %d с", int(silenceTimeout.Seconds()), s.Current, int(silenceTimeout.Seconds())))
 						stop()
 						break processLoop
 					}
 				} else {
-					if now.Sub(lastSignalTime) > aliveTimeout {
+					if now.Sub(lastSignalTime) >= aliveTimeout {
 						silenceFired = true
 						log.Warn(fmt.Sprintf("тишина %d с: версия %s не прислала alive за %d с", int(aliveTimeout.Seconds()), s.Current, int(aliveTimeout.Seconds())))
 						stop()
@@ -942,10 +975,10 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 					}
 				}
 
-				switchTick++
-				if fast || switchTick%5 == 0 {
+				{
 					expired, err := checkSwitchExpire(p, log)
-					if err != nil && !errors.Is(err, api.ErrBusy) {
+					switchBusy = errors.Is(err, api.ErrBusy)
+					if err != nil && !switchBusy {
 						protocolErr = err
 						stop()
 						break processLoop
@@ -957,10 +990,11 @@ func Run(ctx context.Context, p api.Paths, log api.Logger, pr api.Procs, self st
 						break processLoop
 					}
 				}
+				rearm()
 			}
 		}
 
-		ticker.Stop()
+		deadlineTimer.Stop()
 		if messages != nil {
 			for msg := range messages {
 				handle(msg)

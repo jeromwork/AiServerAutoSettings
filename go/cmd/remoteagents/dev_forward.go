@@ -116,7 +116,7 @@ func devForward(ctx context.Context, args []string) int {
 			pyReady = true
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond) // timer-ok: A dev-команда: ожидание готовности в пределах дедлайна
 	}
 	if !pyReady {
 		fmt.Fprintf(os.Stderr, "python3 http server did not become ready on port %d\n", pyPort)
@@ -240,7 +240,7 @@ func devForward(ctx context.Context, args []string) int {
 	}
 
 	// Ensure port is closed
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // timer-ok: A dev-команда: пауза закрытия порта
 	shortDialer := &net.Dialer{Timeout: 200 * time.Millisecond}
 	conn, err := shortDialer.DialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", exposed.PCPort))
 	if err == nil {

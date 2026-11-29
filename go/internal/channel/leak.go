@@ -53,7 +53,7 @@ func (c *chn) armLeakCheck() {
 	if c.reg.timer != nil {
 		return
 	}
-	c.reg.timer = time.AfterFunc(grace, func() {
+	c.reg.timer = time.AfterFunc(grace, func() { // timer-ok: B отсрочка проверки утечки после события
 		c.reg.mu.Lock()
 		c.reg.timer = nil
 		n := len(c.reg.conns)

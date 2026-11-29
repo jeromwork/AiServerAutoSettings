@@ -43,12 +43,6 @@ type JoinEnv struct {
 	Generate   func(ctx context.Context, bin, state string) error
 }
 
-// Паузы повторов регистрации: 60 с, после 3 неудач — 300 с.
-const (
-	retryShort = 60 * time.Second
-	retryLong  = 300 * time.Second
-)
-
 // Join: identity -> server -> folders (join.json). Папки принимает этап D, он ставит stage done.
 func Join(ctx context.Context, env JoinEnv) (ServerInfo, error) {
 	if env.Sleep == nil {
@@ -74,23 +68,13 @@ func Join(ctx context.Context, env JoinEnv) (ServerInfo, error) {
 	if name == "" {
 		name = "pc"
 	}
-	var info ServerInfo
-	for fails := 0; ; {
-		info, err = register(ctx, &env, id, name)
-		if err == nil {
-			break
-		}
-		fails++
+	// Повтор регистрации — забота движка по событию (сеть, канал up, «повторить»); здесь одна попытка.
+	info, err := register(ctx, &env, id, name)
+	if err != nil {
 		if env.Log != nil {
-			env.Log.Warn("disk.join.server", "err", err.Error(), "fails", fails)
+			env.Log.Warn("disk.join.server", "err", err.Error())
 		}
-		pause := retryShort
-		if fails > 3 {
-			pause = retryLong
-		}
-		if serr := env.Sleep(ctx, pause); serr != nil {
-			return ServerInfo{}, serr
-		}
+		return ServerInfo{}, err
 	}
 	if err := saveServer(env.Home, info); err != nil {
 		return ServerInfo{}, err
@@ -101,7 +85,7 @@ func Join(ctx context.Context, env JoinEnv) (ServerInfo, error) {
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
+	t := time.NewTimer(d) // timer-ok: A пауза/дедлайн одной операции (используется ожиданием предложений папок)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

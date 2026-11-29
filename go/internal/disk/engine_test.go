@@ -5,17 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
-
-func TestBackoff(t *testing.T) {
-	want := []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second, 300 * time.Second, 300 * time.Second}
-	for i, w := range want {
-		if g := backoff(i + 1); g != w {
-			t.Fatalf("backoff(%d)=%v want %v", i+1, g, w)
-		}
-	}
-}
 
 func TestSafeLine(t *testing.T) {
 	if _, ok := safeLine("INFO: started"); ok {

@@ -128,7 +128,7 @@ func killLinuxProcess(pid int) error {
 	_ = syscall.Kill(pid, syscall.SIGTERM)
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond) // timer-ok: A опрос выхода процесса в пределах дедлайна 500 мс
 		if err := syscall.Kill(pid, 0); err == syscall.ESRCH || isZombieLinux(pid) {
 			return nil
 		}
@@ -136,7 +136,7 @@ func killLinuxProcess(pid int) error {
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 	deadline = time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond) // timer-ok: A опрос выхода процесса в пределах дедлайна 500 мс
 		if err := syscall.Kill(pid, 0); err == syscall.ESRCH || isZombieLinux(pid) {
 			return nil
 		}

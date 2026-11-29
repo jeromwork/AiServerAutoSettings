@@ -131,7 +131,7 @@ func (s *windowsSteps) removeProcess(ctx context.Context, t api.Trace) error {
 	// A console-less caller may be unable to send CTRL_BREAK. In that case
 	// continue to the bounded hard-stop path, rather than assuming success.
 	_ = wincon.SendBreak(uint32(pid))
-	timer := time.NewTimer(500 * time.Millisecond)
+	timer := time.NewTimer(500 * time.Millisecond) // timer-ok: A дедлайн ожидания выхода процесса после CTRL_BREAK
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
