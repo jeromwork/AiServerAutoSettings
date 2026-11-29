@@ -37,6 +37,10 @@ type tunGuard struct {
 	pfh          pfHolder                                                // этап 4: pf-якорь галочки (macOS)
 	pfWhy        string                                                  // почему pf-блок не действует (— действует или не нужен)
 	vpnWasUp     bool                                                    // VPN хоть раз реально поднялся за жизнь ядра: только после этого сбои сохраняют off в конфиг
+	prevExit     <-chan struct{}                                         // событие «прежнее ядро вышло» (handover): оно ещё могло держать адаптеры TUN; nil — прежнего нет
+	prevArmed    bool                                                    // повтор по выходу прежнего ядра уже взведён (один раз за жизнь ядра)
+	prevDeadline time.Duration                                           // дедлайн ожидания выхода прежнего ядра (0 — prevCoreWait)
+	onPrevExit   func(context.Context)                                   // тесты: подмена повтора (по умолчанию reconcile)
 	lanOff       bool                                                    // ЛВС выключена после падения до смены сети
 	cleanOnce    sync.Once                                               // чистка мёртвых адаптеров перед первым подъёмом TUN — один раз за жизнь ядра
 	cleanFn      func(context.Context, []string) (cleanup.Report, error) // тесты: подмена RemoveDeadTunDevices
@@ -236,7 +240,7 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 		g.releasePF(ctx, "mode-off")
 	case g.fails >= 3:
 		g.vpnState, g.vpnWhy = "off", "три неудачные проверки — выключен до команды /vpn"
-	case g.vpnState == "failopen" && reason != "net-changed" && reason != "foreign-changed" && reason != "vpn-cmd":
+	case g.vpnState == "failopen" && reason != "net-changed" && reason != "foreign-changed" && reason != "vpn-cmd" && reason != "prev-exit":
 		// остаёмся без TUN до смены сети или команды
 	default:
 		// чужой VPN не мешает: наш работает поверх него (трафик к серверу идёт по маршрутам ОС, см. vpnUnderlay)
@@ -266,7 +270,7 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 	if !isNil(sb) && len(c.cfg.LAN) > 0 {
 		nets, _ := singbox.LANSubnets(c.cfg)
 		switch {
-		case g.lanOff && reason != "net-changed" && reason != "vpn-cmd":
+		case g.lanOff && reason != "net-changed" && reason != "vpn-cmd" && reason != "prev-exit":
 		case hasIface(ifs, "RA2-LAN"):
 			g.lanState, g.lanWhy = "skipped-v2", "ЛВС уже держит Лаборатория v2 (RA2-LAN)"
 			g.event("lan.skipped-v2")
@@ -334,6 +338,7 @@ func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, 
 			c.log.Error("lan.apply-failed", "reason", reason, "err", err.Error())
 			g.lanOff = g.lanOff || want
 			g.lanState, g.lanWhy = "error", sanitize(err.Error())
+			g.armPrevRetry(ctx)
 			return sb.Effective().LAN
 		}
 	}
@@ -348,10 +353,48 @@ func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, 
 		if !got || !hasIface(g.ifaces(), g.adapter("lan")) {
 			g.lanOff, g.lanState, g.lanWhy = true, "error", "TUN ЛВС не поднялся (адаптера "+g.adapter("lan")+" нет)"
 			c.log.Error("lan.tun-missing", "reason", reason)
+			g.armPrevRetry(ctx)
 			return false
 		}
 	}
 	return got
+}
+
+// prevCoreWait — дедлайн ожидания выхода прежнего ядра (A: одна операция).
+const prevCoreWait = 60 * time.Second
+
+// armPrevRetry — подъём TUN не удался, а прежнее ядро ещё живо (держит адаптер): по событию его выхода один повтор reconcile.
+// Вызывается под mu; ожидание — в горутине, без опроса.
+func (g *tunGuard) armPrevRetry(ctx context.Context) {
+	if g.prevExit == nil || g.prevArmed {
+		return
+	}
+	select {
+	case <-g.prevExit:
+		return // уже вышло — повтор в том же проходе уже был
+	default:
+	}
+	g.prevArmed = true
+	d := g.prevDeadline
+	if d == 0 {
+		d = prevCoreWait
+	}
+	prev, retry := g.prevExit, g.onPrevExit
+	if retry == nil {
+		retry = func(ctx context.Context) { g.reconcile(ctx, "prev-exit") }
+	}
+	g.c.log.Warn("tun.wait-prev-core", "deadline", d.String())
+	go func() {
+		t := time.NewTimer(d) // timer-ok: A дедлайн ожидания выхода прежнего ядра
+		defer t.Stop()
+		select {
+		case <-prev:
+		case <-t.C:
+		case <-ctx.Done():
+			return
+		}
+		retry(ctx)
+	}()
 }
 
 func (g *tunGuard) ifaces() []api.Iface {
@@ -395,6 +438,7 @@ func (g *tunGuard) applyVPN(ctx context.Context, vsb api.Singbox, reason string,
 		}
 		if err != nil && want && g.lastForeign != "" {
 			c.log.Error("vpn.apply-failed", "reason", reason, "err", err.Error())
+			g.armPrevRetry(ctx)
 			return vsb.Effective().VPN, "TUN VPN не открылся рядом с " + g.lastForeign
 		}
 		if err != nil && !want {
@@ -407,6 +451,7 @@ func (g *tunGuard) applyVPN(ctx context.Context, vsb api.Singbox, reason string,
 		if err != nil {
 			c.log.Error("vpn.apply-failed", "reason", reason, "err", err.Error())
 			if want {
+				g.armPrevRetry(ctx)
 				return vsb.Effective().VPN, "apply: " + sanitize(err.Error())
 			}
 			return vsb.Effective().VPN, ""
@@ -416,6 +461,7 @@ func (g *tunGuard) applyVPN(ctx context.Context, vsb api.Singbox, reason string,
 	if want {
 		ifs, _ := c.plat.Interfaces()
 		if !got || !hasIface(ifs, g.adapter("vpn")) {
+			g.armPrevRetry(ctx)
 			return false, "TUN VPN не поднялся (адаптера " + g.adapter("vpn") + " нет)"
 		}
 	}

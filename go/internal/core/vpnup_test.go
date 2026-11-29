@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"remoteagents/internal/api"
 	"remoteagents/internal/api/fake"
@@ -110,4 +111,55 @@ func TestLANRetriesOnceAfterBusyAdapter(t *testing.T) {
 	if g.applyLAN(context.Background(), sb, "start", true) || sb.applied != 2 || !g.lanOff {
 		t.Fatalf("applied=%d lanOff=%v", sb.applied, g.lanOff)
 	}
+}
+
+// Handover: адаптер держит ещё ЖИВОЕ прежнее ядро — повтор подъёма по событию его выхода (фейковое событие), один раз.
+func TestRetryOnPrevCoreExit(t *testing.T) {
+	busy, lan := true, false
+	sb := &lanSb{busy: &busy, lan: &lan}
+	c := &core{log: &fake.Logger{}, plat: &lanPlat{lan: &lan}}
+	prev := make(chan struct{})
+	retried := make(chan struct{}, 4)
+	g := &tunGuard{c: c, mode: "off", inst: "testinst", prevExit: prev,
+		cleanFn:    func(context.Context, []string) (cleanup.Report, error) { return cleanup.Report{}, nil },
+		onPrevExit: func(context.Context) { busy = false; retried <- struct{}{} }}
+	c.tun = g
+	if g.applyLAN(context.Background(), sb, "start", true) {
+		t.Fatal("адаптер занят — ЛВС не должна подняться")
+	}
+	select {
+	case <-retried:
+		t.Fatal("повтор до выхода прежнего ядра")
+	default:
+	}
+	close(prev) // событие: прежнее ядро вышло
+	<-retried
+	g.mu.Lock()
+	ok := g.applyLAN(context.Background(), sb, "prev-exit", true)
+	g.mu.Unlock()
+	if !ok {
+		t.Fatalf("после выхода прежнего ядра ЛВС должна подняться: %s", g.lanWhy)
+	}
+	g.lanOff = false
+	busy = true
+	g.applyLAN(context.Background(), sb, "start", true) // второй раз не взводится
+	select {
+	case <-retried:
+		t.Fatal("повтор взведён второй раз")
+	default:
+	}
+}
+
+// Прежнее ядро не вышло — по дедлайну всё равно один повтор.
+func TestRetryOnPrevCoreDeadline(t *testing.T) {
+	busy, lan := true, false
+	sb := &lanSb{busy: &busy, lan: &lan}
+	c := &core{log: &fake.Logger{}, plat: &lanPlat{lan: &lan}}
+	retried := make(chan struct{}, 1)
+	g := &tunGuard{c: c, inst: "testinst", prevExit: make(chan struct{}), prevDeadline: 20 * time.Millisecond,
+		cleanFn:    func(context.Context, []string) (cleanup.Report, error) { return cleanup.Report{}, nil },
+		onPrevExit: func(context.Context) { retried <- struct{}{} }}
+	c.tun = g
+	g.applyLAN(context.Background(), sb, "start", true)
+	<-retried
 }
