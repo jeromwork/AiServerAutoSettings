@@ -456,12 +456,26 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	if dnsVia {
 		// Удалённый DNS — DoH 8.8.8.8 через vpn-out (сервер режет UDP, остаётся TCP/TLS). Адрес — IP, имён для разрешения нет.
 		// Имена в самом конфиге (узлы, vpn-direct) — локальным системным resolver-ом, иначе они ждали бы туннель, который сами поднимают.
-		// Если туннель лёг, DNS недоступен (запасного resolver-а нет): с галочкой «только наш адрес» это и так перекрытие, без неё — снимите галочку DNS.
-		cfg["dns"] = m{
-			"servers": []m{
-				{"type": "https", "tag": "remote", "server": "8.8.8.8", "detour": "vpn-out"},
-				{"type": "local", "tag": "local"}},
-			"final": "remote"}
+		// Туннель лёг: с галочкой — быстрый отказ (refuse), без неё — запасной прямой resolver (rc.DNSDirect), событиями, без ожидания мёртвых мостов.
+		servers := []m{
+			{"type": "https", "tag": "remote", "server": "8.8.8.8", "detour": "vpn-out"},
+			{"type": "local", "tag": "local"}}
+		final := "remote"
+		var dnsRules []m
+		switch {
+		case lock && rc.VPNBlock:
+			// Перекрыто с галочкой: утечки нет и зависания нет — быстрый отказ (REFUSED) вместо ожидания мёртвых мостов.
+			dnsRules = []m{{"action": "reject"}} // reject отвечает REFUSED сразу
+		case !lock && rc.DNSDirect:
+			// Без галочки, выход не подтверждён: запасной resolver напрямую (мимо vpn-out), имена не ждут мёртвые мосты.
+			servers = append(servers, m{"type": "udp", "tag": "fallback", "server": "1.1.1.1", "detour": "vpn-direct"})
+			final = "fallback"
+		}
+		dns := m{"servers": servers, "final": final}
+		if dnsRules != nil {
+			dns["rules"] = dnsRules
+		}
+		cfg["dns"] = dns
 		route["default_domain_resolver"] = "local"
 	}
 	return json.Marshal(cfg)

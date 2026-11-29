@@ -24,6 +24,7 @@ type RenderContext struct {
 	PhysIface     string   // физический интерфейс (Wi-Fi/Ethernet) независимо от чужого VPN; при ForeignVPN мосты VPN привязаны к нему
 	ExcludeIPs    []string // IP сервера, входов, мостов, DNS ПК — route_exclude_address (vpn.py 273–291)
 	Effective     Effective
+	DNSDirect     bool     // fallback DNS: удалённый DoH недоступен (мосты/выход не подтверждены, без галочки lockExit) — запросы идут напрямую через запасной resolver
 	VPNBlock      bool     // VPN перекрывает интернет (этап 3a, vpn.lockExit): всё, что не исключено, отклоняется; свой процесс программы идёт через vpn-out для проверок
 	ForeignVPN    bool     // наш VPN идёт поверх чужого (Happ): только TCP/TLS мосты
 	LogFile       string   // файл журнала VPN sing-box уровня info (только под чужим VPN, для разбора); "" — warn в stderr

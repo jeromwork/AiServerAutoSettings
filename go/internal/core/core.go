@@ -419,7 +419,8 @@ func (c *core) startNetwork(ctx context.Context) {
 				}
 				return c.tun.excluded()
 			},
-			VPNBlock: func() bool { return c.tun != nil && c.tun.blocked.Load() },
+			VPNBlock:  func() bool { return c.tun != nil && c.tun.blocked.Load() },
+			DNSDirect: func() bool { return c.tun != nil && c.tun.dnsDirect.Load() },
 			VPNSplit: func() int {
 				if c.tun == nil {
 					return 0
