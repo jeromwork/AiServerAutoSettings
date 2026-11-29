@@ -611,7 +611,7 @@ func (c *core) watchChannel(ctx context.Context, ch <-chan api.ChannelState, uns
 				c.failStart(errors.New(st.Reason))
 			}
 			if st.State == "up" {
-				go c.checkUpdateAvailable(ctx)
+				go c.checkUpdateAvailable(c.runCtx) // не ctx сети: перезапуск канала/сети его отменяет
 				c.upOnce.Store(true)
 				c.clearLastErr()
 				if c.gen != "" {
@@ -790,6 +790,7 @@ func (c *core) checkUpdateAvailable(ctx context.Context) {
 	defer cancel()
 	r, err := c.UpdateCheck(cctx)
 	if err != nil {
+		c.updCheckAt.CompareAndSwap(now, last) // неудача не расходует интервал: следующий «канал up» повторит
 		c.log.Warn("core: update-check", "err", err.Error())
 		return
 	}
