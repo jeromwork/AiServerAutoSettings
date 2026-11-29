@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"remoteagents/internal/api"
+	"remoteagents/internal/cleanup"
 	"remoteagents/internal/platform"
 	"remoteagents/internal/singbox"
 )
@@ -22,32 +23,34 @@ type tunGuard struct {
 	c  *core
 	mu sync.Mutex // одна операция за раз
 
-	mode        string // текущий режим VPN (конфиг или /vpn)
-	fails       int
-	vpnState    string // off | up | failopen | foreign | error
-	vpnWhy      string
-	lanState    string // off | up | skipped-v2 | no-subnets | error
-	lanWhy      string
-	lastForeign string       // последний чужой VPN, о котором писали в журнал
-	underlay    string       // адаптер, через который реально идёт трафик к нашему серверу (поверх чего работает VPN)
-	split       atomic.Int32 // длина нарезки route_address VPN (этап 1b), 0 — стандартные 0/1
-	bypass      string       // адаптер, куда уходят пробы мимо нашего TUN после нарезки ("" — нет)
-	blocked     atomic.Bool  // этап 3a: VPN перекрывает интернет (vpn.lockExit + сбой/непроверенный выход); читается при сборке конфига VPN
-	pfh         pfHolder     // этап 4: pf-якорь галочки (macOS)
-	pfWhy       string       // почему pf-блок не действует (— действует или не нужен)
-	lanOff      bool         // ЛВС выключена после падения до смены сети
-	exitBusy    atomic.Bool  // проверка выхода уже идёт
-	bridgeBusy  atomic.Bool  // замер группы по жалобе уже идёт (debounce B: пачка жалоб — один замер)
-	exitDead    atomic.Bool  // отказ (б): сервер (мост) доступен, выход 104 не работает; мосты не исключаются
-	dnsDirect   atomic.Bool  // запасной прямой DNS при неподтверждённом выходе (без lockExit)
-	exit        atomic.Value // exitResult, последний итог проверки выхода
-	inst        string       // тесты: экземпляр вместо c.clean.Instance()
-	exclMu      sync.Mutex
-	excl        map[string]bool // мосты, исключённые из vpn-out после неверного выхода/провала пробы
-	exclTries   int
-	snap        atomic.Value // map[string]any, последний снимок для Status
-	isAdmin     func() bool  // права для TUN (root/администратор); nil — не проверять (тесты); в ядре — plat.IsAdmin
-	noAdminNote bool         // уведомление о нехватке прав уже показано
+	mode         string // текущий режим VPN (конфиг или /vpn)
+	fails        int
+	vpnState     string // off | up | failopen | foreign | error
+	vpnWhy       string
+	lanState     string // off | up | skipped-v2 | no-subnets | error
+	lanWhy       string
+	lastForeign  string       // последний чужой VPN, о котором писали в журнал
+	underlay     string       // адаптер, через который реально идёт трафик к нашему серверу (поверх чего работает VPN)
+	split        atomic.Int32 // длина нарезки route_address VPN (этап 1b), 0 — стандартные 0/1
+	bypass       string       // адаптер, куда уходят пробы мимо нашего TUN после нарезки ("" — нет)
+	blocked      atomic.Bool  // этап 3a: VPN перекрывает интернет (vpn.lockExit + сбой/непроверенный выход); читается при сборке конфига VPN
+	pfh          pfHolder     // этап 4: pf-якорь галочки (macOS)
+	pfWhy        string       // почему pf-блок не действует (— действует или не нужен)
+	lanOff       bool         // ЛВС выключена после падения до смены сети
+	exitBusy     atomic.Bool  // проверка выхода уже идёт
+	exitPending  atomic.Value // string: причина отложенной проверки, пришедшей во время идущей
+	bridgesReady atomic.Bool  // мост выбран (проба туннеля прошла) — с этого момента проверка выхода осмысленна
+	bridgeBusy   atomic.Bool  // замер группы по жалобе уже идёт (debounce B: пачка жалоб — один замер)
+	exitDead     atomic.Bool  // отказ (б): сервер (мост) доступен, выход 104 не работает; мосты не исключаются
+	dnsDirect    atomic.Bool  // запасной прямой DNS при неподтверждённом выходе (без lockExit)
+	exit         atomic.Value // exitResult, последний итог проверки выхода
+	inst         string       // тесты: экземпляр вместо c.clean.Instance()
+	exclMu       sync.Mutex
+	excl         map[string]bool // мосты, исключённые из vpn-out после неверного выхода/провала пробы
+	exclTries    int
+	snap         atomic.Value // map[string]any, последний снимок для Status
+	isAdmin      func() bool  // права для TUN (root/администратор); nil — не проверять (тесты); в ядре — plat.IsAdmin
+	noAdminNote  bool         // уведомление о нехватке прав уже показано
 }
 
 // NeedAdminWhy — причина, когда TUN нельзя поднять без прав.
@@ -310,6 +313,9 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 
 // applyLAN — состояние ЛВС в общем sing-box; возвращает факт (поднят ли TUN ЛВС).
 func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, want bool) bool {
+	if want && !sb.Effective().LAN {
+		g.cleanDeadTun(ctx, "lan-start")
+	}
 	c := g.c
 	if want && !sb.Effective().LAN && !g.canTUN("ЛВС") {
 		g.lanOff, g.lanState, g.lanWhy = true, "error", NeedAdminWhy
@@ -350,9 +356,18 @@ func (g *tunGuard) applyVPN(ctx context.Context, vsb api.Singbox, reason string,
 		if want && g.lastForeign != "" {
 			to = 15 * time.Second // рядом с чужим TUN открытие адаптера может повиснуть — не ждём долго
 		}
+		if !want {
+			g.bridgesReady.Store(false)
+		}
 		actx, cancel := context.WithTimeout(ctx, to)
+		if want {
+			g.cleanDeadTun(ctx, "start") // перед подъёмом — убрать свои мёртвые адаптеры (иначе открытие рядом с чужим TUN виснет)
+		}
 		err := vsb.Apply(actx, api.Effective{VPN: want})
 		cancel()
+		if err != nil && want {
+			g.cleanDeadTun(ctx, "open-failed")
+		}
 		if err != nil && want && g.lastForeign != "" {
 			c.log.Error("vpn.apply-failed", "reason", reason, "err", err.Error())
 			return vsb.Effective().VPN, "TUN VPN не открылся рядом с " + g.lastForeign
@@ -414,6 +429,7 @@ func (g *tunGuard) tunExitOK() (string, bool) {
 // probe — одна проверка туннеля (после включения): запрос к адресу не из РФ идёт через TUN → vpn-out.
 func (g *tunGuard) probe(ctx context.Context) {
 	g.exitDead.Store(false)
+	g.bridgesReady.Store(false)
 	// Сначала факт маршрута: HTTP-проба мимо туннеля (провайдерский IP) ничего не доказывает.
 	// Этап 1b: 14 проб по /4; мимо TUN часть — нарезка маршрутов; все мимо — сбой; часть мимо после нарезки — предупреждение.
 	bad, out, handled := g.checkRoutes(ctx)
@@ -476,6 +492,7 @@ func (g *tunGuard) probe(ctx context.Context) {
 		g.exclReset(false)
 		g.setDNSDirectLocked(ctx, false)
 		g.event("vpn.probe-ok")
+		g.bridgesReady.Store(true)
 		go g.checkExit(ctx, "up")
 		return
 	}
@@ -643,6 +660,7 @@ func (g *tunGuard) raceMembers(ctx context.Context, vsb api.Singbox) string {
 
 // failLocked — шаг лестницы fail-open. Под mu.
 func (g *tunGuard) failLocked(ctx context.Context, why string) {
+	g.bridgesReady.Store(false)
 	if g.lastForeign != "" && g.mode != "off" {
 		// Поверх чужого VPN неудача пробы — сразу fail-open (даже с галочкой): не держим сеть ПК перекрытой, канал не страдает.
 		g.failOpenLocked(ctx, why)
@@ -888,4 +906,19 @@ func (g *tunGuard) bridgeComplaint(ctx context.Context) {
 			g.checkExit(ctx, "bridge-complaint")
 		}
 	}()
+}
+
+// cleanDeadTun — убрать мёртвые адаптеры wintun, оставшиеся от убитых sing-box (только свои; по событию: старт TUN, ошибка открытия).
+func (g *tunGuard) cleanDeadTun(ctx context.Context, why string) {
+	if g.c.clean == nil {
+		return
+	}
+	rep, err := cleanup.RemoveDeadTunDevices(ctx, []string{g.adapter("vpn"), g.adapter("lan")})
+	if err != nil {
+		g.c.log.Error("tun.dead-clean", "why", why, "err", err.Error())
+		return
+	}
+	if len(rep.Found) > 0 {
+		g.c.log.Info("tun.dead-clean", "why", why, "removed", strings.Join(rep.Removed, "; "), "unremoved", strings.Join(rep.Unremoved, "; "))
+	}
 }

@@ -27,6 +27,12 @@ type exitResult struct {
 	Reason   string   `json:"reason,omitempty"` // событие, вызвавшее проверку
 }
 
+// Запрос выхода идёт через мост (TLS до внешнего сервера через vpn-out): 5 с мало, когда путь через дальний узел только прогрелся.
+var (
+	exitDialTimeout = 5 * time.Second
+	exitReqTimeout  = 12 * time.Second
+)
+
 var exitURLs = []string{"https://api.ipify.org", "https://ifconfig.me/ip", "https://www.cloudflare.com/cdn-cgi/trace"}
 
 // expectedExitIPs — vpn.exitIPs; пусто → IP узлов vpn.nodes (поле server, если это IP-адрес).
@@ -77,7 +83,7 @@ func fetchExitIPVia(ctx context.Context, proxy *url.URL) (ip, remote string, err
 	var last error = errors.New("нет адресов проверки")
 	for _, u := range exitURLs {
 		var rem string
-		d := &net.Dialer{Timeout: 5 * time.Second}
+		d := &net.Dialer{Timeout: exitDialTimeout}
 		tr := &http.Transport{Proxy: proxyFn(proxy), DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, n, a string) (net.Conn, error) {
 				cn, err := d.DialContext(ctx, n, a)
@@ -86,7 +92,7 @@ func fetchExitIPVia(ctx context.Context, proxy *url.URL) (ip, remote string, err
 				}
 				return cn, err
 			}}
-		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		cctx, cancel := context.WithTimeout(ctx, exitReqTimeout)
 		req, _ := http.NewRequestWithContext(cctx, http.MethodGet, u, nil)
 		resp, e := (&http.Client{Transport: tr}).Do(req)
 		if e == nil {
@@ -115,15 +121,34 @@ func proxyFn(u *url.URL) func(*http.Request) (*url.URL, error) {
 
 // checkExit — одна проверка выхода (по событию). Если уже идёт — не запускает вторую. Результат кладётся в снимок статуса VPN.
 func (g *tunGuard) checkExit(ctx context.Context, reason string) {
-	if !g.exitBusy.CompareAndSwap(false, true) {
+	// Проверка выхода по событию «мост выбран» (проба туннеля прошла → "up"). Прочие события до готовности мостов не проверяют:
+	// запрос через ещё не размеченный vpn-out даёт ложное «выход не работает», а занятый флаг глушил бы настоящую проверку.
+	if reason != "up" && reason != "button" && !g.bridgesReady.Load() {
 		return
 	}
-	defer g.exitBusy.Store(false)
+	if !g.exitBusy.CompareAndSwap(false, true) {
+		g.exitPending.Store(reason) // идёт другая проверка — по её окончании выполнится ещё одна (событие не теряется)
+		return
+	}
+	defer func() {
+		g.exitBusy.Store(false)
+		if r, _ := g.exitPending.Swap("").(string); r != "" && ctx.Err() == nil {
+			go g.checkExit(ctx, r)
+		}
+	}()
 	c := g.c
 	res := exitResult{Expected: expectedExitIPs(c.cfg), At: time.Now().Format(time.RFC3339), Reason: reason}
 	res.Known = len(res.Expected) > 0
 	px := g.probeProxy() // адрес выхода — через vpn-out нашего VPN, а не напрямую из процесса программы (он мимо туннеля)
 	ip, rem, err := fetchExitIPVia(ctx, px)
+	if err != nil && px != nil && ctx.Err() == nil {
+		// Первый запрос после подъёма мог попасть на ещё прогревающийся мост: один повтор сразу (по событию «ответа нет», не по таймеру)
+		// при том же процессе VPN; адрес входа перечитывается — перезапуск VPN поменял бы порт.
+		if px2 := g.probeProxy(); px2 != nil {
+			px = px2
+			ip, rem, err = fetchExitIPVia(ctx, px)
+		}
+	}
 	if err != nil {
 		res.Err = sanitize(err.Error())
 	} else {
