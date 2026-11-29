@@ -328,7 +328,7 @@ func (c *core) alertsObserve(kind string, data any) {
 		text, _ := m["text"].(string)
 		switch st {
 		case "error":
-			c.alertSet(AlertUpdateFailed, AlertWarn, updateFailText(text))
+			c.alertSet(AlertUpdateFailed, AlertCrit, updateFailText(text))
 		case "rolledback":
 			c.alertSet(AlertUpdateRollback, AlertWarn, text)
 		case "ready", "uptodate", "checking", "downloading", "verifying", "restarting":

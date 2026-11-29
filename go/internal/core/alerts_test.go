@@ -195,11 +195,11 @@ func TestUpdateFailAlertTextAndOnce(t *testing.T) {
 	c := &core{alerts: NewAlertSet()}
 	c.alertsObserve("update", map[string]any{"stage": "error", "text": "Обновление не выполнено: DNS не отвечает: github.com"})
 	l := c.alerts.List()
-	if len(l) != 1 || l[0].Level != AlertWarn || !strings.HasPrefix(l[0].Text, "Не удалось обновить: DNS не отвечает: github.com. Что сделать: ") {
+	if len(l) != 1 || l[0].Level != AlertCrit || !strings.HasPrefix(l[0].Text, "Не удалось обновить: DNS не отвечает: github.com. Что сделать: ") {
 		t.Fatalf("%+v", l)
 	}
 	// повтор того же события (переподключение) — оповещения ОС нет
-	if ch, tt := c.alerts.Set(AlertUpdateFailed, AlertWarn, l[0].Text); ch || tt != nil {
+	if ch, tt := c.alerts.Set(AlertUpdateFailed, AlertCrit, l[0].Text); ch || tt != nil {
 		t.Fatal("повтор не должен давать новое оповещение")
 	}
 }
