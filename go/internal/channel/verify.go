@@ -21,6 +21,9 @@ func (c *chn) verifier(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-c.resEvent:
+			c.resumeVerify(ctx)
+			continue
 		case <-c.ulEvent:
 		}
 		c.verifyOnce(ctx)

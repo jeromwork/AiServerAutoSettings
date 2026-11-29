@@ -94,6 +94,9 @@ type chn struct {
 
 	badUntil map[string]time.Time   // путь → до какого момента считается нестабильным
 	losses   map[string][]time.Time // путь → моменты недавних keepalive-потерь
+
+	powerGuard bool          // от Suspend до подтверждения связи после Resume: потери связи не метят путь плохим
+	resEvent   chan struct{} // Resume при живой сессии: немедленная проверка живости
 }
 
 // New validates the configuration (strict hostKey is mandatory) and builds the channel.
@@ -127,7 +130,7 @@ func New(cfg *api.Config, sb api.Singbox, agent api.AgentHost, log api.Logger, t
 	}
 	c := &chn{cfg: cfg, sb: sb, agent: agent, log: log.With("channel"), tr: tr, o: o, sv: sv, signr: signer, hkey: hk,
 		subs: map[int]chan api.ChannelState{}, kick: make(chan struct{}, 1), demand: make(chan struct{}, 1), wake: make(chan struct{}, 1), netWake: make(chan struct{}, 1),
-		handover: make(chan struct{}, 1), ulEvent: make(chan struct{}, 1), sbEvent: make(chan struct{}, 1)}
+		handover: make(chan struct{}, 1), ulEvent: make(chan struct{}, 1), resEvent: make(chan struct{}, 1), sbEvent: make(chan struct{}, 1)}
 	c.st = api.ChannelState{State: "waiting", Since: time.Now()}
 	c.log.Secret(agent.Token())
 	return c, nil
@@ -192,6 +195,7 @@ func (c *chn) set(state, path, reason string, up bool) {
 	n := c.st.Session
 	if up {
 		n++
+		c.powerGuard = false // связь снова подтверждена
 	}
 	c.st = api.ChannelState{State: state, Path: path, Reason: reason, Since: time.Now(), Session: n}
 	st := c.st
@@ -506,6 +510,10 @@ func (c *chn) firstGood(names []string, now time.Time) string {
 func (c *chn) noteKeepaliveLoss(path string, uptime time.Duration, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.powerGuard { // потеря связи из-за сна — не вина пути
+		c.log.Info("path-loss-ignored", "path", path, "why", "сон/пробуждение")
+		return false
+	}
 	if c.badUntil == nil {
 		c.badUntil, c.losses = map[string]time.Time{}, map[string][]time.Time{}
 	}
@@ -1236,6 +1244,55 @@ func (c *chn) Demand() {
 	c.mu.Unlock()
 	select {
 	case c.demand <- struct{}{}:
+	default:
+	}
+}
+
+// Suspend: ОС уходит в сон. С этого момента и до подтверждения связи после пробуждения потери keepalive и неудачи
+// подключения не считаются виной пути (не path-unstable, не bad TTL). Событие, не таймер.
+func (c *chn) Suspend() {
+	c.mu.Lock()
+	c.powerGuard = true
+	st := c.st
+	c.mu.Unlock()
+	c.log.Info("power-suspend", "session", st.Session, "state", st.State)
+}
+
+// Resume: ОС проснулась. Живая сессия — немедленная проверка живости (verifier); не up — как смена сети: обрыв устаревшей
+// попытки и новый круг без паузы (будит и ожидание между кругами).
+func (c *chn) Resume() {
+	c.mu.Lock()
+	c.powerGuard = true // на случай пропущенного Suspend
+	st := c.st
+	up := c.started && c.cancel != nil && st.State == "up"
+	c.mu.Unlock()
+	c.log.Info("power-resume", "session", st.Session, "state", st.State)
+	if up {
+		select {
+		case c.resEvent <- struct{}{}:
+		default:
+		}
+		return
+	}
+	c.NetChanged()
+}
+
+// resumeVerify: сразу после пробуждения проверить живость сессии. Жива — охрана снимается; мертва — обычная проверка
+// пути и handover (verifyOnce), охрана остаётся до подъёма новой сессии.
+func (c *chn) resumeVerify(ctx context.Context) {
+	if !c.isUp() {
+		return
+	}
+	if c.sessionAlive(ctx) {
+		c.mu.Lock()
+		c.powerGuard = false
+		c.mu.Unlock()
+		c.log.Info("resume-verify", "result", "session-alive", "action", "none")
+		return
+	}
+	c.log.Info("resume-verify", "result", "session-dead", "action", "underlay-verify")
+	select {
+	case c.ulEvent <- struct{}{}:
 	default:
 	}
 }
