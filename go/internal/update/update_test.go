@@ -85,6 +85,7 @@ func candidate(t *testing.T) []byte {
 type release struct {
 	srv     *httptest.Server
 	signers string
+	signer  ssh.Signer
 	mu      sync.Mutex
 	badSig  bool
 	badBin  bool
@@ -96,6 +97,7 @@ func newRelease(t *testing.T) *release {
 	r := &release{bin: candidate(t)}
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(priv)
+	r.signer = signer
 	r.signers = string(ssh.MarshalAuthorizedKey(signer.PublicKey()))
 	binName := "remoteagents-" + runtime.GOOS + "-" + runtime.GOARCH
 	if runtime.GOOS == "windows" {
