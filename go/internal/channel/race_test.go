@@ -16,6 +16,109 @@ import (
 	"remoteagents/internal/api/fake"
 )
 
+var realRaceVerify = raceVerify
+
+// Остальные тесты гонки используют заглушку SSH без сессий: настоящая проверка включается в своих тестах.
+func init() { raceVerify = func(context.Context, *ssh.Client) error { return nil } }
+
+// sshExecStub — SSH-сервер, отвечающий на глобальные запросы (работающий путь); reject — только рукопожатие, на запросы молчит.
+func sshExecStub(t *testing.T, hk ssh.Signer, reject bool) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil }}
+	cfg.AddHostKey(hk)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				conn, chans, reqs, err := ssh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				if !reject {
+					go ssh.DiscardRequests(reqs) // Go-сервер отвечает «нет» на неизвестный запрос — это и есть ответ
+				}
+				go func() {
+					for nc := range chans {
+						_ = nc.Reject(ssh.Prohibited, "test")
+					}
+				}()
+				_ = conn.Wait()
+			}()
+		}
+	}()
+	return l.Addr().String()
+}
+
+// Рукопожатие прошло, а сервер не отвечает на запросы — путь не победитель; гонка продолжается и берёт рабочий.
+func TestRaceHandshakeOKButSessionFailsIsNotWinner(t *testing.T) {
+	raceVerify = realRaceVerify
+	defer func(d time.Duration) { raceVerifyTimeout = d }(raceVerifyTimeout)
+	raceVerifyTimeout = 300 * time.Millisecond
+	defer func() { raceVerify = func(context.Context, *ssh.Client) error { return nil } }()
+	good := newSigner(t)
+	sb := &raceSB{paddr: map[string]string{"half": sshExecStub(t, good, true), "full": sshExecStub(t, good, false)}}
+	sb.names = []string{"half", "full"}
+	c := newRaceChan(t, sb, good)
+	cl, _, win, err := c.race(context.Background(), sb, sb.names)
+	if err != nil || win != "full" {
+		t.Fatalf("win=%s err=%v", win, err)
+	}
+	cl.Close()
+	sb2 := &raceSB{paddr: map[string]string{"half": sshExecStub(t, good, true)}}
+	sb2.names = []string{"half"}
+	if _, _, w, err := newRaceChan(t, sb2, good).race(context.Background(), sb2, sb2.names); err == nil {
+		t.Fatalf("путь без сессий выиграл: %s", w)
+	}
+}
+
+// Первые кандидаты стартуют одновременно: зависшие не задерживают старт шестого при большом сдвиге.
+func TestRaceFirstBatchStartsTogether(t *testing.T) {
+	old := raceStagger
+	raceStagger = 10 * time.Second
+	defer func() { raceStagger = old }()
+	good := newSigner(t)
+	sb := &raceSB{paddr: map[string]string{"ok": sshStub(t, good)}}
+	for i := 0; i < 5; i++ {
+		h, _ := hangListener(t)
+		n := "h" + string(rune('a'+i))
+		sb.paddr[n] = h
+		sb.names = append(sb.names, n)
+	}
+	sb.names = append(sb.names, "ok")
+	c := newRaceChan(t, sb, good)
+	t0 := time.Now()
+	cl, _, win, err := c.race(context.Background(), sb, sb.names)
+	if err != nil || win != "ok" || time.Since(t0) > 2*time.Second {
+		t.Fatalf("win=%s err=%v el=%v", win, err, time.Since(t0))
+	}
+	cl.Close()
+}
+
+// relay (sparfum) всегда после прямых/ws-/прочих, независимо от чужого VPN; внутри группы — по замеру.
+func TestRaceOrderRelayLast(t *testing.T) {
+	names := []string{"vless-relay-sparfum", "hy2-sparfum", "hy2-x", "ws-a", "ssh-direct"}
+	none := func(string) bool { return false }
+	ms := map[string]int{"vless-relay-sparfum": 5, "hy2-sparfum": 9, "hy2-x": 80, "ws-a": 40}
+	for _, foreign := range []bool{false, true} {
+		got := raceOrder(names, ms, none, foreign, "")
+		if got[len(got)-1] != "hy2-sparfum" || got[len(got)-2] != "vless-relay-sparfum" {
+			t.Fatalf("foreign=%v: relay не последние: %v", foreign, got)
+		}
+	}
+	if got := raceOrder(names, ms, none, false, ""); got[0] != "ws-a" {
+		t.Fatalf("внутри группы по задержке: %v", got)
+	}
+}
+
 type raceSB struct {
 	selectorSB
 	paddr map[string]string

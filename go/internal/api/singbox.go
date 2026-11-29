@@ -10,25 +10,26 @@ type Effective struct {
 
 // RenderContext — всё, что нужно генератору. Заполняет singbox.New/Apply, части только читают.
 type RenderContext struct {
-	Cfg          *Config
-	Mode         Mode
-	Instance     string // 32 hex; адаптеры: "ra3-"+Instance[:8]+"-vpn" / "-lan"
-	ChanPort     int
-	PathPort     func(name string) int // локальный порт входа, ведущего прямо в путь name (0 — входы по путям не нужны/нет порта)
-	ClashPort    int
-	OnPaths      func(miss map[string]string) // render канала: пропущенные пути (имя → причина); вызывается при каждой сборке, дедуп — у вызывающего
-	ClashSecret  string
-	GeoIPPath    string   // State/geoip-ru.srs ("" — нет файла)
-	LANSocks     string   // "127.0.0.1:port" внутреннего SOCKS (Forwarder.InternalSocks); "" — LAN недоступен
-	DefaultIface string   // физический внешний интерфейс (route.default_interface); "" — auto_detect_interface
-	PhysIface    string   // физический интерфейс (Wi-Fi/Ethernet) независимо от чужого VPN; при ForeignVPN мосты VPN привязаны к нему
-	ExcludeIPs   []string // IP сервера, входов, мостов, DNS ПК — route_exclude_address (vpn.py 273–291)
-	Effective    Effective
-	VPNBlock     bool     // VPN перекрывает интернет (этап 3a, vpn.lockExit): всё, что не исключено, отклоняется; свой процесс программы идёт через vpn-out для проверок
-	ForeignVPN   bool     // наш VPN идёт поверх чужого (Happ): только TCP/TLS мосты
-	LogFile      string   // файл журнала VPN sing-box уровня info (только под чужим VPN, для разбора); "" — warn в stderr
-	PathRank     []string // пути канала, прошедшие свежий замер/гонку, победитель первым (nil — нет данных)
-	VPNSplit     int      // нарезка route_address VPN блоками /N (этап 1b); 0/1 — стандартные 0/1+128/1
+	Cfg           *Config
+	Mode          Mode
+	Instance      string // 32 hex; адаптеры: "ra3-"+Instance[:8]+"-vpn" / "-lan"
+	ChanPort      int
+	PathPort      func(name string) int // локальный порт входа, ведущего прямо в путь name (0 — входы по путям не нужны/нет порта)
+	ClashPort     int
+	OnPaths       func(miss map[string]string) // render канала: пропущенные пути (имя → причина); вызывается при каждой сборке, дедуп — у вызывающего
+	ClashSecret   string
+	GeoIPPath     string   // State/geoip-ru.srs ("" — нет файла)
+	LANSocks      string   // "127.0.0.1:port" внутреннего SOCKS (Forwarder.InternalSocks); "" — LAN недоступен
+	DefaultIface  string   // физический внешний интерфейс (route.default_interface); "" — auto_detect_interface
+	PhysIface     string   // физический интерфейс (Wi-Fi/Ethernet) независимо от чужого VPN; при ForeignVPN мосты VPN привязаны к нему
+	ExcludeIPs    []string // IP сервера, входов, мостов, DNS ПК — route_exclude_address (vpn.py 273–291)
+	Effective     Effective
+	VPNBlock      bool     // VPN перекрывает интернет (этап 3a, vpn.lockExit): всё, что не исключено, отклоняется; свой процесс программы идёт через vpn-out для проверок
+	ForeignVPN    bool     // наш VPN идёт поверх чужого (Happ): только TCP/TLS мосты
+	LogFile       string   // файл журнала VPN sing-box уровня info (только под чужим VPN, для разбора); "" — warn в stderr
+	PathRank      []string // пути канала, прошедшие свежий замер/гонку, победитель первым (nil — нет данных)
+	ExcludeFinals []string // мосты VPN, исключённые после неверного выхода/провала пробы (событие, не таймер)
+	VPNSplit      int      // нарезка route_address VPN блоками /N (этап 1b); 0/1 — стандартные 0/1+128/1
 }
 
 // Part — вклад части в конфиг sing-box.

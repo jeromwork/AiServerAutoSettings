@@ -413,6 +413,12 @@ func (c *core) startNetwork(ctx context.Context) {
 		vsb, e := singbox.New(c.cfg, c.p, log, c.clean, c.pr, singbox.Options{
 			Role: singbox.RoleVPN, Mode: f.Mode, Instance: c.clean.Instance(), DefaultIface: c.vpnUnderlay,
 			ForeignVPN: c.vpnForeign, PhysIface: platform.PhysicalInterface, PathRank: c.vpnPathRank,
+			VPNExclude: func() []string {
+				if c.tun == nil {
+					return nil
+				}
+				return c.tun.excluded()
+			},
 			VPNBlock: func() bool { return c.tun != nil && c.tun.blocked.Load() },
 			VPNSplit: func() int {
 				if c.tun == nil {

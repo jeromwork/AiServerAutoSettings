@@ -1,6 +1,9 @@
 package api
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Config — нормализованная модель remoteagents-2. Отображение JSON → модель — блок C, таблица C2.
 type Config struct {
@@ -106,4 +109,9 @@ type ControlCfg struct {
 type UpdateCfg struct {
 	Auto    bool   // JSON update.auto, нет → true
 	Channel string // JSON update.channel, нет → "v3-latest"
+}
+
+// IsRelayPath — путь через relay-узел sparfum (77.91.72.183): запасной, прямые/ws-/через-чужой-VPN пути предпочтительнее.
+func IsRelayPath(name string) bool {
+	return strings.Contains(name, "sparfum") || strings.Contains(name, "-relay-") || strings.HasPrefix(name, "relay-")
 }

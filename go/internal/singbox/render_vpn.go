@@ -159,6 +159,12 @@ func vpnSelect(cfg *api.Config) (vpnSel, error) { return vpnSelectOpt(cfg, false
 // TCP — нет; решает замер, а не тип; foreign оставлен для сигнатуры); rank — пути канала, прошедшие свежий замер
 // (победитель первым): остальные пути отбрасываются, если остался хоть один пригодный (иначе порядок конфига).
 func vpnSelectOpt(cfg *api.Config, foreign bool, rank []string) (vpnSel, error) {
+	return vpnSelectEx(cfg, foreign, rank, nil)
+}
+
+// vpnSelectEx — vpnSelectOpt + исключённые мосты (выход через них оказался не нашим / проба не прошла): их нет среди finals,
+// если после исключения остался хоть один мост. Пути relay (sparfum) всегда в конце списка путей канала.
+func vpnSelectEx(cfg *api.Config, foreign bool, rank []string, exclude []string) (vpnSel, error) {
 	var sel vpnSel
 	want := map[string]bool{}
 	for _, b := range cfg.VPN.Bridges {
@@ -257,6 +263,33 @@ func vpnSelectOpt(cfg *api.Config, foreign bool, rank []string) (vpnSel, error) 
 			sel.finals = append(sel.finals[:nodeFinals:nodeFinals], pass...)
 		}
 	}
+	// relay-пути (sparfum) — запасные: после прямых/ws-/через-чужой-VPN, внутри групп порядок сохраняется
+	if nodeFinals <= len(sel.finals) {
+		var first, relay []string
+		for _, f := range sel.finals[nodeFinals:] {
+			if api.IsRelayPath(f) {
+				relay = append(relay, f)
+			} else {
+				first = append(first, f)
+			}
+		}
+		sel.finals = append(append(sel.finals[:nodeFinals:nodeFinals], first...), relay...)
+	}
+	if len(exclude) > 0 {
+		ex := map[string]bool{}
+		for _, e := range exclude {
+			ex[e] = true
+		}
+		var keep []string
+		for _, f := range sel.finals {
+			if !ex[f] {
+				keep = append(keep, f)
+			}
+		}
+		if len(keep) > 0 {
+			sel.finals = keep
+		}
+	}
 	// Рядом с чужим VPN мосты через CDN-домен исключаются: домен резолвится мимо чужого VPN в чужой адрес (сертификат не сходится).
 	if foreign {
 		var keep []string
@@ -328,7 +361,7 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	if rc.ClashPort <= 0 {
 		return nil, errors.New("singbox: vpn: ports are not set")
 	}
-	sel, err := vpnSelectOpt(rc.Cfg, rc.ForeignVPN, rc.PathRank)
+	sel, err := vpnSelectEx(rc.Cfg, rc.ForeignVPN, rc.PathRank, rc.ExcludeFinals)
 	if err != nil {
 		return nil, err
 	}
