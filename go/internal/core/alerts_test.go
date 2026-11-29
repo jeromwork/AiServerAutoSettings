@@ -57,13 +57,13 @@ func TestTrayStatus(t *testing.T) {
 		color  string
 		tip    string
 	}{
-		{"up", false, nil, "green", "RemoteAgents: канал подключён (p)"},
-		{"up", false, warn, "yellow", "RemoteAgents: предупреждение"},
-		{"up", false, crit, "red", "RemoteAgents: авария"},
-		{"down", false, warn, "red", "RemoteAgents: предупреждение"},
-		{"connecting", false, nil, "yellow", "RemoteAgents: подключение канала"},
-		{"", false, nil, "gray", "RemoteAgents: ожидание ядра"},
-		{"up", true, nil, "gray", "RemoteAgents: пауза"},
+		{"up", false, nil, "green", "RemoteAgents — связь через p"},
+		{"up", false, warn, "yellow", "RemoteAgents — предупреждение"},
+		{"up", false, crit, "red", "RemoteAgents — авария"},
+		{"down", false, warn, "red", "RemoteAgents — предупреждение"},
+		{"connecting", false, nil, "yellow", "RemoteAgents — идёт подключение"},
+		{"", false, nil, "gray", "RemoteAgents — ожидание ядра"},
+		{"up", true, nil, "gray", "RemoteAgents — пауза"},
 	}
 	for i, c := range cases {
 		tip, col := TrayStatus(c.state, "p", c.paused, c.al)

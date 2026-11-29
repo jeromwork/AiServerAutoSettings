@@ -1,16 +1,16 @@
-//go:build windows
+//go:build windows || linux || (darwin && cgo)
 
 package main
 
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +18,7 @@ import (
 	"fyne.io/systray"
 
 	"remoteagents/internal/api"
+	"remoteagents/internal/config"
 	"remoteagents/internal/core"
 	"remoteagents/internal/platform"
 	"remoteagents/internal/supervise"
@@ -36,10 +37,17 @@ type tray struct {
 	state   string
 	path    string
 
-	pause    *systray.MenuItem
-	diskItem *systray.MenuItem
-	alerts   []core.Alert // активные тревоги (событие alerts)
-	disk     string       // последнее состояние Диска (для всплывающего сообщения при переходе в error)
+	pause       *systray.MenuItem
+	diskItem    *systray.MenuItem
+	happierItem *systray.MenuItem
+	pageItem    *systray.MenuItem
+	vpnItem     *systray.MenuItem
+	alerts      []core.Alert // активные тревоги (событие alerts)
+	disk        string       // последнее состояние Диска
+	vpnMode     string       // режим VPN из ядра (off|auto|only); "" — неизвестен
+	connected   bool         // поток событий ядра подключён
+	lw          *api.LocalWeb
+	notif       alertNotifier
 }
 
 var theTray *tray
@@ -70,34 +78,70 @@ func trayURL(u string) {
 }
 
 func (t *tray) onReady() {
-	systray.SetIcon(icon(colGray))
+	systray.SetIcon(icon(colGray, false))
 	systray.SetTitle("RemoteAgents")
-	systray.SetTooltip("RemoteAgents: запускается")
-	open := systray.AddMenuItem("Открыть страницу", "")
+	systray.SetTooltip("RemoteAgents — запускается")
+	t.happierItem = systray.AddMenuItem("Открыть Happier", "")
+	t.pageItem = systray.AddMenuItem("Состояние и настройки", "")
+	t.diskItem = systray.AddMenuItem("Папка Диска", "")
+	systray.AddSeparator()
+	t.vpnItem = systray.AddMenuItemCheckbox("VPN", "", false)
 	t.pause = systray.AddMenuItem("Пауза", "")
-	t.diskItem = systray.AddMenuItem("Диск", "Открыть папку Диска")
-	t.diskItem.Hide()
-	vpnOff := systray.AddMenuItem("Выключить VPN", "")
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Выход", "")
-	systray.SetOnTapped(t.open)
+	systray.SetOnTapped(t.click)
+	t.update(func() {})
 	go func() {
 		for {
 			select {
-			case <-open.ClickedCh:
+			case <-t.happierItem.ClickedCh:
+				t.click()
+			case <-t.pageItem.ClickedCh:
 				t.open()
 			case <-t.pause.ClickedCh:
 				t.togglePause()
 			case <-t.diskItem.ClickedCh:
 				go func() { _ = t.call("/api/disk/open", url.Values{}) }()
-			case <-vpnOff.ClickedCh:
-				go t.vpnOff()
+			case <-t.vpnItem.ClickedCh:
+				go t.toggleVPN()
 			case <-quit.ClickedCh:
 				t.exit()
 				return
 			}
 		}
 	}()
+}
+
+// click — клик по значку: Happier (адрес из конфига), а если его нет — страница состояния.
+func (t *tray) click() {
+	t.mu.Lock()
+	lw := t.lw
+	t.mu.Unlock()
+	if u := clickTarget(lw, t.currentURL()); u != "" {
+		_ = openURL(u)
+	}
+}
+
+// loadHappier читает happier.localWeb из текущего конфига (один раз на подключение к ядру).
+func (t *tray) loadHappier() {
+	cfg, _, err := config.Load(t.p, nil)
+	var lw *api.LocalWeb
+	if err == nil && cfg != nil {
+		lw = cfg.Happier.LocalWeb
+	}
+	t.update(func() { t.lw = lw })
+}
+
+// toggleVPN — галочка «VPN»: включён → выключить (всегда срабатывает), выключен → режим auto.
+func (t *tray) toggleVPN() {
+	t.mu.Lock()
+	on := t.vpnMode != "" && t.vpnMode != "off"
+	t.mu.Unlock()
+	if on {
+		t.vpnOff()
+		return
+	}
+	_ = t.call("/api/vpn", url.Values{"mode": {"auto"}})
 }
 
 // currentURL — адрес из state\webui.url (свежий), иначе последний из сообщения ядра.
@@ -215,10 +259,12 @@ func (t *tray) follow(ctx context.Context, raw string) {
 	req.Header.Set("X-Token", u.Query().Get("t"))
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
-		t.update(func() { t.state = "" })
+		t.update(func() { t.state, t.connected = "", false })
 		return
 	}
 	defer resp.Body.Close()
+	t.update(func() { t.connected = true; t.notif.reset() })
+	go t.loadHappier()
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	var kind string
@@ -232,7 +278,7 @@ func (t *tray) follow(ctx context.Context, raw string) {
 		}
 	}
 	if ctx.Err() == nil {
-		t.update(func() { t.state = "" }) // ядро ушло; новый адрес придёт, когда сторож поднимет ядро
+		t.update(func() { t.state, t.connected = "", false }) // ядро ушло; новый адрес придёт, когда сторож поднимет ядро
 	}
 }
 
@@ -249,15 +295,30 @@ func (t *tray) event(kind string, data []byte) {
 			t.diskEvent(m.State, m.Text, m.Why)
 		}
 	case "alerts":
+		var m struct{ Alerts []core.Alert }
+		if json.Unmarshal(data, &m) == nil {
+			var fresh []core.Alert
+			t.update(func() { t.alerts = m.Alerts; fresh = t.notif.fresh(m.Alerts) })
+			// На Linux/macOS уведомление показывает ядро (по тому же переходу); в Windows — значок, по одному на тревогу.
+			if runtime.GOOS == "windows" {
+				for _, a := range fresh {
+					go balloon("RemoteAgents — ошибка", a.Text)
+				}
+			}
+		}
+	case "vpn":
+		var m struct{ Mode string }
+		if json.Unmarshal(data, &m) == nil {
+			t.update(func() { t.vpnMode = m.Mode })
+		}
+	case "status":
 		var m struct {
-			Alerts []core.Alert
-			Toasts []core.Toast
+			Paused bool
+			VPN    struct{ Mode string }
+			Disk   struct{ State string }
 		}
 		if json.Unmarshal(data, &m) == nil {
-			t.update(func() { t.alerts = m.Alerts })
-			for _, ts := range m.Toasts {
-				go balloon(ts.Title, ts.Text)
-			}
+			t.update(func() { t.paused, t.vpnMode, t.disk = m.Paused, m.VPN.Mode, m.Disk.State })
 		}
 	case "pause":
 		var m struct {
@@ -274,8 +335,9 @@ func (t *tray) update(f func()) {
 	t.mu.Lock()
 	f()
 	paused, state, path, alerts := t.paused, t.state, t.path, t.alerts
+	v := buildMenuView(t.connected, happierURL(t.lw), t.disk, t.vpnMode)
 	t.mu.Unlock()
-	if t.pause == nil {
+	if t.pause == nil || t.vpnItem == nil {
 		return
 	}
 	tip, name := core.TrayStatus(state, path, paused, alerts)
@@ -284,75 +346,37 @@ func (t *tray) update(f func()) {
 	} else {
 		t.pause.SetTitle("Пауза")
 	}
-	col := map[string]rgb{"gray": colGray, "green": colGreen, "yellow": colYellow, "red": colRed}[name]
 	systray.SetTooltip(tip)
-	systray.SetIcon(icon(col))
-}
-
-type rgb struct{ r, g, b uint8 }
-
-var (
-	colGray   = rgb{140, 140, 140}
-	colGreen  = rgb{46, 160, 67}
-	colRed    = rgb{220, 53, 69}
-	colYellow = rgb{230, 170, 20}
-)
-
-// icon строит ICO 32x32 (32 бита BGRA, без PNG — LoadImage понимает всегда): цветной круг с тёмным ободком.
-func icon(c rgb) []byte {
-	const n = 32
-	pix := make([]byte, n*n*4)
-	for y := 0; y < n; y++ {
-		for x := 0; x < n; x++ {
-			dx, dy := float64(x)+0.5-n/2, float64(y)+0.5-n/2
-			d := dx*dx + dy*dy
-			var r, g, b, a uint8
-			switch {
-			case d <= 12*12:
-				r, g, b, a = c.r, c.g, c.b, 255
-			case d <= 15*15:
-				r, g, b, a = 40, 40, 40, 255
-			}
-			o := ((n-1-y)*n + x) * 4 // BMP хранится снизу вверх
-			pix[o], pix[o+1], pix[o+2], pix[o+3] = b, g, r, a
-		}
+	systray.SetIcon(icon(trayColor(name), len(alerts) > 0))
+	setItem(t.happierItem, v.Happier)
+	setItem(t.pageItem, v.Page)
+	setItem(t.diskItem, v.Disk)
+	setItem(t.pause, v.Pause)
+	setItem(t.vpnItem, v.VPN)
+	if v.VPNOn {
+		t.vpnItem.SetTitle("VPN: включён")
+		t.vpnItem.Check()
+	} else {
+		t.vpnItem.SetTitle("VPN: выключен")
+		t.vpnItem.Uncheck()
 	}
-	mask := make([]byte, n*4) // AND-маска: нули (альфа из пикселей)
-	var out []byte
-	le := binary.LittleEndian
-	out = le.AppendUint16(out, 0) // reserved
-	out = le.AppendUint16(out, 1) // ICO
-	out = le.AppendUint16(out, 1) // images
-	out = append(out, n, n, 0, 0)
-	out = le.AppendUint16(out, 1)  // planes
-	out = le.AppendUint16(out, 32) // bpp
-	out = le.AppendUint32(out, uint32(40+len(pix)+len(mask)))
-	out = le.AppendUint32(out, 22)
-	out = le.AppendUint32(out, 40) // BITMAPINFOHEADER
-	out = le.AppendUint32(out, n)
-	out = le.AppendUint32(out, 2*n)
-	out = le.AppendUint16(out, 1)
-	out = le.AppendUint16(out, 32)
-	out = append(out, make([]byte, 24)...)
-	out = append(out, pix...)
-	return append(out, mask...)
 }
 
-// diskEvent обновляет пункт «Диск: <состояние>» и при переходе в error показывает всплывающее сообщение.
-func (t *tray) diskEvent(state, text, why string) {
-	t.mu.Lock()
-	t.disk = state
-	t.mu.Unlock()
-	if t.diskItem == nil || state == "" {
+// setItem — доступность пункта и подсказка (у серого пункта — причина).
+func setItem(m *systray.MenuItem, v menuItemView) {
+	if m == nil {
 		return
 	}
-	title := "Диск: " + text
-	if why != "" {
-		title += " — " + why
+	m.SetTooltip(v.Tip)
+	if v.Enabled {
+		m.Enable()
+	} else {
+		m.Disable()
 	}
-	t.diskItem.SetTitle(title)
-	t.diskItem.Show()
 }
+
+// diskEvent запоминает состояние Диска (пункт «Папка Диска» доступен, когда Диск настроен).
+func (t *tray) diskEvent(state, _, _ string) { t.update(func() { t.disk = state }) }
 
 // balloon — всплывающее сообщение у значка (общая реализация в platform.Notify).
 func balloon(title, text string) { platform.Notify(title, text) }

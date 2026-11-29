@@ -136,18 +136,18 @@ func TrayStatus(state, path string, paused bool, alerts []Alert) (tip, color str
 	rank := map[string]int{"gray": 0, "green": 1, "yellow": 2, "red": 3}
 	switch {
 	case paused:
-		tip, color = "RemoteAgents: пауза", "gray"
+		tip, color = "RemoteAgents — пауза", "gray"
 	case state == "up":
-		tip, color = "RemoteAgents: канал подключён", "green"
+		tip, color = "RemoteAgents — связь есть", "green"
 		if path != "" {
-			tip += " (" + path + ")"
+			tip = "RemoteAgents — связь через " + path
 		}
 	case state == "down" || state == "error":
-		tip, color = "RemoteAgents: нет связи", "red"
+		tip, color = "RemoteAgents — нет связи", "red"
 	case state == "":
-		tip, color = "RemoteAgents: ожидание ядра", "gray"
+		tip, color = "RemoteAgents — ожидание ядра", "gray"
 	default:
-		tip, color = "RemoteAgents: подключение канала", "yellow"
+		tip, color = "RemoteAgents — идёт подключение", "yellow"
 	}
 	var top *Alert
 	for i := range alerts {
@@ -164,7 +164,7 @@ func TrayStatus(state, path string, paused bool, alerts []Alert) (tip, color str
 		}
 	}
 	if top != nil {
-		tip = "RemoteAgents: " + top.Text
+		tip = "RemoteAgents — " + top.Text
 	}
 	return tip, color
 }
