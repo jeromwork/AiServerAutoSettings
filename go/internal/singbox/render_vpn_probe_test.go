@@ -81,3 +81,32 @@ func TestBuildPathsMissReported(t *testing.T) {
 		t.Fatalf("miss: %v", miss)
 	}
 }
+
+// relay-пути (sparfum) в vpn-out всегда после прямых/ws-; исключённый мост пропадает, пока остаётся хоть один.
+func TestVPNSelectRelayLastAndExclude(t *testing.T) {
+	cfg := wsCfg(2)
+	cfg.Servers = []api.Server{{Host: "203.0.113.1", Port: 22}}
+	sel, err := vpnSelectEx(cfg, false, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenRelay := false
+	for _, f := range sel.finals {
+		if api.IsRelayPath(f) {
+			seenRelay = true
+		} else if seenRelay {
+			t.Fatalf("не-relay %s после relay: %v", f, sel.finals)
+		}
+	}
+	if !seenRelay {
+		t.Fatalf("нет relay: %v", sel.finals)
+	}
+	sel2, _ := vpnSelectEx(cfg, false, nil, []string{"ws-sslip"})
+	if strings.Contains(strings.Join(sel2.finals, ","), "ws-sslip") || len(sel2.finals) != len(sel.finals)-1 {
+		t.Fatalf("исключение: %v", sel2.finals)
+	}
+	sel3, _ := vpnSelectEx(cfg, false, nil, sel.finals)
+	if len(sel3.finals) != len(sel.finals) {
+		t.Fatalf("исключение всех игнорируется: %v", sel3.finals)
+	}
+}

@@ -140,7 +140,21 @@ func (g *tunGuard) checkExit(ctx context.Context, reason string) {
 		}
 	}
 	g.exit.Store(res)
+	if res.OK {
+		g.exclReset(false)
+	}
 	g.mu.Lock()
+	if res.Err != "" || (res.Known && !res.OK) {
+		why := "выход не наш"
+		if res.Err != "" {
+			why = "выход не проверен"
+		}
+		if g.excludeBridgeLocked(ctx, why+" ("+res.IP+")") {
+			g.mu.Unlock()
+			go g.probe(ctx) // после перезапуска — проба туннеля и новая проверка выхода
+			return
+		}
+	}
 	g.event("vpn.exit", "ip", res.IP, "via", res.Via, "ok", res.OK, "known", res.Known, "reason", reason)
 	g.exitVerdictLocked(ctx, res)
 	g.mu.Unlock()

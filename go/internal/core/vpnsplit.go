@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 
@@ -121,4 +122,72 @@ func (g *tunGuard) setBypass(via string) {
 	}
 	g.bypass = via
 	g.event("vpn.bypass", "via", via)
+}
+
+func (g *tunGuard) excluded() []string {
+	g.exclMu.Lock()
+	defer g.exclMu.Unlock()
+	out := make([]string, 0, len(g.excl))
+	for k := range g.excl {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// exclReset — сброс счётчика попыток (выход подтверждён); all — и список исключённых.
+func (g *tunGuard) exclReset(all bool) {
+	g.exclMu.Lock()
+	g.exclTries = 0
+	if all {
+		g.excl = nil
+	}
+	g.exclMu.Unlock()
+}
+
+// vpnOutNow — текущий выбранный мост группы vpn-out и число мостов (Clash API процесса VPN).
+func (g *tunGuard) vpnOutNow(ctx context.Context) (string, int) {
+	vsb := g.c.getVpnSb()
+	if isNil(vsb) {
+		return "", 0
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var out struct {
+		Now string   `json:"now"`
+		All []string `json:"all"`
+	}
+	if err := vsb.Clash(cctx, "GET", "/proxies/vpn-out", nil, &out); err != nil {
+		return "", 0
+	}
+	return out.Now, len(out.All)
+}
+
+// excludeBridgeLocked — по событию неверного выхода/провала пробы: текущий мост vpn-out исключается, VPN перерисовывается и
+// перезапускается. Не больше числа мостов попыток подряд; true — перезапуск сделан (вызывающий запускает пробу заново), false —
+// попытки исчерпаны/моста нет (прежнее поведение: перекрытие/fail-open). Под mu.
+func (g *tunGuard) excludeBridgeLocked(ctx context.Context, why string) bool {
+	if g.mode == "off" || (g.vpnState != "up" && g.vpnState != "blocked" && g.vpnState != "error") {
+		return false
+	}
+	now, n := g.vpnOutNow(ctx)
+	g.exclMu.Lock()
+	if now == "" || g.exclTries >= n-1 || g.excl[now] {
+		g.exclMu.Unlock()
+		g.exclReset(true)
+		return false
+	}
+	if g.excl == nil {
+		g.excl = map[string]bool{}
+	}
+	g.excl[now] = true
+	g.exclTries++
+	tries := g.exclTries
+	g.exclMu.Unlock()
+	g.event("vpn.bridge-excluded", "bridge", now, "why", why, "try", tries, "of", n)
+	if err := g.restartVPN(ctx); err != nil {
+		g.c.log.Error("vpn.exclude-restart-failed", "err", err.Error())
+		return false
+	}
+	return true
 }

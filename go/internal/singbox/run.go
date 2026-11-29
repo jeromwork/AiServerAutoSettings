@@ -39,6 +39,7 @@ type Options struct {
 	ForeignVPN         func() bool         // наш VPN поверх чужого (underlay не физический); nil — нет
 	PathRank           func() []string     // пути канала после свежего замера, победитель первым; nil — нет
 	VPNBlock           func() bool         // VPN перекрыт (vpn.lockExit + сбой); nil — нет
+	VPNExclude         func() []string     // исключённые мосты VPN (после неверного выхода); nil — нет
 	VPNSplit           func() int          // длина нарезки маршрутов VPN (этап 1b); nil/0 — без нарезки
 }
 
@@ -274,6 +275,9 @@ func (s *box) render(e api.Effective) ([]byte, error) {
 	}
 	rc := s.rc
 	rc.Effective = e
+	if s.o.VPNExclude != nil {
+		rc.ExcludeFinals = s.o.VPNExclude()
+	}
 	if s.o.VPNSplit != nil {
 		rc.VPNSplit = s.o.VPNSplit()
 	}

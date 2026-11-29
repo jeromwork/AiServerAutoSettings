@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"remoteagents/internal/api"
 )
 
 // Гонка путей (happy eyeballs). У sing-box на каждый путь свой локальный вход (PathAddr): канал открывает SSH по
@@ -19,10 +21,29 @@ import (
 var (
 	raceStagger     = 250 * time.Millisecond
 	raceMaxInflight = 8
+	raceFirstBatch  = 6                      // первые кандидаты стартуют одновременно (без сдвига), остальные — по сдвигу
 	refusedBackoff  = 100 * time.Millisecond // отказ TCP на входе sing-box (рестарт, порт ещё не слушает): повтор по событию Ready или с шагом
 	refusedRetries  = 4
 	badAfterFailTTL = 2 * time.Minute
 )
+
+// raceVerify — дешёвая настоящая проверка пути после рукопожатия: сессия и тривиальная команда на сервере (то же, чем начинает
+// establish: NewSession+exec). Заменяется в тестах. Серверные сессии ПК не трогает (claim делает только победитель).
+var raceVerify = func(ctx context.Context, cl *ssh.Client) error {
+	sess, err := cl.NewSession()
+	if err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- sess.Run("true") }()
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	_ = sess.Close()
+	return err
+}
 
 // pathRacer — sing-box, у которого есть вход на каждый путь.
 type pathRacer interface {
@@ -51,7 +72,7 @@ func raceOrder(names []string, ms map[string]int, bad func(string) bool, foreign
 	type item struct {
 		n    string
 		rank int
-		key  [3]int // плохой, не-прямой при чужом VPN, нет замера
+		key  [4]int // плохой, relay (sparfum — запасной), не-прямой при чужом VPN, нет замера
 	}
 	items := make([]item, len(names))
 	for i, n := range names {
@@ -59,11 +80,14 @@ func raceOrder(names []string, ms map[string]int, bad func(string) bool, foreign
 		if bad(n) {
 			it.key[0] = 1
 		}
-		if foreign && !isDirectPath(n) {
+		if api.IsRelayPath(n) {
 			it.key[1] = 1
 		}
-		if ms[n] <= 0 {
+		if foreign && !isDirectPath(n) {
 			it.key[2] = 1
+		}
+		if ms[n] <= 0 {
+			it.key[3] = 1
 		}
 		items[i] = it
 	}
@@ -79,7 +103,7 @@ func raceOrder(names []string, ms map[string]int, bad func(string) bool, foreign
 				}
 			}
 		}
-		if x.key[2] == 0 && ms[x.n] != ms[y.n] {
+		if x.key[3] == 0 && ms[x.n] != ms[y.n] {
 			return ms[x.n] < ms[y.n]
 		}
 		return x.rank < y.rank
@@ -205,6 +229,12 @@ func (c *chn) race(ctx context.Context, r pathRacer, order []string) (*ssh.Clien
 		t := time.Now()
 		go func() {
 			cl, ac, err := c.dialPath(rctx, r, n)
+			if err == nil { // победа только по настоящей проверке: сессия и команда на сервере, а не одно рукопожатие
+				if verr := raceVerify(rctx, cl); verr != nil {
+					_ = cl.Close()
+					cl, ac, err = nil, nil, fmt.Errorf("проверка сессии: %w", verr)
+				}
+			}
 			results <- raceRes{n: n, cl: cl, ac: ac, err: err, ms: time.Since(t).Milliseconds()}
 		}()
 	}
@@ -219,7 +249,9 @@ func (c *chn) race(ctx context.Context, r pathRacer, order []string) (*ssh.Clien
 			}
 		}()
 	}
-	launch()
+	for i := 0; i < raceFirstBatch && i < len(order) && inflight < raceMaxInflight; i++ {
+		launch()
+	}
 	timer := time.NewTimer(raceStagger)
 	defer timer.Stop()
 	for {

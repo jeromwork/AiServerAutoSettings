@@ -40,6 +40,9 @@ type tunGuard struct {
 	exitBusy    atomic.Bool  // проверка выхода уже идёт
 	exit        atomic.Value // exitResult, последний итог проверки выхода
 	inst        string       // тесты: экземпляр вместо c.clean.Instance()
+	exclMu      sync.Mutex
+	excl        map[string]bool // мосты, исключённые из vpn-out после неверного выхода/провала пробы
+	exclTries   int
 	snap        atomic.Value // map[string]any, последний снимок для Status
 }
 
@@ -414,6 +417,7 @@ func (g *tunGuard) probe(ctx context.Context) {
 	defer g.mu.Unlock()
 	if ok {
 		g.fails = 0
+		g.exclReset(false)
 		g.event("vpn.probe-ok")
 		go g.checkExit(ctx, "up")
 		return
@@ -421,6 +425,10 @@ func (g *tunGuard) probe(ctx context.Context) {
 	why := "проверка туннеля не прошла"
 	if err != nil {
 		why += ": " + sanitize(err.Error())
+	}
+	if g.excludeBridgeLocked(ctx, why) {
+		go g.probe(ctx)
+		return
 	}
 	g.failLocked(ctx, why)
 }
@@ -556,6 +564,7 @@ func (g *tunGuard) failLocked(ctx context.Context, why string) {
 
 // failOpenLocked — немедленный fail-open: снять перекрытие и якорь, остановить процесс VPN. Под mu.
 func (g *tunGuard) failOpenLocked(ctx context.Context, why string) {
+	g.exclReset(true)
 	g.fails = 0
 	g.vpnState, g.vpnWhy = "failopen", why
 	g.blocked.Store(false)
