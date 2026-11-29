@@ -135,6 +135,7 @@ func TestVPNOffPersisted(t *testing.T) {
 func TestThirdFailPersistsOff(t *testing.T) {
 	c, _ := liveCore(t, map[string]any{"mode": "auto"})
 	g := c.tun
+	g.vpnWasUp = true // off сохраняется после падений уже работавшего VPN
 	for i := 0; i < 3; i++ {
 		g.mu.Lock()
 		g.failLocked(context.Background(), "x")
@@ -195,6 +196,7 @@ func TestLockOnTrialConfirmed(t *testing.T) {
 // Путь tun.crashed: 3-е падение TUN тоже сохраняет off.
 func TestTunCrashPersistsOff(t *testing.T) {
 	c, _ := liveCore(t, map[string]any{"mode": "auto"})
+	c.tun.vpnWasUp = true
 	for i := 0; i < 3; i++ {
 		c.tun.onTunCrash(context.Background(), api.Effective{VPN: true})
 	}

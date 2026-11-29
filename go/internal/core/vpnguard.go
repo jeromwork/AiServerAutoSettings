@@ -36,6 +36,7 @@ type tunGuard struct {
 	blocked      atomic.Bool                                             // этап 3a: VPN перекрывает интернет (vpn.lockExit + сбой/непроверенный выход); читается при сборке конфига VPN
 	pfh          pfHolder                                                // этап 4: pf-якорь галочки (macOS)
 	pfWhy        string                                                  // почему pf-блок не действует (— действует или не нужен)
+	vpnWasUp     bool                                                    // VPN хоть раз реально поднялся за жизнь ядра: только после этого сбои сохраняют off в конфиг
 	lanOff       bool                                                    // ЛВС выключена после падения до смены сети
 	cleanOnce    sync.Once                                               // чистка мёртвых адаптеров перед первым подъёмом TUN — один раз за жизнь ядра
 	cleanFn      func(context.Context, []string) (cleanup.Report, error) // тесты: подмена RemoveDeadTunDevices
@@ -282,7 +283,11 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 
 	var got api.Effective
 	if !isNil(sb) {
-		got.LAN = g.applyLAN(ctx, sb, reason, wantLAN)
+		if reason == "vpn-cmd" {
+			got.LAN = sb.Effective().LAN // смена режима VPN не трогает общий sing-box канала и ЛВС: любой Apply ЛВС перезапускает канал
+		} else {
+			got.LAN = g.applyLAN(ctx, sb, reason, wantLAN)
+		}
 	}
 	vpnBad := ""
 	if !isNil(vsb) {
@@ -324,9 +329,7 @@ func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, 
 		return false
 	}
 	if want != sb.Effective().LAN {
-		actx, cancel := context.WithTimeout(ctx, 40*time.Second)
-		err := sb.Apply(actx, api.Effective{LAN: want})
-		cancel()
+		err := g.applyLANOnce(ctx, sb, want)
 		if err != nil {
 			c.log.Error("lan.apply-failed", "reason", reason, "err", err.Error())
 			g.lanOff = g.lanOff || want
@@ -335,15 +338,31 @@ func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, 
 		}
 	}
 	got := sb.Effective().LAN
-	if want {
-		ifs, _ := c.plat.Interfaces()
-		if !got || !hasIface(ifs, g.adapter("lan")) {
+	if want && (!got || !hasIface(g.ifaces(), g.adapter("lan"))) {
+		// адаптер мог держать прежнее ядро (handover): чистка своих мёртвых адаптеров и одна повторная попытка подъёма
+		g.cleanDeadTun(ctx, "lan-missing")
+		if err := g.applyLANOnce(ctx, sb, want); err != nil {
+			c.log.Error("lan.apply-failed", "reason", reason, "err", err.Error())
+		}
+		got = sb.Effective().LAN
+		if !got || !hasIface(g.ifaces(), g.adapter("lan")) {
 			g.lanOff, g.lanState, g.lanWhy = true, "error", "TUN ЛВС не поднялся (адаптера "+g.adapter("lan")+" нет)"
 			c.log.Error("lan.tun-missing", "reason", reason)
 			return false
 		}
 	}
 	return got
+}
+
+func (g *tunGuard) ifaces() []api.Iface {
+	ifs, _ := g.c.plat.Interfaces()
+	return ifs
+}
+
+func (g *tunGuard) applyLANOnce(ctx context.Context, sb api.Singbox, want bool) error {
+	actx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	return sb.Apply(actx, api.Effective{LAN: want})
 }
 
 // applyVPN — запуск/остановка процесса VPN; возвращает факт и причину неудачи ("" — нет).
@@ -406,6 +425,7 @@ func (g *tunGuard) applyVPN(ctx context.Context, vsb api.Singbox, reason string,
 // finish — статусы по факту применённого состояния.
 func (g *tunGuard) finish(got api.Effective) {
 	if got.VPN {
+		g.vpnWasUp = true
 		if !g.blocked.Load() {
 			g.vpnState, g.vpnWhy = "up", ""
 		}
@@ -693,8 +713,10 @@ func (g *tunGuard) failLocked(ctx context.Context, why string) {
 		g.vpnState, g.mode = "off", "off"
 		g.event("vpn.off", "why", why)
 		g.dropVPN(ctx)
-		g.c.persistWG.Add(1)
-		go func() { defer g.c.persistWG.Done(); _ = g.c.persistVPNMode("off", false) }() // выключение переживает перезапуск (вне mu: замок записи)
+		if g.vpnWasUp { // сбой при старте/handover (адаптер ещё держит прежнее ядро) не повод стирать режим в конфиге
+			g.c.persistWG.Add(1)
+			go func() { defer g.c.persistWG.Done(); _ = g.c.persistVPNMode("off", false) }() // выключение переживает перезапуск (вне mu: замок записи)
+		}
 	}
 }
 
@@ -800,8 +822,10 @@ func (g *tunGuard) onTunCrash(ctx context.Context, e api.Effective) {
 		case g.fails >= 3:
 			g.vpnState, g.mode = "off", "off"
 			g.event("vpn.off", "why", g.vpnWhy)
-			g.c.persistWG.Add(1)
-			go func() { defer g.c.persistWG.Done(); _ = g.c.persistVPNMode("off", false) }() // выключение переживает перезапуск
+			if g.vpnWasUp {
+				g.c.persistWG.Add(1)
+				go func() { defer g.c.persistWG.Done(); _ = g.c.persistVPNMode("off", false) }() // выключение переживает перезапуск
+			}
 		default:
 			g.vpnState = "failopen"
 			g.event("vpn.failopen", "why", g.vpnWhy)

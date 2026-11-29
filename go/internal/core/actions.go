@@ -572,7 +572,7 @@ func (c *core) SwitchPath(name string) error {
 	return sb.Clash(ctx, "PUT", "/proxies/chan", map[string]string{"name": name}, nil)
 }
 
-// VPN: сменить режим на время работы (в конфиг пишется только off); в --safe — ErrSafe.
+// VPN: сменить режим на ходу; режим сохраняется в конфиг (действие владельца); в --safe — ErrSafe.
 func (c *core) VPN(mode string) error {
 	if c.f.Mode.Safe {
 		return api.ErrSafe
@@ -581,10 +581,9 @@ func (c *core) VPN(mode string) error {
 		return api.ErrNotSupported
 	}
 	c.tun.setMode(context.Background(), mode)
-	if mode == "off" {
-		c.persistWG.Add(1)
-		go func() { defer c.persistWG.Done(); _ = c.persistVPNMode("off", true) }() // выключение переживает перезапуск; быстрый путь не ждёт запись
-	}
+	// выбранный владельцем режим переживает перезапуск и установку новой версии; быстрый путь не ждёт запись
+	c.persistWG.Add(1)
+	go func() { defer c.persistWG.Done(); _ = c.persistVPNMode(mode, mode == "off") }()
 	return nil
 }
 
