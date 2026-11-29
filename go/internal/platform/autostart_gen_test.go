@@ -71,3 +71,19 @@ func TestWinEscapeArg(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsTaskMatches(t *testing.T) {
+	bin := `C:\Program Files\RA\ra.exe`
+	good := WindowsTaskXML(bin, `C:\h`, "u")
+	if !WindowsTaskMatches(good, bin) {
+		t.Fatal("своя задача должна совпадать")
+	}
+	manual := strings.ReplaceAll(good, "<DisallowStartIfOnBatteries>false", "<DisallowStartIfOnBatteries>true")
+	manual = strings.ReplaceAll(manual, "<ExecutionTimeLimit>PT0S", "<ExecutionTimeLimit>PT72H")
+	if WindowsTaskMatches(manual, bin) {
+		t.Fatal("ручная (батарея/72 ч) должна не совпасть")
+	}
+	if WindowsTaskMatches(good, `C:\other\ra.exe`) {
+		t.Fatal("чужой exe не совпадает")
+	}
+}

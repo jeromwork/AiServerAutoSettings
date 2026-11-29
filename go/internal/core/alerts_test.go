@@ -120,3 +120,49 @@ func TestAlertServerBusySetClear(t *testing.T) {
 		t.Fatalf("up снимает: %+v", c.alerts.List())
 	}
 }
+
+func TestAlertExit104DeadAnyState(t *testing.T) {
+	c := &core{alerts: NewAlertSet()}
+	c.alertsObserve("vpn", map[string]any{"state": "up", "cause": "exit104", "banner": nil})
+	l := c.alerts.List()
+	if len(l) != 1 || l[0].ID != AlertExit104Dead || l[0].Level != AlertWarn {
+		t.Fatalf("up+exit104: %+v", l)
+	}
+	c.alertsObserve("vpn", map[string]any{"state": "up", "cause": "exit104", "lock": true})
+	if l = c.alerts.List(); len(l) != 1 || l[0].Level != AlertCrit {
+		t.Fatalf("lock: %+v", l)
+	}
+	c.alertsObserve("vpn", map[string]any{"state": "up"}) // проверка выхода успешна — cause снят
+	if len(c.alerts.List()) != 0 {
+		t.Fatalf("не снята: %+v", c.alerts.List())
+	}
+}
+
+func TestAlertPortBusyTwoSources(t *testing.T) {
+	c := &core{alerts: NewAlertSet()}
+	c.alertFwdPorts("47831")
+	if l := c.alerts.List(); len(l) != 1 || l[0].ID != AlertPortBusy || l[0].Level != AlertWarn {
+		t.Fatalf("fw: %+v", l)
+	}
+	c.alertPort("x") // sing-box тоже — crit
+	c.alertFwdPorts("")
+	if l := c.alerts.List(); len(l) != 1 || l[0].Level != AlertCrit {
+		t.Fatalf("sb держит: %+v", l)
+	}
+	c.alertPort("")
+	if len(c.alerts.List()) != 0 {
+		t.Fatal("не снята")
+	}
+}
+
+func TestBuildOf(t *testing.T) {
+	for v, want := range map[string]int{"3.0.43-test": 43, "3.0.33": 33, "dev": 0, "3.0.7-g12ab": 7, "": 0} {
+		if got := buildOf(v); got != want {
+			t.Errorf("%q: %d, ждали %d", v, got, want)
+		}
+	}
+	c := &core{f: Flags{Version: "3.0.43-test"}}
+	if !c.isDevBuild() {
+		t.Fatal("-test — dev: автообновление выключено")
+	}
+}

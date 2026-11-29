@@ -74,6 +74,7 @@ func SetPref(p api.Paths, on bool) error {
 type sysOps struct {
 	run    func(argv []string) error
 	canReg func() bool
+	out    func(argv []string) (string, error) // вывод команды; nil — сверка с ОС недоступна
 }
 
 func realOps() sysOps {
@@ -87,6 +88,12 @@ func realOps() sysOps {
 			return nil
 		},
 		canReg: canRegister,
+		out: func(argv []string) (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			b, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output() // #nosec G204 -- argv из spec платформы.
+			return string(b), err
+		},
 	}
 }
 
@@ -110,7 +117,20 @@ func exists(ops sysOps, spec api.AutostartSpec) bool {
 func reconcile(ops sysOps, spec api.AutostartSpec, want bool, before func(Action) error) (Action, error) {
 	cur, _ := os.ReadFile(spec.Path)
 	data := specBytes(spec)
-	act := Decide(want, exists(ops, spec), string(cur), string(data))
+	ex := exists(ops, spec)
+	act := Decide(want, ex, string(cur), string(data))
+	// Задача с нашим именем есть и файл-запись совпал, но реальное содержимое в ОС другое (создана вручную/старым
+	// установщиком/правилась): заменить.
+	if act == ActNothing && want && ex && len(spec.Export) > 0 && spec.Matches != nil && ops.out != nil {
+		if out, err := ops.out(spec.Export); err != nil || !spec.Matches(out) {
+			act = ActUpdate
+		}
+	}
+	if want && ops.canReg() {
+		for _, argv := range spec.Stale { // старые имена задач — мимо нашего учёта; не ошибка, если их нет
+			_ = ops.run(argv)
+		}
+	}
 	if act != ActNothing && before != nil {
 		if err := before(act); err != nil {
 			return act, err

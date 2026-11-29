@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"remoteagents/internal/fsx"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,6 +80,51 @@ type Forwarder struct {
 
 	chConnsMu sync.Mutex
 	chConns   map[net.Conn]struct{}
+
+	bindMu   sync.Mutex
+	bindCB   func(busy string)
+	bindLast string
+	bindSent bool
+}
+
+// SetBindAlert — получатель итога привязки фиксированных портов (Happier, пробросы, прокси ЛВС): busy — список
+// занятых портов через запятую ("" — все свободны). Вызывается при смене итога, до Start.
+func (f *Forwarder) SetBindAlert(cb func(busy string)) {
+	f.bindMu.Lock()
+	f.bindCB = cb
+	f.bindMu.Unlock()
+}
+
+// BusyPorts — порты фиксированных пробросов, которые не удалось занять (по возрастанию, через запятую).
+func (f *Forwarder) BusyPorts() string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var ports []int
+	for _, l := range f.listeners {
+		if !l.ok && !l.isExpose && l.err != "" {
+			ports = append(ports, l.port)
+		}
+	}
+	sort.Ints(ports)
+	out := make([]string, len(ports))
+	for i, p := range ports {
+		out[i] = strconv.Itoa(p)
+	}
+	return strings.Join(out, ",")
+}
+
+// flushBind — сообщить итог привязки, если он изменился. Без f.mu.
+func (f *Forwarder) flushBind() {
+	busy := f.BusyPorts()
+	f.bindMu.Lock()
+	cb := f.bindCB
+	if cb == nil || (f.bindSent && busy == f.bindLast) {
+		f.bindMu.Unlock()
+		return
+	}
+	f.bindSent, f.bindLast = true, busy
+	f.bindMu.Unlock()
+	cb(busy)
 }
 
 func New(cfg *api.Config, ch api.Channel, p api.Paths, log api.Logger, tr api.Traces, mode api.Mode) (api.Forwarder, error) {
@@ -165,6 +211,7 @@ func (f *Forwarder) Start(ctx context.Context) error {
 		f.startInternalSocks()
 		f.startStaticForwards()
 		f.startLanProxy()
+		f.flushBind()
 
 		// Start retry loop for static forwards that failed to bind
 		f.wg.Add(1)
@@ -637,6 +684,7 @@ func (f *Forwarder) retryStaticLoop() {
 				f.mu.Lock()
 			}
 			f.mu.Unlock()
+			f.flushBind()
 		}
 	}
 }

@@ -1,15 +1,18 @@
 package api
 
 type AutostartSpec struct {
-	Kind    string   // schtasks | systemd | launchd
-	Path    string   // путь файла задания/unit/plist
-	Content string   // текст (для schtasks — XML задачи)
-	Query   []string // argv проверки «задача зарегистрирована» (код 0); nil — достаточно файла Path
-	Reload  []string // argv после записи файла (systemd daemon-reload); nil — не нужно
-	Install []string // argv (включить автозапуск без запуска сейчас)
-	Remove  []string // argv
-	Enable  []string // argv включить (без запуска)
-	Disable []string // argv выключить
+	Kind    string                     // schtasks | systemd | launchd
+	Path    string                     // путь файла задания/unit/plist
+	Content string                     // текст (для schtasks — XML задачи)
+	Query   []string                   // argv проверки «задача зарегистрирована» (код 0); nil — достаточно файла Path
+	Reload  []string                   // argv после записи файла (systemd daemon-reload); nil — не нужно
+	Install []string                   // argv (включить автозапуск без запуска сейчас)
+	Remove  []string                   // argv
+	Enable  []string                   // argv включить (без запуска)
+	Disable []string                   // argv выключить
+	Export  []string                   // argv: вывести реальное содержимое задачи (schtasks /XML); nil — не сверять с ОС
+	Matches func(exported string) bool // годится ли выведенное содержимое; нет — задачу заменить (чужая/ручная/устаревшая)
+	Stale   [][]string                 // argv удаления старых/чужих задач под другими именами (ошибки игнорируются)
 }
 
 type Iface struct {

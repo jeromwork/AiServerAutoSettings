@@ -210,11 +210,33 @@ func (c *core) alertClear(id string) {
 }
 
 func (c *core) alertPort(msg string) {
-	if msg == "" {
+	c.portMu.Lock()
+	c.sbPortBusy = msg != ""
+	c.portMu.Unlock()
+	c.alertPortRefresh()
+}
+
+// alertFwdPorts — итог привязки фиксированных портов проброса на ПК (Happier и др.): busy — занятые порты.
+func (c *core) alertFwdPorts(busy string) {
+	c.portMu.Lock()
+	c.fwPortsBusy = busy
+	c.portMu.Unlock()
+	c.alertPortRefresh()
+}
+
+// alertPortRefresh — единая тревога port-busy из двух источников (порт sing-box, порты проброса).
+func (c *core) alertPortRefresh() {
+	c.portMu.Lock()
+	sb, fw := c.sbPortBusy, c.fwPortsBusy
+	c.portMu.Unlock()
+	switch {
+	case sb:
+		c.alertSet(AlertPortBusy, AlertCrit, "Нет свободного локального порта для канала: освободите порт или перезапустите программу")
+	case fw != "":
+		c.alertSet(AlertPortBusy, AlertWarn, "Порт проброса занят другой программой ("+fw+"): освободите его, привязка повторится сама")
+	default:
 		c.alertClear(AlertPortBusy)
-		return
 	}
-	c.alertSet(AlertPortBusy, AlertCrit, "Нет свободного локального порта для канала: освободите порт или перезапустите программу")
 }
 
 // alertsObserve — источники тревог по событиям core.publish (без опросов).
@@ -252,9 +274,22 @@ func (c *core) alertsObserve(kind string, data any) {
 		case BannerExitDeadDirect:
 			want[AlertExit104Dead] = AlertWarn
 		}
+		if _, ok := want[AlertExit104Dead]; !ok && m["cause"] == "exit104" {
+			want[AlertExit104Dead] = AlertWarn // проверка выхода: 104 мёртв — при любом состоянии VPN, не только failopen/blocked
+			if lk, _ := m["lock"].(bool); lk {
+				want[AlertExit104Dead] = AlertCrit
+			}
+		}
 		for _, id := range []string{AlertVPNBlocked, AlertVPNDown, AlertExit104Dead} {
 			if lv, ok := want[id]; ok {
-				c.alertSet(id, lv, VPNBannerText(k))
+				txt := VPNBannerText(k)
+				if id == AlertExit104Dead && (k != BannerExitDeadBlocked && k != BannerExitDeadDirect) {
+					txt = VPNBannerText(BannerExitDeadDirect)
+					if lv == AlertCrit {
+						txt = VPNBannerText(BannerExitDeadBlocked)
+					}
+				}
+				c.alertSet(id, lv, txt)
 			} else {
 				c.alertClear(id)
 			}

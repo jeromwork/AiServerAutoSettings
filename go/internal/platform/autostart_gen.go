@@ -81,6 +81,23 @@ func WindowsTaskXML(bin, home, user string) string {
 </Task>`, userTrig, userPrin, escapeXML(bin), escapeXML(strings.Join(parts, " ")))
 }
 
+// WindowsTaskMatches — реальная задача (вывод schtasks /Query /XML) годится: питание не мешает, без лимита времени,
+// запускает именно нас в режиме supervise, при входе. Иначе задачу заменяют.
+func WindowsTaskMatches(xml, bin string) bool {
+	x := strings.NewReplacer("\x00", "", "\ufeff", "", " ", "", "\t", "", "\r", "", "\n", "").Replace(xml)
+	need := []string{"<DisallowStartIfOnBatteries>false<", "<StopIfGoingOnBatteries>false<", "<ExecutionTimeLimit>PT0S<",
+		"<LogonTrigger>", "<RunLevel>HighestAvailable<", "supervise", "--reset"}
+	for _, n := range need {
+		if !strings.Contains(x, n) {
+			return false
+		}
+	}
+	if b := strings.ReplaceAll(escapeXML(bin), " ", ""); b != "" && !strings.Contains(strings.ToLower(x), strings.ToLower(b)) {
+		return false
+	}
+	return true
+}
+
 // systemd раскрывает спецификаторы и переменные даже в кавычках.
 func quoteSystemd(s string) string {
 	s = strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "%", "%%", "$", "$$", "\n", "\\n", "\r", "\\r", "\t", "\\t").Replace(s)
