@@ -325,7 +325,7 @@ function protectedState(text) {
   return null;
 }
 var PWSEQ = 0;
-function isPwErr(list) { return (list || []).some(function(x) { return /invalid password/.test(x); }); }
+function isPwErr(list) { return (list || []).some(function(x) { return /invalid password|password\/password:/.test(x); }); }
 function pwHint() {
   var f = $("cform"), h = $("pwhint");
   var p = protectedState(f.text.value);
@@ -347,7 +347,7 @@ function pwHint() {
   return p;
 }
 function pwProblem(list) {
-  return (list || []).map(function(x) { return /invalid password/.test(x) ? "Неверный пароль" : x; }).join("\n");
+  return (list || []).map(function(x) { return /invalid password|password\/password:/.test(x) ? "Неверный пароль" : x; }).join("\n");
 }
 function poll() { get("/state").then(show).catch(function() {}); }
 
