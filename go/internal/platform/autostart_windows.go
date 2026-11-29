@@ -29,6 +29,10 @@ func (p *stubPlatform) Autostart(binPath, home, inst8 string) api.AutostartSpec 
 		user = u.Username
 	}
 	xmlContent := WindowsTaskXML(binPath, home, user)
+	var stale [][]string
+	if taskName != "RemoteAgents3" { // прежняя задача без суффикса (вручную/старым установщиком) мешает: два автозапуска и чужие настройки
+		stale = [][]string{{"schtasks", "/Delete", "/TN", "RemoteAgents3", "/F"}}
+	}
 	return api.AutostartSpec{
 		Kind:    "schtasks",
 		Path:    xmlPath,
@@ -38,5 +42,8 @@ func (p *stubPlatform) Autostart(binPath, home, inst8 string) api.AutostartSpec 
 		Remove:  []string{"schtasks", "/Delete", "/TN", taskName, "/F"},
 		Enable:  []string{"schtasks", "/Change", "/TN", taskName, "/ENABLE"},
 		Disable: []string{"schtasks", "/Change", "/TN", taskName, "/DISABLE"},
+		Export:  []string{"schtasks", "/Query", "/TN", taskName, "/XML"},
+		Matches: func(x string) bool { return WindowsTaskMatches(x, binPath) },
+		Stale:   stale,
 	}
 }

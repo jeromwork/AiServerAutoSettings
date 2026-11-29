@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"remoteagents/internal/procwait"
 	"runtime"
 	"strconv"
@@ -79,18 +80,21 @@ type core struct {
 	cfg *api.Config
 	gen string
 
-	pr      api.Procs
-	sh      api.Shell
-	sb      api.Singbox
-	vsb     api.Singbox // отдельный процесс sing-box только для VPN (singbox.RoleVPN)
-	ag      *agent.Agent
-	ch      api.Channel
-	fw      api.Forwarder
-	dsk     *disk.Engine
-	dex     *explorer.Controller // Проводник Диска (Windows)
-	diskDir string               // папка Диска для «Открыть Диск» (Base, иначе Home)
-	ui      *webui.UI
-	upd     api.Updater
+	pr          api.Procs
+	sh          api.Shell
+	sb          api.Singbox
+	vsb         api.Singbox // отдельный процесс sing-box только для VPN (singbox.RoleVPN)
+	ag          *agent.Agent
+	ch          api.Channel
+	fw          api.Forwarder
+	portMu      sync.Mutex // тревога port-busy: два источника
+	sbPortBusy  bool
+	fwPortsBusy string
+	dsk         *disk.Engine
+	dex         *explorer.Controller // Проводник Диска (Windows)
+	diskDir     string               // папка Диска для «Открыть Диск» (Base, иначе Home)
+	ui          *webui.UI
+	upd         api.Updater
 
 	control   atomic.Bool
 	autostart atomic.Bool // «Запускать при входе» (state/autostart.pref; по умолчанию вкл)
@@ -103,8 +107,8 @@ type core struct {
 	updCheckAt atomic.Int64 // время последней УСПЕШНОЙ проверки (окно updateCheckGap действует только после неё)
 	updRetry   atomic.Bool  // последняя проверка/скачивание не удались: повтор по событию (channel up, смена сети, пробуждение) без окна
 	updRunning atomic.Bool  // проверка/установка уже идёт
-	trialTimer *time.Timer // срок пробного окна изменения vpn на ходу; под opMu
-	opMu       sync.Mutex  // UpdateNow, ConfigApply и прочие записи — одна за раз (+ LockOp между процессами)
+	trialTimer *time.Timer  // срок пробного окна изменения vpn на ходу; под opMu
+	opMu       sync.Mutex   // UpdateNow, ConfigApply и прочие записи — одна за раз (+ LockOp между процессами)
 
 	compMu  sync.RWMutex // ch/sb/fw/ag пишет startNetwork (в своей горутине), читают страница и агент
 	ev      events
@@ -533,6 +537,9 @@ func (c *core) startNetwork(ctx context.Context) {
 			c.compMu.Lock()
 			c.fw = fw
 			c.compMu.Unlock()
+			if sf, ok := fw.(interface{ SetBindAlert(func(string)) }); ok {
+				sf.SetBindAlert(c.alertFwdPorts)
+			}
 			if e = fw.Start(ctx); e != nil {
 				log.Error("core: forward-start", "err", e.Error())
 			}
@@ -874,12 +881,22 @@ func (c *core) retryUpdate() {
 // isDevBuild: сборка без номера выпуска (build 0) или с git-суффиксом/dirty — автообновление отключено.
 func (c *core) isDevBuild() bool {
 	v := c.f.Version
-	return c.build() == 0 || strings.Contains(v, "dirty") || strings.Contains(v, "-g")
+	return c.build() == 0 || strings.Contains(v, "dirty") || strings.Contains(v, "-g") || strings.Contains(v, "-test")
 }
 
 // build — номер сборки из версии "3.0.<build>"; "dev" и прочее → 0 (любой выпуск новее).
 func (c *core) build() int {
-	v := c.f.Version
-	n, _ := strconv.Atoi(v[strings.LastIndex(v, ".")+1:])
+	return buildOf(c.f.Version)
+}
+
+var buildRe = regexp.MustCompile(`^\d+\.\d+\.(\d+)`)
+
+// buildOf — номер сборки из "3.0.<build>[-суффикс]": "3.0.43-test" — 43 (новее выпуска 3.0.33, не новее 3.0.43 и выше); "dev" → 0.
+func buildOf(v string) int {
+	m := buildRe.FindStringSubmatch(v)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
 	return n
 }

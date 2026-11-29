@@ -117,3 +117,34 @@ func TestReconcileWindowsQuery(t *testing.T) {
 		t.Fatalf("%v %v %v", act, registered, calls)
 	}
 }
+
+func TestReconcileReplacesForeignTask(t *testing.T) {
+	dir := t.TempDir()
+	spec := api.AutostartSpec{Kind: "schtasks", Path: filepath.Join(dir, "t.xml"), Content: "X", Query: []string{"q"}, Install: []string{"create"},
+		Export: []string{"export"}, Matches: func(s string) bool { return s == "good" },
+		Stale: [][]string{{"del-old"}}}
+	// файл-запись совпадает с нужным, но реальная задача в ОС — ручная (батарея, 72 ч)
+	if err := os.WriteFile(spec.Path, specBytes(spec), 0644); err != nil {
+		t.Fatal(err)
+	}
+	exported := "manual"
+	var calls []string
+	ops := sysOps{canReg: func() bool { return true },
+		run: func(a []string) error {
+			calls = append(calls, a[0])
+			if a[0] == "create" {
+				exported = "good"
+			}
+			return nil
+		},
+		out: func([]string) (string, error) { return exported, nil }}
+	if act, err := reconcile(ops, spec, true, nil); err != nil || act != ActUpdate {
+		t.Fatalf("ручная задача должна быть заменена: %v %v", act, err)
+	}
+	if strings.Join(calls, ",") != "q,del-old,create" {
+		t.Fatalf("вызовы: %v", calls)
+	}
+	if act, _ := reconcile(ops, spec, true, nil); act != ActNothing {
+		t.Fatalf("после замены ничего не делать: %v", act)
+	}
+}
