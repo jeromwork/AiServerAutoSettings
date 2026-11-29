@@ -95,6 +95,13 @@ func (c *chn) reap(minAge time.Duration, n int) {
 
 // SingboxEvent — событие из журнала канального sing-box (вызывается читателем stdout, не блокирует).
 func (c *chn) SingboxEvent(kind string) {
+	// Журнал причины: sing-box при смене маршрута по умолчанию закрывает все свои соединения (проверено в netns на 1.14.4),
+	// а пути через него (ws-sslip, hy2…) рвутся вместе с ними; ssh-direct идёт мимо sing-box. Строка нужна, чтобы разрыв в журнале
+	// ядра можно было отличить от потери сети (F3c).
+	c.mu.Lock()
+	st := c.st
+	c.mu.Unlock()
+	c.log.Info("sb-event", "kind", kind, "session", st.Session, "path", st.Path, "state", st.State)
 	switch kind {
 	case "network-changed": // sing-box сам заметил смену сети: проверка через общий механизм (тишина, 2 пробы)
 		c.Underlay()
