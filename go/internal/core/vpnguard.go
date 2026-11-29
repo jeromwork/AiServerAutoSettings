@@ -526,6 +526,46 @@ func (g *tunGuard) waitBridges(ctx context.Context) string {
 			return ""
 		}
 	}
+	// Пустой ответ — не провал: если замер группы уже идёт (стартовый у urltest), sing-box отвечает пустой картой сразу, не дожидаясь.
+	// Тогда меряем мосты по одному параллельно и ждём первого ответившего (событие, не опрос).
+	return g.raceMembers(wctx, vsb)
+}
+
+// raceMembers — мосты группы vpn-out меряются по одному (/proxies/<мост>/delay) параллельно; "" — первый же ответивший.
+func (g *tunGuard) raceMembers(ctx context.Context, vsb api.Singbox) string {
+	to := "ни один мост VPN не ответил за " + strconv.Itoa(int(vpnBridgeWait/time.Second)) + " с"
+	var grp struct {
+		All []string `json:"all"`
+	}
+	if err := vsb.Clash(ctx, "GET", "/proxies/vpn-out", nil, &grp); err != nil || len(grp.All) == 0 {
+		if ctx.Err() != nil {
+			return to
+		}
+		return "ни один мост VPN не ответил"
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan bool, len(grp.All))
+	q := "/delay?url=" + url.QueryEscape(singbox.VPNProbeURL) + "&timeout=" + strconv.Itoa(int(vpnBridgeWait/time.Millisecond)-1000)
+	for _, m := range grp.All {
+		go func(m string) {
+			var r struct {
+				Delay int `json:"delay"`
+			}
+			err := vsb.Clash(rctx, "GET", "/proxies/"+url.PathEscape(m)+q, nil, &r)
+			done <- err == nil && r.Delay > 0
+		}(m)
+	}
+	for range grp.All {
+		select {
+		case ok := <-done:
+			if ok {
+				return ""
+			}
+		case <-ctx.Done():
+			return to
+		}
+	}
 	return "ни один мост VPN не ответил"
 }
 
