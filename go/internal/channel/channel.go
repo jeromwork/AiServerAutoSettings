@@ -68,16 +68,18 @@ type chn struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	started  bool
-	kick     chan struct{} // ForcePath: drop the current ssh
-	wake     chan struct{} // Wake: sing-box получен/Ready — будит ожидание после лимита неудач
-	demand   chan struct{} // Demand: входящий запрос к локальному входу при down — одна попытка
-	demandAt time.Time     // debounce B
-	netWake  chan struct{} // NetChanged: будит только паузу между кругами; живую сессию не рвёт (иначе устаревший сигнал обрывает up)
-	rports   rportInfo     // диапазон и постоянный порт ПК: ответ сервера (ra-lab evict) или значения по умолчанию
-	handover chan struct{} // запрос «поднять новую сессию, затем закрыть старую»
-	ulEvent  chan struct{} // событие «сеть под каналом изменилась» для проверки
-	sbEvent  chan struct{} // ошибка соединения в журнале sing-box: одиночная проверка сессии
-	reg      registry      // живые ssh-соединения (счётчик, уборка)
+	kick     chan struct{}              // ForcePath: drop the current ssh
+	wake     chan struct{}              // Wake: sing-box получен/Ready — будит ожидание после лимита неудач
+	demand   chan struct{}              // Demand: входящий запрос к локальному входу при down — одна попытка
+	demandAt time.Time                  // debounce B
+	netWake  chan struct{}              // NetChanged: будит только паузу между кругами; живую сессию не рвёт (иначе устаревший сигнал обрывает up)
+	rports   rportInfo                  // диапазон и постоянный порт ПК: ответ сервера (ra-lab evict) или значения по умолчанию
+	handover chan struct{}              // запрос «поднять новую сессию, затем закрыть старую»
+	ulEvent  chan struct{}              // событие «сеть под каналом изменилась» для проверки
+	aliveFn  func(context.Context) bool // тест: подмена sessionAlive
+	probeFn  func(context.Context) bool // тест: подмена probePath
+	sbEvent  chan struct{}              // ошибка соединения в журнале sing-box: одиночная проверка сессии
+	reg      registry                   // живые ssh-соединения (счётчик, уборка)
 
 	sessCancel context.CancelFunc // отмена текущей попытки/сессии (смена сети)
 	underlayAt time.Time          // последняя смена сети под живой сессией (для этапа B)

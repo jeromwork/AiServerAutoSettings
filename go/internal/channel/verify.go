@@ -59,9 +59,14 @@ func (c *chn) verifyOnce(ctx context.Context) {
 			c.log.Info("underlay-verify", "result", "skip", "why", "сессия не up")
 			return
 		}
+		// решение по живости САМОЙ сессии, не по пробе пути: отвечает — подложка сменилась, но ничего делать не надо
+		if c.aliveCheck(ctx) {
+			c.log.Info("underlay-verify", "result", "session-alive", "action", "none")
+			return
+		}
 		ok := true
 		for i := 0; i < probesNeeded && ok; i++ {
-			ok = c.probePath(ctx)
+			ok = c.probeCheck(ctx)
 			if ctx.Err() != nil {
 				return
 			}
@@ -72,10 +77,6 @@ func (c *chn) verifyOnce(ctx context.Context) {
 			c.log.Info("underlay-verify", "result", "path-not-ready", "attempt", attempt)
 			continue
 		}
-		if c.sessionAlive(ctx) {
-			c.log.Info("underlay-verify", "result", "session-alive", "action", "none")
-			return
-		}
 		c.log.Info("underlay-verify", "result", "session-dead", "action", "handover")
 		select {
 		case c.handover <- struct{}{}:
@@ -84,6 +85,20 @@ func (c *chn) verifyOnce(ctx context.Context) {
 		return
 	}
 	c.log.Warn("underlay-verify", "result", "gave-up")
+}
+
+func (c *chn) aliveCheck(ctx context.Context) bool {
+	if c.aliveFn != nil {
+		return c.aliveFn(ctx)
+	}
+	return c.sessionAlive(ctx)
+}
+
+func (c *chn) probeCheck(ctx context.Context) bool {
+	if c.probeFn != nil {
+		return c.probeFn(ctx)
+	}
+	return c.probePath(ctx)
 }
 
 func (c *chn) isUp() bool {
