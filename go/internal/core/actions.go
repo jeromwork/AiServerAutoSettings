@@ -3,10 +3,13 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -14,6 +17,7 @@ import (
 
 	"remoteagents/internal/api"
 	"remoteagents/internal/config"
+	"remoteagents/internal/singbox"
 	"remoteagents/internal/supervise"
 	"remoteagents/internal/update"
 )
@@ -176,10 +180,19 @@ func (c *core) InstallDev(ctx context.Context, body io.Reader, sha256, version s
 	if err != nil {
 		return err
 	}
+	// ДО переключения: сборка без вшитого sing-box на ПК без закреплённого sing-box потеряет связь (ей нечем и не из чего его взять).
+	if c.cfg != nil && !c.f.Mode.NoSingbox {
+		if err := devSingboxCheck(ctx, c.p, cand); err != nil {
+			_ = os.Remove(cand)
+			c.log.Warn("core: dev-refused", "version", version, "err", err.Error())
+			return err
+		}
+	}
 	if err := c.upd.Stage(ctx, cand, version); err != nil {
 		return err
 	}
 	c.log.Info("core: dev-staged", "version", version)
+	c.markUpdating(version) // испытательный срок и откат «нет канала после установки» — как у обычного обновления
 	c.requestQuit(api.ExitRestart, nil)
 	return nil
 }
@@ -664,4 +677,34 @@ func (c *core) counters() map[string]int {
 		m["vpnProcs"] = sb.Procs()
 	}
 	return m
+}
+
+// Подмена в тестах.
+var (
+	candidateEmbedsSingbox = probeCandidateEmbed
+	singboxLocal           = singbox.LocalAvailable
+)
+
+func devSingboxCheck(ctx context.Context, p api.Paths, cand string) error {
+	if candidateEmbedsSingbox(ctx, cand) || singboxLocal(p) {
+		return nil
+	}
+	return errors.New("отказ: в сборке нет вшитого sing-box, а на этом ПК нет sing-box с закреплённым SHA — после установки связь не поднимется; установка не выполнена")
+}
+
+// probeCandidateEmbed — кандидат сам сообщает `version --json` (singboxEmbedded); старая сборка без поля считается «не вшит».
+func probeCandidateEmbed(ctx context.Context, cand string) bool {
+	vctx, cancel := context.WithTimeout(ctx, 5*time.Second) // timer-ok: A дедлайн одной операции
+	defer cancel()
+	if err := os.Chmod(cand, 0700); err != nil {
+		return false
+	}
+	out, err := exec.CommandContext(vctx, cand, "version", "--json").Output()
+	if err != nil {
+		return false
+	}
+	var vi struct {
+		Embedded bool `json:"singboxEmbedded"`
+	}
+	return json.Unmarshal(out, &vi) == nil && vi.Embedded
 }

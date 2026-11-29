@@ -12,6 +12,7 @@ import (
 	"remoteagents/internal/api"
 	"remoteagents/internal/config"
 	"remoteagents/internal/core"
+	"remoteagents/internal/singbox"
 )
 
 func dispatch(ctx context.Context, args []string) int {
@@ -22,11 +23,12 @@ func dispatch(ctx context.Context, args []string) int {
 	case "version":
 		if len(args) > 1 && args[1] == "--json" {
 			b, _ := json.Marshal(map[string]any{
-				"version": version,
-				"build":   build,
-				"os":      runtime.GOOS,
-				"arch":    runtime.GOARCH,
-				"schema":  config.SchemaVersion,
+				"version":         version,
+				"build":           build,
+				"os":              runtime.GOOS,
+				"arch":            runtime.GOARCH,
+				"schema":          config.SchemaVersion,
+				"singboxEmbedded": singbox.Embedded(),
 			})
 			fmt.Println(string(b))
 		} else {

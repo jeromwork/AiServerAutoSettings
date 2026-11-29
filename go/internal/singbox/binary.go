@@ -402,3 +402,29 @@ func tempFile(p api.Paths, tr api.Traces, pattern string) (string, func(), error
 	}
 	return path, release, nil
 }
+
+// Embedded — в эту сборку вшит sing-box (build.sh --embed-singbox).
+func Embedded() bool { return len(embeddedBin) > 0 }
+
+// LocalAvailable — на этом ПК уже есть sing-box с закреплённым SHA (home\bin или локальная копия из localCandidates),
+// то есть новая сборка без вшитого sing-box сможет запуститься без скачивания.
+func LocalAvailable(p api.Paths) bool {
+	var lock struct{ Assets []asset }
+	if json.Unmarshal(thirdparty.SingboxLock, &lock) != nil {
+		return false
+	}
+	for _, a := range lock.Assets {
+		if a.OS != runtime.GOOS || a.Arch != runtime.GOARCH || len(a.BinSHA256) != 64 {
+			continue
+		}
+		if fileSHA(filepath.Join(p.Bin, binaryName())) == a.BinSHA256 {
+			return true
+		}
+		for _, c := range localCandidates() {
+			if fileSHA(c) == a.BinSHA256 {
+				return true
+			}
+		}
+	}
+	return false
+}

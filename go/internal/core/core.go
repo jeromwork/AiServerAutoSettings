@@ -116,7 +116,8 @@ type core struct {
 	onStop    []func()
 	outMu     sync.Mutex
 	goodOnce  sync.Once
-	freshFrom string // версия, с которой только что обновились (испытание версии), "" — не обновление
+	goodSent  atomic.Bool // good уже отправлен сторожу (для тестов и решений)
+	freshFrom string      // версия, с которой только что обновились (испытание версии), "" — не обновление
 	quitOnce  sync.Once
 	quit      chan quitReq
 }
@@ -189,8 +190,10 @@ func Run(ctx context.Context, f Flags) int {
 	c.runCtx = runCtx
 	c.startComponents(runCtx)
 	// Версия хороша, когда ядро стартовало, конфиг прочитан (или отвергнут проверкой) и страница отвечает;
-	// связь с сервером и правильность конфига на это не влияют (см. probation.go).
-	c.sendGood()
+	// Конфиг с каналом: good — после первого up канала или решения испытательного срока (probation.go); иначе — сразу.
+	if !c.channelExpected() {
+		c.sendGood()
+	}
 	c.startProbation(runCtx)
 
 	// 11. health, 12. сигналы сторожу.
@@ -245,6 +248,7 @@ func (c *core) emit(m map[string]any) {
 
 func (c *core) sendGood() {
 	c.goodOnce.Do(func() {
+		c.goodSent.Store(true)
 		c.emit(map[string]any{"t": api.MsgGood, "version": c.f.Version})
 		c.log.Info("core: good", "version", c.f.Version)
 	})
@@ -380,6 +384,11 @@ func (c *core) startNetwork(ctx context.Context) {
 		sb, e := singbox.New(c.cfg, c.p, log, c.clean, c.pr, singbox.Options{
 			Mode: f.Mode, Instance: c.clean.Instance(),
 			OnTunCrash: func(e api.Effective) { c.tun.onTunCrash(ctx, e) },
+			OnReady: func(why string) { // sing-box получен/Ready: канал после лимита неудач ждёт именно этого
+				if ch, ok := c.getCh().(interface{ Wake(string) }); ok {
+					ch.Wake("singbox-" + why)
+				}
+			},
 			OnEvent: func(kind string) {
 				if ch, ok := c.getCh().(interface{ SingboxEvent(string) }); ok {
 					ch.SingboxEvent(kind)
@@ -635,6 +644,7 @@ func (c *core) watchChannel(ctx context.Context, ch <-chan api.ChannelState, uns
 					}
 				}
 				c.publishReady("Связь с сервером установлена, конфиг принят.")
+				c.sendGood()
 			}
 			c.logHealth()
 			c.onChannelState(st) // channel/attempts/paths + свежий status — после commit и очистки ошибки

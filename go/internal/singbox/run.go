@@ -33,6 +33,7 @@ type Options struct {
 	LANSocks           func() string
 	RawConfig          string
 	OnTunCrash         func(api.Effective) // sing-box с TUN упал (откат без TUN уже запущен)
+	OnReady            func(why string)    // событие: бинарь получен ("binary") / процесс стал Ready ("ready"); не блокирует; nil — нет
 	OnEvent            func(kind string)   // события из журнала канального sing-box (EvNetworkChanged, EvOutboundError)
 	DefaultIface       func() string       // физический внешний интерфейс сейчас ("" — не определён)
 	PhysIface          func() string       // физический интерфейс (не чужой VPN): к нему привязаны мосты VPN рядом с чужим VPN
@@ -252,10 +253,18 @@ func (s *box) Start(ctx context.Context) error {
 	s.binErr, s.binSource = "", source
 	s.view(func() { s.vErr, s.vSource = "", source })
 	s.binary = binary
+	s.notify("binary")
 	if s.isVPN() {
 		return nil // процесс VPN запускает только Apply(VPN:true)
 	}
 	return s.startWithPorts(ctx)
+}
+
+// notify — событие для ядра/канала (будит ожидание после лимита неудач); в отдельной горутине, чтобы не держать s.mu.
+func (s *box) notify(why string) {
+	if s.o.OnReady != nil && !s.isVPN() {
+		go s.o.OnReady(why)
+	}
 }
 func (s *box) Apply(ctx context.Context, e api.Effective) error {
 	ctx, deadline := context.WithTimeout(ctx, 30*time.Second)
@@ -496,6 +505,7 @@ func (s *box) launch(ctx context.Context, e api.Effective) error {
 			default:
 				close(s.ready)
 			}
+			s.notify("ready")
 			go s.watch(life, proc, e)
 			return nil
 		}

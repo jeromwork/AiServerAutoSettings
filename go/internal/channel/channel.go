@@ -70,6 +70,7 @@ type chn struct {
 	done     chan struct{}
 	started  bool
 	kick     chan struct{} // ForcePath: drop the current ssh
+	wake     chan struct{} // Wake: sing-box получен/Ready — будит ожидание после лимита неудач
 	demand   chan struct{} // Demand: входящий запрос к локальному входу при down — одна попытка
 	demandAt time.Time     // debounce B
 	netWake  chan struct{} // NetChanged: будит только паузу между кругами; живую сессию не рвёт (иначе устаревший сигнал обрывает up)
@@ -124,7 +125,7 @@ func New(cfg *api.Config, sb api.Singbox, agent api.AgentHost, log api.Logger, t
 		return nil, err
 	}
 	c := &chn{cfg: cfg, sb: sb, agent: agent, log: log.With("channel"), tr: tr, o: o, sv: sv, signr: signer, hkey: hk,
-		subs: map[int]chan api.ChannelState{}, kick: make(chan struct{}, 1), demand: make(chan struct{}, 1), netWake: make(chan struct{}, 1),
+		subs: map[int]chan api.ChannelState{}, kick: make(chan struct{}, 1), demand: make(chan struct{}, 1), wake: make(chan struct{}, 1), netWake: make(chan struct{}, 1),
 		handover: make(chan struct{}, 1), ulEvent: make(chan struct{}, 1), sbEvent: make(chan struct{}, 1)}
 	c.st = api.ChannelState{State: "waiting", Since: time.Now()}
 	c.log.Secret(agent.Token())
@@ -354,17 +355,37 @@ func (c *chn) loop(ctx context.Context) {
 		case <-c.demand:
 		default:
 		}
-		select {
-		case <-ctx.Done():
+		if !c.waitEvent(ctx) {
 			return
-		case <-c.netWake:
-			c.log.Info("pause-end", "by", "net-wake")
-		case <-c.kick:
-			c.log.Info("pause-end", "by", "kick")
-		case <-c.demand:
-			c.log.Info("pause-end", "by", "demand")
 		}
 		fails = 0
+	}
+}
+
+// waitEvent — ожидание после лимита неудач: только события (смена сети, kick, спрос, Wake от sing-box). false — ctx закрыт.
+func (c *chn) waitEvent(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-c.netWake:
+		c.log.Info("pause-end", "by", "net-wake")
+	case <-c.kick:
+		c.log.Info("pause-end", "by", "kick")
+	case <-c.demand:
+		c.log.Info("pause-end", "by", "demand")
+	case <-c.wake:
+		c.log.Info("pause-end", "by", "wake")
+	}
+	return true
+}
+
+// Wake — событие «появилось то, чего не хватало»: sing-box получен/стал Ready/перезапущен. Будит ожидание после лимита
+// неудач (не теряется, если пришло раньше ожидания; без debounce). Не блокирует.
+func (c *chn) Wake(why string) {
+	c.log.Info("wake", "why", why)
+	select {
+	case c.wake <- struct{}{}:
+	default:
 	}
 }
 

@@ -195,6 +195,7 @@ func (c *core) watchNet(ctx context.Context) {
 			return netSignature(ifs)
 		},
 		sbReset: func(ctx context.Context) {
+			c.retrySingbox(ctx)
 			for _, box := range []api.Singbox{c.getVpnSb()} { // канальный sing-box не привязан к интерфейсу — не трогаем
 				if sb, ok := box.(interface {
 					NetChanged(context.Context) (bool, error)
