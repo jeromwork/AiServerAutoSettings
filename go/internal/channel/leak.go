@@ -106,7 +106,7 @@ func (c *chn) SingboxEvent(kind string) {
 	}
 }
 
-// sbWatcher: по событию журнала — немедленная одиночная проверка сессии (не чаще sbCheckGap); мертва — handover.
+// sbWatcher: по событию журнала — немедленная одиночная проверка сессии (не чаще sbCheckGap); ответа нет — только запись в журнал (смерть решает keepalive).
 func (c *chn) sbWatcher(ctxDone <-chan struct{}, check func() bool) {
 	var last time.Time
 	for {
@@ -121,11 +121,10 @@ func (c *chn) sbWatcher(ctxDone <-chan struct{}, check func() bool) {
 		alive := check()
 		last = time.Now()
 		c.log.Info("sb-event-check", "alive", alive)
+		// Одиночная проба в момент смены подложки (ws-sslip 29.11) не отвечает, хотя сессия переживает переход:
+		// handover отсюда не запрашиваем — смерть сессии решает keepalive-цикл по своему счёту потерь.
 		if !alive {
-			select {
-			case c.handover <- struct{}{}:
-			default:
-			}
+			c.log.Info("sb-event-check", "result", "probe-silent", "action", "none (keepalive решает)")
 		}
 	}
 }

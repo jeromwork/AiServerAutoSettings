@@ -22,7 +22,7 @@ func TestRegistryCount(t *testing.T) {
 	}
 }
 
-func TestSbWatcherHandover(t *testing.T) {
+func TestSbWatcherNoHandoverOnSilentProbe(t *testing.T) {
 	c := &chn{log: &fake.Logger{}, sbEvent: make(chan struct{}, 1), handover: make(chan struct{}, 1)}
 	c.st.State = "up"
 	ctx, cancel := context.WithCancel(context.Background())
@@ -31,7 +31,7 @@ func TestSbWatcherHandover(t *testing.T) {
 	c.SingboxEvent("outbound-error")
 	select {
 	case <-c.handover:
-	case <-time.After(time.Second):
-		t.Fatal("no handover")
+		t.Fatal("handover по одиночной пробе без ответа")
+	case <-time.After(300 * time.Millisecond):
 	}
 }
