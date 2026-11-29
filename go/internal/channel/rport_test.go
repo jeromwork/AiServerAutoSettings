@@ -3,6 +3,7 @@ package channel
 import (
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"testing"
 )
@@ -60,5 +61,16 @@ func TestListenRportsConnectionErrorStopsAtOnce(t *testing.T) {
 	_, _, err := listenRports("pc", rportInfo{100, 60, 100}, func(string) (net.Listener, error) { n++; return nil, errors.New("EOF") })
 	if n != 1 || err == nil || !strings.Contains(err.Error(), "соединение потеряно") {
 		t.Fatalf("n=%d err=%v", n, err)
+	}
+}
+
+// Handover: пока своя сессия жива (c.client != nil), establish не вызывает cleanStale (иначе evict убил бы живую старую до подъёма новой).
+func TestEstablishSkipsCleanStaleOnHandover(t *testing.T) {
+	src, err := os.ReadFile("channel.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "if c.current() == nil {\n\t\tc.cleanStale(cl)\n\t}") {
+		t.Fatal("cleanStale в establish должен вызываться только без живой своей сессии")
 	}
 }

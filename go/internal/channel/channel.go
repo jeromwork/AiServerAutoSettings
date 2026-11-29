@@ -889,7 +889,9 @@ func (c *chn) establish(ctx context.Context, path string, cl *ssh.Client, ac *ac
 		_ = cl.Close()
 	}()
 
-	c.cleanStale(cl)
+	if c.current() == nil { // handover (своя живая сессия есть): сервер не трогаем, старую закроет клиент после подъёма новой
+		c.cleanStale(cl)
+	}
 	l, rport, err := c.listen(cl)
 	if err != nil {
 		return fail(err)
