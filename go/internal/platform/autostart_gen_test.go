@@ -22,6 +22,21 @@ func TestAutostartWindowsTaskXML(t *testing.T) {
 	}
 }
 
+func TestAutostartTaskXMLEncoding(t *testing.T) {
+	x := WindowsTaskXML(`C:\Users\Иван\ra.exe`, `C:\Users\Иван\RA`, "")
+	if !strings.HasPrefix(x, `<?xml version="1.0" encoding="UTF-16"?>`) {
+		t.Fatal("заголовок не UTF-16")
+	}
+	b := EncodeUTF16LE(x)
+	if b[0] != 0xFF || b[1] != 0xFE || len(b) != 2+2*len([]rune(x)) {
+		t.Fatalf("BOM/длина: %x %d", b[:2], len(b))
+	}
+	i := strings.Index(x, "Иван")
+	if b[2+2*i] != 0x18 || b[3+2*i] != 0x04 { // 'И' = U+0418
+		t.Fatalf("кириллица закодирована неверно: %x %x", b[2+2*i], b[3+2*i])
+	}
+}
+
 func TestAutostartSystemdUnit(t *testing.T) {
 	u := SystemdUnit("/opt/ra/remoteagents", "/root/ra home")
 	for _, w := range []string{

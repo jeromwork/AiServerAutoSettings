@@ -3,6 +3,7 @@ package platform
 import (
 	"fmt"
 	"strings"
+	"unicode/utf16"
 )
 
 // Чистые генераторы текстов автозапуска (без обращения к ОС) — проверяются тестами на любой платформе.
@@ -64,7 +65,7 @@ func WindowsTaskXML(bin, home, user string) string {
 		userTrig = "<UserId>" + escapeXML(user) + "</UserId>"
 		userPrin = "<UserId>" + escapeXML(user) + "</UserId>"
 	}
-	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>RemoteAgents3 Autostart</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled>%s</LogonTrigger></Triggers>
@@ -115,4 +116,15 @@ func LaunchdPlist(label, bin, home string) string {
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 </dict>
 </plist>`, escapeXML(label), argsXML)
+}
+
+// EncodeUTF16LE — UTF-16LE с BOM: только так schtasks /XML принимает файл надёжно (в т.ч. с кириллицей в путях).
+func EncodeUTF16LE(s string) []byte {
+	u := utf16.Encode([]rune(s))
+	out := make([]byte, 0, 2+2*len(u))
+	out = append(out, 0xFF, 0xFE)
+	for _, c := range u {
+		out = append(out, byte(c), byte(c>>8))
+	}
+	return out
 }

@@ -90,6 +90,14 @@ func realOps() sysOps {
 	}
 }
 
+// specBytes — как файл лежит на диске: XML Планировщика в UTF-16LE с BOM, остальное как есть.
+func specBytes(spec api.AutostartSpec) []byte {
+	if spec.Kind == "schtasks" {
+		return platform.EncodeUTF16LE(spec.Content)
+	}
+	return []byte(spec.Content)
+}
+
 func exists(ops sysOps, spec api.AutostartSpec) bool {
 	if len(spec.Query) > 0 {
 		return ops.run(spec.Query) == nil
@@ -101,7 +109,8 @@ func exists(ops sysOps, spec api.AutostartSpec) bool {
 // reconcile приводит автозапуск к желаемому; возвращает событие для журнала.
 func reconcile(ops sysOps, spec api.AutostartSpec, want bool, before func(Action) error) (Action, error) {
 	cur, _ := os.ReadFile(spec.Path)
-	act := Decide(want, exists(ops, spec), string(cur), spec.Content)
+	data := specBytes(spec)
+	act := Decide(want, exists(ops, spec), string(cur), string(data))
 	if act != ActNothing && before != nil {
 		if err := before(act); err != nil {
 			return act, err
@@ -115,7 +124,7 @@ func reconcile(ops sysOps, spec api.AutostartSpec, want bool, before func(Action
 		if err := os.MkdirAll(filepath.Dir(spec.Path), 0755); err != nil {
 			return act, err
 		}
-		if err := os.WriteFile(spec.Path, []byte(spec.Content), 0644); err != nil { // #nosec G306 -- unit/plist/xml не секретны.
+		if err := os.WriteFile(spec.Path, data, 0644); err != nil { // #nosec G306 -- unit/plist/xml не секретны.
 			return act, err
 		}
 		if len(spec.Reload) > 0 {

@@ -60,7 +60,12 @@ func dispatch(ctx context.Context, args []string) int {
 			return 2
 		}
 		p := api.NewPaths(f.Home)
-		return runSupervised(ctx, p, f.Mode, args[1:])
+		sargs := args[1:]
+		if !f.Mode.Safe && !hasConfig(p) { // без конфига — как `launch`: --safe (автозапуск до первой вставки конфига)
+			f.Mode.Safe = true
+			sargs = append(append([]string{}, sargs...), "--safe")
+		}
+		return runSupervised(ctx, p, f.Mode, sargs)
 
 	case "dev":
 		if len(args) < 2 {
