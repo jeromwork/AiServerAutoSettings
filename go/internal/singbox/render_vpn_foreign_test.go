@@ -149,3 +149,18 @@ func TestRenderVPNForeignDropsCDN(t *testing.T) {
 		t.Fatalf("без чужого VPN ws-cdn остаётся: %v", got)
 	}
 }
+
+// Под чужим VPN ws-sslip остаётся в vpn-out и при ранге, который его не содержит.
+func TestVPNSelectForeignKeepsWS(t *testing.T) {
+	cfg := wsCfg(2)
+	cfg.Servers = []api.Server{{Host: "203.0.113.1", Port: 22}}
+	for _, rank := range [][]string{nil, {"r0"}} {
+		sel, err := vpnSelectOpt(cfg, true, rank)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(sel.finals, ","), "ws-sslip") {
+			t.Fatalf("rank=%v: нет ws-sslip в %v", rank, sel.finals)
+		}
+	}
+}

@@ -242,6 +242,18 @@ func vpnSelectOpt(cfg *api.Config, foreign bool, rank []string) (vpnSel, error) 
 		}
 		if len(pass) > 0 {
 			sort.SliceStable(pass, func(i, j int) bool { return ranked[pass[i]] < ranked[pass[j]] })
+			// Под чужим VPN рабочий WS-вход (ws+tls на сервер канала) не теряется, даже если старый замер его не знал: идёт после прошедших.
+			if foreign {
+				in := map[string]bool{}
+				for _, f := range pass {
+					in[f] = true
+				}
+				for _, f := range sel.finals[nodeFinals:] {
+					if !in[f] && strings.HasPrefix(f, "ws-") && !strings.HasPrefix(f, "ws-cdn-") && !strings.Contains(f, "socks") {
+						pass = append(pass, f)
+					}
+				}
+			}
 			sel.finals = append(sel.finals[:nodeFinals:nodeFinals], pass...)
 		}
 	}
