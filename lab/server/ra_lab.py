@@ -19,6 +19,7 @@ import argparse, http.server, re, base64, codecs, contextlib, datetime, fcntl, g
 
 # Чёрный список автопроброса (не выкладывать): порты, части имени/командной строки процесса.
 NO_AUTO_PORTS = [22, 53, 443, 1080, 2053, 3306, 5432, 8199, 8444, 9222, 47831, 55432, 8384, 22000, 21027,
+                 range(13000, 20000),   # обратные порты каналов ПК (rportFirst/rportCount по умолчанию)
                  range(32768, 65536)]   # эфемерные порты (VS Code, happier, отладка и пр. — не dev-серверы)
 NO_AUTO_PROCS = ['happier', 'chrome', 'chromium', 'syncthing', 'postgres', 'mysql', 'mariadb', 'sing-box', 'tailscale',
                  '.vscode-server', 'code-', 'antigravity', 'ra_lab', 'sshd', 'docker']
