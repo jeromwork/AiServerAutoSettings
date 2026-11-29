@@ -142,9 +142,19 @@ func (g *tunGuard) checkExit(ctx context.Context, reason string) {
 	g.exit.Store(res)
 	if res.OK {
 		g.exclReset(false)
+		g.exitDead.Store(false)
+		g.mu.Lock()
+		g.setDNSDirectLocked(ctx, false)
+		g.mu.Unlock()
+	}
+	// Адрес выхода не получен, а сервер отвечает — отказ (б): выход 104 не работает; мосты не исключаем.
+	exitDead := res.Err != "" && g.serverReachable(ctx)
+	if exitDead {
+		res.Err = g.noteExitDead(res.Err)
+		g.exit.Store(res)
 	}
 	g.mu.Lock()
-	if res.Err != "" || (res.Known && !res.OK) {
+	if !exitDead && (res.Err != "" || (res.Known && !res.OK)) {
 		why := "выход не наш"
 		if res.Err != "" {
 			why = "выход не проверен"

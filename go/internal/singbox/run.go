@@ -38,6 +38,7 @@ type Options struct {
 	PhysIface          func() string       // физический интерфейс (не чужой VPN): к нему привязаны мосты VPN рядом с чужим VPN
 	ForeignVPN         func() bool         // наш VPN поверх чужого (underlay не физический); nil — нет
 	PathRank           func() []string     // пути канала после свежего замера, победитель первым; nil — нет
+	DNSDirect          func() bool         // запасной прямой DNS при неподтверждённом выходе (без lockExit); nil — нет
 	VPNBlock           func() bool         // VPN перекрыт (vpn.lockExit + сбой); nil — нет
 	VPNExclude         func() []string     // исключённые мосты VPN (после неверного выхода); nil — нет
 	VPNSplit           func() int          // длина нарезки маршрутов VPN (этап 1b); nil/0 — без нарезки
@@ -297,6 +298,7 @@ func (s *box) render(e api.Effective) ([]byte, error) {
 		rc.PathRank = s.o.PathRank()
 	}
 	rc.VPNBlock = s.o.VPNBlock != nil && s.o.VPNBlock()
+	rc.DNSDirect = s.o.DNSDirect != nil && s.o.DNSDirect()
 	rc.GeoIPPath = filepath.Join(s.p.State, "geoip-ru.srs")
 	if s.o.LANSocks != nil {
 		rc.LANSocks = s.o.LANSocks()

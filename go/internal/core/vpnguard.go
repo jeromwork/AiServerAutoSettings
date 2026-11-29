@@ -38,6 +38,8 @@ type tunGuard struct {
 	lanOff      bool         // ЛВС выключена после падения до смены сети
 	retry       *time.Timer
 	exitBusy    atomic.Bool  // проверка выхода уже идёт
+	exitDead    atomic.Bool  // отказ (б): сервер (мост) доступен, выход 104 не работает; мосты не исключаются
+	dnsDirect   atomic.Bool  // запасной прямой DNS при неподтверждённом выходе (без lockExit)
 	exit        atomic.Value // exitResult, последний итог проверки выхода
 	inst        string       // тесты: экземпляр вместо c.clean.Instance()
 	exclMu      sync.Mutex
@@ -110,10 +112,20 @@ func (g *tunGuard) statusLocked() map[string]any {
 	if r, ok := g.exit.Load().(exitResult); ok {
 		st["exit"] = r
 	}
+	if g.exitDead.Load() {
+		st["cause"] = "exit104" // сервер доступен, выход 104 не работает (в отличие от «мосты недоступны»)
+	}
 	if g.c.cfg != nil && g.c.cfg.VPN.DNSViaServer {
 		st["dns"] = true
 	}
 	if k := vpnBannerKind(g.mode, g.vpnState, g.lock()); k != "" {
+		if g.exitDead.Load() {
+			if k == BannerBlocked {
+				k = BannerExitDeadBlocked
+			} else {
+				k = BannerExitDeadDirect
+			}
+		}
 		st["banner"] = map[string]any{"kind": k, "text": VPNBannerText(k)}
 	}
 	if g.lock() {
@@ -404,6 +416,7 @@ func (g *tunGuard) tunExitOK() (string, bool) {
 
 // probe — одна проверка туннеля (после включения): запрос к адресу не из РФ идёт через TUN → vpn-out.
 func (g *tunGuard) probe(ctx context.Context) {
+	g.exitDead.Store(false)
 	// Сначала факт маршрута: HTTP-проба мимо туннеля (провайдерский IP) ничего не доказывает.
 	// Этап 1b: 14 проб по /4; мимо TUN часть — нарезка маршрутов; все мимо — сбой; часть мимо после нарезки — предупреждение.
 	bad, out, handled := g.checkRoutes(ctx)
@@ -432,6 +445,9 @@ func (g *tunGuard) probe(ctx context.Context) {
 	// Сначала ждём, пока urltest проверит мосты (ответ Clash API на проверку группы — событие готовности), до vpnBridgeWait;
 	// без этого проба туннеля объявляла провал раньше, чем мосты успевали ответить.
 	if why := g.waitBridges(ctx); why != "" {
+		if g.serverReachable(ctx) {
+			why = g.noteExitDead("мосты принимают соединения, проверка через них не прошла")
+		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.failLocked(ctx, why)
@@ -455,11 +471,13 @@ func (g *tunGuard) probe(ctx context.Context) {
 		}
 		g.event("vpn.probe-restart", "was", addr, "now", a2)
 	}
+	exitDead := !ok && g.serverReachable(ctx)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if ok {
 		g.fails = 0
 		g.exclReset(false)
+		g.setDNSDirectLocked(ctx, false)
 		g.event("vpn.probe-ok")
 		go g.checkExit(ctx, "up")
 		return
@@ -467,6 +485,11 @@ func (g *tunGuard) probe(ctx context.Context) {
 	why := "проверка туннеля не прошла"
 	if err != nil {
 		why += ": " + sanitize(err.Error())
+	}
+	if exitDead {
+		// мосты живы, не работает выход: исключать мосты бессмысленно (все дадут то же)
+		g.failLocked(ctx, g.noteExitDead(sanitize(why)))
+		return
 	}
 	if g.excludeBridgeLocked(ctx, why) {
 		go g.probe(ctx)
@@ -537,7 +560,11 @@ func (g *tunGuard) probeClient() *http.Client {
 }
 
 // vpnBridgeWait — сколько ждать первого успешного замера мостов urltest после подъёма VPN.
-var vpnBridgeWait = 20 * time.Second
+var vpnBridgeWait = 10 * time.Second
+
+// vpnGroupWait — сколько ждать замера всей группы; дальше мосты меряются по одному и работа начинается по первому ответившему
+// (мёртвый мост не задерживает остальные: замер группы заканчивается только когда ответили/провалились все).
+var vpnGroupWait = 3 * time.Second
 
 // waitBridges — проверка мостов группы vpn-out через Clash API (GET /group/vpn-out/delay отвечает, когда замер закончен).
 // "" — хотя бы один мост ответил (или проверить нельзя — тогда решает HTTP-проба); иначе причина сбоя.
@@ -550,7 +577,15 @@ func (g *tunGuard) waitBridges(ctx context.Context) string {
 	defer cancel()
 	var res map[string]int
 	u := "/group/vpn-out/delay?url=" + url.QueryEscape(singbox.VPNProbeURL) + "&timeout=" + strconv.Itoa(int(vpnBridgeWait/time.Millisecond)-1000)
-	err := vsb.Clash(wctx, "GET", u, nil, &res)
+	gw := min(vpnGroupWait, vpnBridgeWait/2)
+	gctx, gcancel := context.WithTimeout(wctx, gw)
+	err := vsb.Clash(gctx, "GET", u, nil, &res)
+	groupLate := gctx.Err() != nil
+	gcancel()
+	if err != nil && wctx.Err() == nil && groupLate {
+		// группа не успела за gw: не ждём всех, меряем мосты по одному — первый ответивший достаточно
+		return g.raceMembers(wctx, vsb)
+	}
 	if err != nil {
 		if wctx.Err() != nil {
 			return "ни один мост VPN не ответил за " + strconv.Itoa(int(vpnBridgeWait/time.Second)) + " с"
@@ -625,6 +660,7 @@ func (g *tunGuard) failLocked(ctx context.Context, why string) {
 	switch {
 	case g.fails == 1:
 		g.vpnState = "error"
+		g.setDNSDirectLocked(ctx, true) // пока проверка повторяется — имена не ждут мёртвые мосты
 		g.event("vpn.fail", "n", 1, "why", why)
 		if g.retry != nil {
 			g.retry.Stop()
@@ -712,6 +748,7 @@ func (g *tunGuard) exitVerdictLocked(ctx context.Context, res exitResult) {
 
 // dropVPN — остановка процесса VPN (канал и ЛВС не трогаем). Горутина: под mu Apply не вызываем повторно.
 func (g *tunGuard) dropVPN(ctx context.Context) {
+	g.dnsDirect.Store(false)
 	vsb := g.c.getVpnSb()
 	if isNil(vsb) {
 		return
@@ -812,6 +849,10 @@ func VPNBannerText(kind string) string {
 	switch kind {
 	case BannerBlocked:
 		return "Включено «только через наш адрес», сервер недоступен — интернет перекрыт"
+	case BannerExitDeadBlocked:
+		return "Сервер доступен, но выход 104 не работает — интернет перекрыт («только через наш адрес»)"
+	case BannerExitDeadDirect:
+		return "Сервер доступен, но выход 104 не работает — интернет идёт напрямую, не через наш адрес"
 	case BannerDirect:
 		return "Сервер недоступен — интернет идёт напрямую, не через наш адрес"
 	}
