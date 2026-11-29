@@ -118,6 +118,24 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.call('windows_command',{'command':'test'})
             with self.assertRaises(ValueError):self.call('windows_command',{'projectId':'p-shared','hostId':'home','command':'test'})
 
+    def test_lab_v3_listed_first_even_when_filtering_by_unavailable_control(self):
+        base=dict(self.data[0],deviceName=None)
+        extra=[]
+        for project,host,label in (('control','h-old','win-'+'c'*28),('lab','lab-pc','win-'+'d'*28)):
+            data=dict(base,projectId=project,hostId=host,deviceLabel=label,serverWorkspace=str(self.home/'work/projects'/project),socketPath=str(self.home/'.local/state/codex-remote'/(label+'.sock')))
+            nodes.register(self.catalog,data,self.home);extra.append(data)
+        def exchange(path,op,args,binding=None,timeout=100):
+            if path==extra[0]['socketPath']:raise FileNotFoundError('gone')
+            if path==extra[1]['socketPath']:return self.status(extra[1])
+            raise FileNotFoundError('asleep')
+        with patch.object(adapter,'exchange',side_effect=exchange):
+            rows=self.call('windows_devices',{'projectId':'control'})['devices']
+        self.assertEqual(rows[0]['projectId'],'lab');self.assertEqual(rows[0]['kind'],'v3');self.assertTrue(rows[0]['available'])
+        old=[r for r in rows if r['projectId']=='control'][0]
+        self.assertEqual(old['kind'],'old-bridge');self.assertIn('kind=v3',old['hint'])
+        self.assertEqual(len(rows),4);self.assertTrue(all(not r['available'] for r in rows[1:]))
+        self.assertEqual(rows[1]['projectId'],'control')
+
     def test_inventory_reports_honest_reason_per_failure(self):
         generic='Windows unavailable or invalid request'
         cases=[
@@ -133,7 +151,7 @@ class CatalogTests(unittest.TestCase):
         ]
         for status,expected in cases:
             with self.subTest(status=status),patch.object(adapter,'exchange',return_value=status):
-                row=self.call('windows_devices',{'projectId':'p-shared'})['devices'][0]
+                row=[r for r in self.call('windows_devices',{'projectId':'p-shared'})['devices'] if r['hostId']=='home'][0]
                 self.assertFalse(row['available']);self.assertIn(expected,row['offlineReason'])
                 self.assertNotIn('/etc',row['offlineReason'])
                 result=self.call('windows_command',{'projectId':'p-shared','hostId':'home','taskId':'build','command':'test'})
