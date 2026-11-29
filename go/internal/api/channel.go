@@ -13,11 +13,12 @@ type AgentHost interface {
 }
 
 type ChannelState struct {
-	State   string    `json:"state"` // waiting | connecting | up | down
-	Path    string    `json:"path"`
-	Reason  string    `json:"reason"`
-	Since   time.Time `json:"since"`
-	Session int       `json:"session"`
+	State    string    `json:"state"` // waiting | connecting | up | down
+	Path     string    `json:"path"`
+	Reason   string    `json:"reason"`
+	Since    time.Time `json:"since"`
+	Session  int       `json:"session"`
+	RoundEnd bool      `json:"roundEnd,omitempty"` // down: круг по всем путям закончен неудачей (не промежуточный путь)
 }
 
 type Channel interface {

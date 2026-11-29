@@ -185,9 +185,12 @@ func (c *chn) Subscribe() (<-chan api.ChannelState, func()) {
 }
 
 // set publishes a new state; a slow subscriber loses its oldest item, never blocks the channel.
-func (c *chn) set(state, path, reason string, up bool) {
+func (c *chn) set(state, path, reason string, up bool) { c.setEnd(state, path, reason, up, false) }
+
+// setEnd — set с признаком «круг по путям закончился неудачей» (источник тревоги server-down).
+func (c *chn) setEnd(state, path, reason string, up, end bool) {
 	c.mu.Lock()
-	if state == c.st.State && reason == c.st.Reason && path == c.st.Path && !up {
+	if state == c.st.State && reason == c.st.Reason && path == c.st.Path && !up && end == c.st.RoundEnd {
 		c.mu.Unlock()
 		c.log.Info("state-repeat", "state", state, "via", path, "reason", reason)
 		return
@@ -197,7 +200,7 @@ func (c *chn) set(state, path, reason string, up bool) {
 		n++
 		c.powerGuard = false // связь снова подтверждена
 	}
-	c.st = api.ChannelState{State: state, Path: path, Reason: reason, Since: time.Now(), Session: n}
+	c.st = api.ChannelState{State: state, Path: path, Reason: reason, Since: time.Now(), Session: n, RoundEnd: end}
 	st := c.st
 	for _, ch := range c.subs {
 		for {
@@ -341,7 +344,7 @@ func (c *chn) loop(ctx context.Context) {
 		if !wasUp {
 			sw.reset() // круг по путям закончен — новый круг после паузы
 		}
-		c.set("down", path, reason, false)
+		c.setEnd("down", path, reason, false, !wasUp)
 		if fails <= maxFailRounds {
 			// Первые повторы — сразу (событие: обрыв/неудача круга); каждая попытка сама ограничена тайм-аутом dial.
 			c.log.Info("retry", "fails", fails, "why", reason)
@@ -354,7 +357,7 @@ func (c *chn) loop(ctx context.Context) {
 		}
 		// Лимит неудач: состояние error с причиной, дальше ждём только событие (смена сети, kick, действие пользователя).
 		reason = fmt.Sprintf("ошибка: %d кругов неудач подряд, жду события (смена сети/повтор): %s", fails, reason)
-		c.set("down", path, reason, false)
+		c.setEnd("down", path, reason, false, !wasUp)
 		c.log.Error("channel-error", "fails", fails, "why", reason)
 		select { // сбросить устаревший спрос: нужен только пришедший во время ожидания
 		case <-c.demand:
