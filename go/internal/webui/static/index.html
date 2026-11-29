@@ -345,14 +345,17 @@ function fmtBytes(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " МБ" 
 function onUpdate(a) {
   var el = $("upd-st");
   el.className = "fixed " + ((a.stage === "error" || a.stage === "rolledback") ? "err" : (a.stage === "ready" || a.stage === "uptodate" ? "ok" : ""));
-  UJOURNAL.push((a.at || "") + " " + (USTAGE[a.stage] || a.stage) + ": " + (a.text || ""));
+  // Байтовый прогресс идёт часто: он живёт в полосе, а в журнале одна строка скачивания заменяется, а не растёт.
+  var line = (a.at || "") + " " + (USTAGE[a.stage] || a.stage) + ": " + (a.text || "");
+  if (a.done !== undefined && UJOURNAL.length && UJOURNAL[UJOURNAL.length - 1].indexOf("\u0001") === 0) UJOURNAL[UJOURNAL.length - 1] = "\u0001" + line;
+  else UJOURNAL.push((a.done !== undefined ? "\u0001" : "") + line);
   if (UJOURNAL.length > 30) UJOURNAL.shift();
-  el.textContent = UJOURNAL.join("\n");
+  el.textContent = UJOURNAL.join("\n").replace(/\u0001/g, "");
   el.scrollTop = el.scrollHeight;
   // Данные о скачивании (если ядро их присылает): done/total в байтах или percent.
   var bar = $("upd-bar"), fill = $("upd-fill"), pr = $("upd-prog");
   var pct = null, txt = "";
-  if (a.total > 0 && a.done >= 0) { pct = Math.min(100, a.done * 100 / a.total); txt = "Скачано " + fmtBytes(a.done) + " из " + fmtBytes(a.total); }
+  if (a.total > 0 && a.done >= 0) { pct = Math.min(100, a.done * 100 / a.total); txt = (USTAGE[a.stage] || "Скачиваю") + ": " + fmtBytes(a.done) + " из " + fmtBytes(a.total); }
   else if (typeof a.percent === "number") { pct = Math.min(100, a.percent); txt = "Скачано " + Math.round(pct) + "%"; }
   if (a.stage === "error") {
     bar.className = "bar bad"; if (pct === null) pct = 100;
