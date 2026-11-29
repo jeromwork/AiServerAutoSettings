@@ -32,6 +32,8 @@ type Actions interface {
 	SwitchPath(name string) error // → Channel.ForcePath
 	VPN(mode string) error        // до N1b → ErrNotSupported; в Safe → ErrSafe
 	HappierURL() (string, error)
+	// HappierOpenOnce — адрес для единственного автоматического открытия после применения конфига ("" , false — не нужно или Happier пока не отвечает).
+	HappierOpenOnce() (string, bool)
 	DiskOpen() error // открыть папку Диска (Base, иначе Home) в Проводнике
 	LogTail(n int) []string
 	LogZip(w io.Writer) error

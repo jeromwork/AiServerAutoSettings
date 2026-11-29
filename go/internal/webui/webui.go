@@ -431,6 +431,11 @@ func (u *UI) handleHappier(w http.ResponseWriter, req *http.Request) {
 	if !u.checkAuth(w, req) {
 		return
 	}
+	if req.URL.Query().Get("once") == "1" { // трей: открыть Happier один раз после применения конфига
+		hURL, ok := u.act.HappierOpenOnce()
+		replyJSON(w, http.StatusOK, map[string]any{"ok": ok, "url": hURL})
+		return
+	}
 	hURL, err := u.act.HappierURL()
 	if err != nil {
 		replyJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})

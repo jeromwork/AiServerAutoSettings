@@ -100,6 +100,11 @@ func decrypt(c *api.Config, root obj, key []byte) error {
 		}
 		c.Paths.Secrets[n] = plain
 	}
+	if n := c.Happier.KeySecret; n != "" {
+		if _, ok := HappierKeyFrom(c.Paths.Secrets[n]); !ok {
+			return fail("semantic", "happier-key", "happier.key", "secret has no valid Happier recovery key")
+		}
+	}
 	return nil
 }
 

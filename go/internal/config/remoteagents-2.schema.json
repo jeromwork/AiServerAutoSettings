@@ -70,6 +70,8 @@
       "enabled": { "type": "boolean", "default": false },
       "address": { "type": "string", "default": "172.19.0.1/30" } } },
     "happier": { "type": "object", "properties": {
+      "key": { "type": "object", "required": ["secret"], "description": "Ключ восстановления аккаунта Happier: ссылка на секрет из paths.secrets (JSON-строка вида XXXXX-...-XX, 10 групп по 5 знаков base32 и хвост из 2 знаков, последний A или Q)",
+        "properties": { "secret": { "type": "string", "pattern": "^(?!.*[A-Z])[a-z0-9\\u0080-\\uFFFF][a-z0-9._\\u0080-\\uFFFF-]{0,63}$" } } },
       "localWeb": { "type": "object", "properties": {
         "enabled": { "type": "boolean" }, "port": { "$ref": "#/$defs/port" }, "serverPort": { "$ref": "#/$defs/port" } } } } },
     "forwards": { "type": "array", "maxItems": 16, "items": { "type": "object", "required": ["listen", "to"], "properties": {

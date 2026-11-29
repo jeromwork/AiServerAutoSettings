@@ -29,6 +29,7 @@ const (
 	AlertUpdateFailed   = "update-failed"     // обновление не выполнено
 	AlertUpdateRollback = "update-rolledback" // новая версия не заработала, возвращена прежняя
 	AlertLanError       = "lan-error"         // TUN ЛВС не поднялся
+	AlertHappierDown    = "happier-down"      // Happier на сервере не отвечает (проверка перед открытием)
 	AlertGeoIPMissing   = "geoip-missing"     // VPN auto: нет списка адресов РФ
 	// AlertFault (fault.go) — включена имитация отказа
 )

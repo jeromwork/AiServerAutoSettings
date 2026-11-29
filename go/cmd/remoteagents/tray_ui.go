@@ -117,9 +117,47 @@ func (t *tray) click() {
 	t.mu.Lock()
 	lw := t.lw
 	t.mu.Unlock()
-	if u := clickTarget(lw, t.currentURL()); u != "" {
-		_ = openURL(u)
+	if h, target := clickTarget(lw, t.currentURL()); h {
+		go t.openHappier(false)
+	} else if target != "" {
+		_ = openURL(target)
 	}
+}
+
+// openHappier спрашивает адрес у ядра (оно проверяет, что Happier отвечает; нет — тревога) и открывает его в браузере.
+// once — автооткрытие после применения конфига: ядро отдаёт адрес один раз. Адрес с ключом никуда не пишется.
+func (t *tray) openHappier(once bool) {
+	path := "/api/happier"
+	if once {
+		path += "?once=1"
+	}
+	var r struct {
+		OK  bool
+		URL string
+	}
+	if t.getJSON(path, &r) != nil || !r.OK || r.URL == "" {
+		return // причина — в тревоге «Happier на сервере не отвечает» (событие alerts) или страница покажет её сама
+	}
+	_ = openURL(r.URL)
+}
+
+// getJSON — GET к API страницы с токеном из адреса; ответ разбирается в v.
+func (t *tray) getJSON(path string, v any) error {
+	u, err := url.Parse(t.currentURL())
+	if err != nil || u.Host == "" {
+		return os.ErrNotExist
+	}
+	req, err := http.NewRequest(http.MethodGet, u.Scheme+"://"+u.Host+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Token", u.Query().Get("t"))
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return json.NewDecoder(resp.Body).Decode(v)
 }
 
 // loadHappier читает happier.localWeb из текущего конфига (один раз на подключение к ядру).
@@ -288,6 +326,9 @@ func (t *tray) event(kind string, data []byte) {
 		var m struct{ State, Path string }
 		if json.Unmarshal(data, &m) == nil {
 			t.update(func() { t.state, t.path = strings.ToLower(m.State), m.Path })
+			if strings.EqualFold(m.State, "up") {
+				go t.openHappier(true) // после применения конфига — один раз открыть Happier (ядро решает, нужно ли)
+			}
 		}
 	case "disk":
 		var m struct{ State, Text, Why string }
@@ -335,7 +376,7 @@ func (t *tray) update(f func()) {
 	t.mu.Lock()
 	f()
 	paused, state, path, alerts := t.paused, t.state, t.path, t.alerts
-	v := buildMenuView(t.connected, happierURL(t.lw), t.disk, t.vpnMode)
+	v := buildMenuView(t.connected, happierConfigured(t.lw), t.disk, t.vpnMode)
 	t.mu.Unlock()
 	if t.pause == nil || t.vpnItem == nil {
 		return

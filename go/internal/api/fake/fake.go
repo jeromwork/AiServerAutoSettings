@@ -82,7 +82,8 @@ func (a *Actions) SwitchPath(name string) error {
 }
 func (a *Actions) VPN(mode string) error                           { return api.ErrNotSupported }
 func (a *Actions) DiskOpen() error                                 { return api.ErrNotSupported }
-func (a *Actions) HappierURL() (string, error)                     { return "http://localhost:47831", nil }
+func (a *Actions) HappierURL() (string, error)                     { return "http://127.0.0.1:47831/", nil }
+func (a *Actions) HappierOpenOnce() (string, bool)                 { return "", false }
 func (a *Actions) LogTail(n int) []string                          { return nil }
 func (a *Actions) LogZip(w io.Writer) error                        { return errors.New("fake: LogZip") }
 func (a *Actions) LogSend(ctx context.Context) error               { fmt.Println("fake: LogSend"); return nil }
