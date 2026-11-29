@@ -82,9 +82,10 @@ type box struct {
 	applyHook func(context.Context) error                // тесты
 	crashes   int                                        // подряд упавших запусков без длительной работы (для задержки перезапуска)
 	restart   func(context.Context, api.Effective) error // тесты: замена apply при автоперезапуске
-	sleep     func(context.Context, time.Duration) bool  // тесты: ожидание задержки (false — отменено)
-	vpnExe    string                                     // копия sing-box для VPN (RoleVPN)
-	vChan     int                                        // порты входов: меняются при повторном выборе, читаются без s.mu
+	gaveUp    bool                                       // лимит быстрых падений исчерпан: ждём NetChanged/Apply
+	gaveUpE   api.Effective
+	vpnExe    string // копия sing-box для VPN (RoleVPN)
+	vChan     int    // порты входов: меняются при повторном выборе, читаются без s.mu
 	vClash    int
 	pp        pathPorts // входы по одному на путь: параллельная «гонка» путей канала (см. channel/race.go)
 }
@@ -268,6 +269,7 @@ func (s *box) Apply(ctx context.Context, e api.Effective) error {
 	}
 	ctx, cancel := s.operation(ctx)
 	defer cancel()
+	s.gaveUp, s.crashes = false, 0 // действие пользователя снимает состояние error
 	return s.apply(ctx, e)
 }
 func (s *box) render(e api.Effective) ([]byte, error) {
@@ -478,8 +480,9 @@ func (s *box) launch(ctx context.Context, e api.Effective) error {
 	s.proc = proc
 	s.cancel = cancel
 	s.track(proc)
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
+	// Одно ожидание готовности (операция с дедлайном ctx, A): Clash API принял запрос, либо процесс вышел (proc.Done).
+	// Внутри ожидания — только короткий экспоненциальный шаг между попытками одной операции, не фоновый опрос.
+	step := 10 * time.Millisecond
 	for {
 		if err = s.Clash(ctx, "GET", "/version", nil, nil); err == nil {
 			s.running = true
@@ -504,25 +507,18 @@ func (s *box) launch(ctx context.Context, e api.Effective) error {
 			cancel()
 			_ = proc.Stop(ctx)
 			return fmt.Errorf("singbox: ready: %w", ctx.Err())
-		case <-tick.C:
+		case <-time.After(step): // timer-ok: A шаг внутри одного ожидания готовности с дедлайном ctx
 		}
+		step = min(step*2, 250*time.Millisecond)
 	}
 }
 
-// Границы задержки автоперезапуска sing-box: 0.5 с … 30 с, удваивается, сбрасывается после длительной работы.
+// Защита от петли автоперезапуска: перезапуск сразу по выходу процесса (событие), без пауз; после restartMaxCrashes
+// быстрых падений подряд — состояние error и ожидание события (NetChanged или действие пользователя Apply).
 const (
-	restartMin  = 500 * time.Millisecond
-	restartMax  = 30 * time.Second
-	restartLive = 30 * time.Second // проработал дольше — прошлые падения не считаются
+	restartMaxCrashes = 5
+	restartLive       = 30 * time.Second // проработал дольше — прошлые падения не считаются
 )
-
-func restartDelay(n int) time.Duration {
-	d := restartMin
-	for ; n > 0 && d < restartMax; n-- {
-		d *= 2
-	}
-	return min(d, restartMax)
-}
 
 func (s *box) watch(ctx context.Context, p api.Process, e api.Effective) {
 	started := time.Now()
@@ -558,7 +554,7 @@ func (s *box) watch(ctx context.Context, p api.Process, e api.Effective) {
 	s.recover(ctx, e)
 }
 
-// recover перезапускает упавший sing-box с экспоненциальной задержкой, пока не получится или его не остановят/перезапустят иначе.
+// recover перезапускает упавший sing-box сразу (без пауз, лимит быстрых падений), пока не получится или его не остановят/перезапустят иначе.
 func (s *box) recover(ctx context.Context, e api.Effective) {
 	rctx, rcancel := context.WithCancel(context.Background())
 	defer rcancel()
@@ -569,23 +565,16 @@ func (s *box) recover(ctx context.Context, e api.Effective) {
 	}
 	s.control.Unlock()
 	for {
-		d := restartDelay(s.crashes)
 		s.crashes++
-		s.log.Info("singbox.restart", "in_ms", d.Milliseconds(), "crashes", s.crashes)
-		sleep := s.sleep
-		if sleep == nil {
-			sleep = func(c context.Context, d time.Duration) bool {
-				t := time.NewTimer(d)
-				defer t.Stop()
-				select {
-				case <-t.C:
-					return true
-				case <-c.Done():
-					return false
-				}
-			}
+		if s.crashes > restartMaxCrashes {
+			s.mu.Lock()
+			s.gaveUp, s.gaveUpE = true, e
+			s.mu.Unlock()
+			s.log.Error("singbox.restart-error", "crashes", s.crashes-1, "reason", "быстрые падения подряд: жду смену сети или действие пользователя")
+			return
 		}
-		if !sleep(rctx, d) {
+		s.log.Info("singbox.restart", "crashes", s.crashes)
+		if rctx.Err() != nil {
 			return
 		}
 		s.mu.Lock()
@@ -882,6 +871,15 @@ func (s *box) NetChanged(ctx context.Context) (restarted bool, err error) {
 		return false, fmt.Errorf("singbox: net-changed: %w", err)
 	}
 	defer s.mu.Unlock()
+	if s.gaveUp && !s.running && s.binary != "" { // событие смены сети снимает error: пробуем запуск снова
+		s.gaveUp, s.crashes = false, 0
+		ctx, cancel := s.operation(ctx)
+		defer cancel()
+		if err = s.apply(ctx, s.gaveUpE); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 	if !s.running || s.binary == "" || s.o.DefaultIface == nil {
 		return false, nil
 	}

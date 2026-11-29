@@ -36,7 +36,6 @@ type tunGuard struct {
 	pfh         pfHolder     // этап 4: pf-якорь галочки (macOS)
 	pfWhy       string       // почему pf-блок не действует (— действует или не нужен)
 	lanOff      bool         // ЛВС выключена после падения до смены сети
-	retry       *time.Timer
 	exitBusy    atomic.Bool  // проверка выхода уже идёт
 	exitDead    atomic.Bool  // отказ (б): сервер (мост) доступен, выход 104 не работает; мосты не исключаются
 	dnsDirect   atomic.Bool  // запасной прямой DNS при неподтверждённом выходе (без lockExit)
@@ -228,9 +227,6 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 		g.vpnState, g.vpnWhy = "off", ""
 		g.blocked.Store(false) // выключенный VPN ничего не блокирует
 		g.releasePF(ctx, "mode-off")
-		if g.retry != nil {
-			g.retry.Stop() // отложенная проверка не должна вмешиваться после выключения
-		}
 	case g.fails >= 3:
 		g.vpnState, g.vpnWhy = "off", "три неудачные проверки — выключен до команды /vpn"
 	case g.vpnState == "failopen" && reason != "net-changed" && reason != "foreign-changed" && reason != "vpn-cmd":
@@ -662,11 +658,7 @@ func (g *tunGuard) failLocked(ctx context.Context, why string) {
 		g.vpnState = "error"
 		g.setDNSDirectLocked(ctx, true) // пока проверка повторяется — имена не ждут мёртвые мосты
 		g.event("vpn.fail", "n", 1, "why", why)
-		if g.retry != nil {
-			g.retry.Stop()
-		}
-		// один повтор проверки — разовый таймер после события неудачи, не опрос
-		g.retry = time.AfterFunc(5*time.Second, func() { go g.probe(ctx) })
+		// повтор проверки — только по событию: reconcile (смена сети, tun-crash, команда /vpn) сам запускает probe
 	case g.fails == 2:
 		g.vpnState = "failopen"
 		g.event("vpn.failopen", "why", why)
@@ -686,9 +678,6 @@ func (g *tunGuard) failOpenLocked(ctx context.Context, why string) {
 	g.fails = 0
 	g.vpnState, g.vpnWhy = "failopen", why
 	g.blocked.Store(false)
-	if g.retry != nil {
-		g.retry.Stop()
-	}
 	if g.lastForeign != "" {
 		g.event("vpn.failopen", "why", why, "foreign", g.lastForeign)
 	} else {
@@ -803,9 +792,6 @@ func (g *tunGuard) setMode(ctx context.Context, mode string) {
 	}
 	g.mu.Lock()
 	g.mode, g.fails, g.vpnState, g.vpnWhy = mode, 0, "off", ""
-	if g.retry != nil {
-		g.retry.Stop() // отложенная проба старого режима не должна сработать и засчитать неудачу
-	}
 	if mode == "off" {
 		g.blocked.Store(false)
 	}

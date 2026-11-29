@@ -19,8 +19,7 @@ import (
 var (
 	raceStagger     = 250 * time.Millisecond
 	raceMaxInflight = 32
-	raceFirstBatch  = 32                     // первые кандидаты стартуют одновременно (без сдвига), остальные — по сдвигу
-	refusedBackoff  = 100 * time.Millisecond // отказ TCP на входе sing-box (рестарт, порт ещё не слушает): повтор по событию Ready или с шагом
+	raceFirstBatch  = 32 // первые кандидаты стартуют одновременно (без сдвига), остальные — по сдвигу
 	refusedRetries  = 4
 	badAfterFailTTL = 2 * time.Minute
 )
@@ -340,6 +339,7 @@ func raceError(tried []string, fails map[string]string, extra ...string) error {
 // ждём событие Ready (или короткий шаг, если Ready уже закрыт) и берём адрес заново — порты могли смениться.
 func (c *chn) dialPath(ctx context.Context, r pathRacer, name string) (*ssh.Client, *activityConn, error) {
 	var lastErr error
+	ready0 := c.sb.Ready()
 	for attempt := 0; ; attempt++ {
 		addr := r.PathAddr(name)
 		if addr == "" {
@@ -354,22 +354,22 @@ func (c *chn) dialPath(ctx context.Context, r pathRacer, name string) (*ssh.Clie
 		if !errors.As(err, &te) || attempt >= refusedRetries || ctx.Err() != nil {
 			return nil, nil, lastErr
 		}
+		// Событие, не таймер: Ready закрыт и канал тот же, что до попытки, — отказ настоящий (путь не удался);
+		// иначе sing-box перезапускается — ждём событие нового Ready.
+		rd := c.sb.Ready()
 		select {
-		case <-c.sb.Ready(): // уже готов: подождать шаг, пока вход встанет
-			d := time.NewTimer(refusedBackoff << attempt)
-			select {
-			case <-d.C:
-			case <-ctx.Done():
-				d.Stop()
+		case <-rd:
+			if rd == ready0 {
 				return nil, nil, lastErr
 			}
-		default: // sing-box перезапускается: ждём событие Ready
+		default:
 			select {
-			case <-c.sb.Ready():
+			case <-rd:
 			case <-ctx.Done():
 				return nil, nil, lastErr
 			}
 		}
+		ready0 = rd
 	}
 }
 

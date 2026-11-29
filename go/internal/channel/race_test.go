@@ -7,6 +7,7 @@ import (
 	"net"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -296,50 +297,78 @@ func TestRaceStaggerStartsNextWithoutWaitingForHang(t *testing.T) {
 	}
 }
 
-// Отказ TCP на входе sing-box (рестарт) повторяется, а не считается отказом пути.
-func TestDialPathRetriesRefusedLocalInput(t *testing.T) {
-	old := refusedBackoff
-	refusedBackoff = 20 * time.Millisecond
-	defer func() { refusedBackoff = old }()
+// evSB — raceSB с управляемым Ready: событие (замена канала), а не время.
+type evSB struct {
+	*raceSB
+	mu sync.Mutex
+	rd chan struct{}
+}
+
+func (s *evSB) Ready() <-chan struct{} { s.mu.Lock(); defer s.mu.Unlock(); return s.rd }
+func (s *evSB) newReady(closed bool) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rd = make(chan struct{})
+	if closed {
+		close(s.rd)
+	}
+	return s.rd
+}
+
+// Отказ TCP при перезапуске sing-box (Ready не готов) ждёт событие Ready и повторяется; при готовом Ready — отказ пути, без повтора.
+func TestDialPathRefusedWaitsReadyEvent(t *testing.T) {
 	good := newSigner(t)
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := l.Addr().String()
 	l.Close()
-	sb := &raceSB{paddr: map[string]string{"p": addr}}
-	sb.names = []string{"p"}
-	c := newRaceChan(t, sb, good)
-	go func() { // вход поднимается через 100 мс
-		time.Sleep(100 * time.Millisecond)
-		l2, err := net.Listen("tcp", addr)
+	base := &raceSB{paddr: map[string]string{"p": addr}}
+	base.names = []string{"p"}
+	sb := &evSB{raceSB: base}
+	sb.newReady(true)
+	c := newRaceChan(t, base, good)
+	c.sb = sb
+	// Ready закрыт, порт закрыт — отказ настоящий, ответ сразу.
+	t0 := time.Now()
+	if _, _, err := c.dialPath(context.Background(), sb, "p"); err == nil || time.Since(t0) > 2*time.Second {
+		t.Fatalf("ожидался немедленный отказ: %v", err)
+	}
+	// Перезапуск: Ready не закрыт; вход поднимается, затем событие Ready — повтор успешен.
+	rd := sb.newReady(false)
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil }}
+	cfg.AddHostKey(good)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		l4, err := net.Listen("tcp", addr)
 		if err != nil {
 			return
 		}
-		t.Cleanup(func() { l2.Close() })
-		cfg := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil }}
-		cfg.AddHostKey(good)
-		for {
-			cn, err := l2.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				conn, chans, reqs, err := ssh.NewServerConn(cn, cfg)
+		t.Cleanup(func() { l4.Close() })
+		go func() {
+			for {
+				cn, err := l4.Accept()
 				if err != nil {
 					return
 				}
-				go ssh.DiscardRequests(reqs)
 				go func() {
-					for nc := range chans {
-						_ = nc.Reject(ssh.Prohibited, "t")
+					conn, chans, reqs, err := ssh.NewServerConn(cn, cfg)
+					if err != nil {
+						return
 					}
+					go ssh.DiscardRequests(reqs)
+					go func() {
+						for nc := range chans {
+							_ = nc.Reject(ssh.Prohibited, "t")
+						}
+					}()
+					_ = conn.Wait()
 				}()
-				_ = conn.Wait()
-			}()
-		}
+			}
+		}()
+		close(rd) // событие Ready после подъёма входа
 	}()
 	cl, _, err := c.dialPath(context.Background(), sb, "p")
 	if err != nil {
-		t.Fatalf("отказ входа не повторён: %v", err)
+		t.Fatalf("после события Ready повтор не прошёл: %v", err)
 	}
 	cl.Close()
 }

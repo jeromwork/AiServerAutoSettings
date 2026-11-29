@@ -46,7 +46,6 @@ func TestVPNProcessDeathSweepsLockRules(t *testing.T) {
 	n := countSweeps(t)
 	s := &box{log: &fake.Logger{}, binary: "sb", o: Options{Role: RoleVPN}}
 	s.restart = func(context.Context, api.Effective) error { return nil }
-	s.sleep = func(context.Context, time.Duration) bool { return false }
 	p := deadProc{done: make(chan struct{})}
 	close(p.done)
 	s.proc = p

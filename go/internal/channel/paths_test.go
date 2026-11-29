@@ -216,18 +216,6 @@ func TestPinnedEd25519WorksWhenServerAlsoHasECDSA(t *testing.T) {
 	}
 }
 
-func TestRetryDelayBounds(t *testing.T) {
-	want := []time.Duration{500 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}
-	for i, w := range want {
-		if got := retryDelay(i); got != w {
-			t.Errorf("fails=%d: %v, want %v", i, got, w)
-		}
-	}
-	if retryDelay(100) != 30*time.Second {
-		t.Fatal("нет верхней границы")
-	}
-}
-
 func newTestChan(t *testing.T, sb api.Singbox, hostKey ssh.Signer) api.Channel {
 	t.Helper()
 	_, cpriv, _ := ed25519.GenerateKey(rand.Reader)

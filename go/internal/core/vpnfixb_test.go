@@ -19,17 +19,6 @@ func newFixBCore(fv string) (*core, *fvSb, *fvPlat) {
 	return c, sb, pl
 }
 
-// Пункт 1: смена режима гасит отложенную пробу.
-func TestSetModeStopsRetry(t *testing.T) {
-	c, _, _ := newFixBCore("")
-	g := c.tun
-	g.retry = time.AfterFunc(time.Hour, func() {})
-	g.setMode(context.Background(), "off")
-	if g.retry.Stop() {
-		t.Fatal("отложенная проба не остановлена setMode")
-	}
-}
-
 // Пункт 2: чужой VPN попадает в статус.
 func TestForeignInStatus(t *testing.T) {
 	c, _, pl := newFixBCore("HappTun")

@@ -15,23 +15,9 @@ import (
 	"remoteagents/internal/api/fake"
 )
 
-func TestRestartDelayBounds(t *testing.T) {
-	want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second}
-	for i, w := range want {
-		if got := restartDelay(i); got != w {
-			t.Errorf("n=%d: %v, want %v", i, got, w)
-		}
-	}
-	if restartDelay(1000) != restartMax {
-		t.Fatal("нет верхней границы")
-	}
-}
-
-// Падение sing-box: перезапуск с растущей задержкой до успеха; счётчик падений сохраняется между попытками.
-func TestRecoverBacksOffThenSucceeds(t *testing.T) {
+// Падение sing-box: перезапуск сразу (без пауз) до успеха; счётчик падений сохраняется между попытками.
+func TestRecoverRestartsImmediatelyThenSucceeds(t *testing.T) {
 	s := &box{log: &fake.Logger{}, binary: "sb"}
-	var delays []time.Duration
-	s.sleep = func(_ context.Context, d time.Duration) bool { delays = append(delays, d); return true }
 	calls := 0
 	s.restart = func(context.Context, api.Effective) error {
 		calls++
@@ -40,26 +26,30 @@ func TestRecoverBacksOffThenSucceeds(t *testing.T) {
 		}
 		return nil
 	}
+	t0 := time.Now()
 	s.recover(context.Background(), api.Effective{})
-	if calls != 3 || len(delays) != 3 || delays[0] != 500*time.Millisecond || delays[1] != time.Second || delays[2] != 2*time.Second {
-		t.Fatalf("calls=%d delays=%v", calls, delays)
+	if calls != 3 || s.crashes != 3 || time.Since(t0) > 2*time.Second {
+		t.Fatalf("calls=%d crashes=%d", calls, s.crashes)
 	}
 }
 
-// Stop во время ожидания — перезапуска нет.
-func TestRecoverStopsWhenWaitCancelled(t *testing.T) {
+// Лимит быстрых падений: error и ожидание события — без новых перезапусков; NetChanged снимает состояние.
+func TestRecoverGivesUpAfterLimitThenNetChangedResumes(t *testing.T) {
 	s := &box{log: &fake.Logger{}, binary: "sb"}
-	s.sleep = func(context.Context, time.Duration) bool { return false }
-	s.restart = func(context.Context, api.Effective) error {
-		t.Fatal("перезапуск после Stop")
-		return nil
-	}
+	calls := 0
+	s.restart = func(context.Context, api.Effective) error { calls++; return errors.New("boom") }
 	s.recover(context.Background(), api.Effective{})
+	if calls != restartMaxCrashes || !s.gaveUp {
+		t.Fatalf("calls=%d gaveUp=%v", calls, s.gaveUp)
+	}
+	s.recover(context.Background(), api.Effective{}) // без события повтора нет
+	if calls != restartMaxCrashes {
+		t.Fatalf("повтор без события: %d", calls)
+	}
 }
 
 func TestRecoverSkipsWhenAlreadyRunning(t *testing.T) {
 	s := &box{log: &fake.Logger{}, binary: "sb", running: true}
-	s.sleep = func(context.Context, time.Duration) bool { return true }
 	s.restart = func(context.Context, api.Effective) error { t.Fatal("двойной запуск"); return nil }
 	s.recover(context.Background(), api.Effective{})
 }

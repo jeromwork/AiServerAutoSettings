@@ -51,13 +51,6 @@ func (c *core) Pause(ctx context.Context) error {
 	}
 	c.waitNetDone()
 	c.pauseEvent("pause", "step", "step", "network-start-cancelled")
-	if g := c.tun; g != nil {
-		g.mu.Lock()
-		if g.retry != nil {
-			g.retry.Stop()
-		}
-		g.mu.Unlock()
-	}
 	c.stopNetwork(func(name string, err error) {
 		if err != nil {
 			c.pauseEvent("pause", "step", "step", "stop-"+name, "err", sanitize(err.Error()))

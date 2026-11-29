@@ -36,14 +36,8 @@ const (
 
 const reasonNetChanged = "сеть сменилась, перестраиваю"
 
-// retryDelay — пауза после круга неудач: 0.5 с … 30 с, удваивается, сбрасывается успехом (fails=0).
-func retryDelay(fails int) time.Duration {
-	d := 500 * time.Millisecond
-	for ; fails > 1 && d < 30*time.Second; fails-- {
-		d *= 2
-	}
-	return min(d, 30*time.Second)
-}
+// maxFailRounds — сколько кругов неудач подряд повторяем сразу (без пауз); дальше — ошибка и ожидание события.
+const maxFailRounds = 3
 
 var pcName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
@@ -340,21 +334,29 @@ func (c *chn) loop(ctx context.Context) {
 			sw.reset() // круг по путям закончен — новый круг после паузы
 		}
 		c.set("down", path, reason, false)
-		pause := retryDelay(fails) // связь была (fails=0) — минимальная пауза 0.5 с, чтобы не крутиться
-		c.log.Info("pause", "ms", pause.Milliseconds(), "fails", fails, "why", reason)
-		t := time.NewTimer(pause)
+		if fails <= maxFailRounds {
+			// Первые повторы — сразу (событие: обрыв/неудача круга); каждая попытка сама ограничена тайм-аутом dial.
+			c.log.Info("retry", "fails", fails, "why", reason)
+			select {
+			case <-ctx.Done():
+				return
+			default:
+			}
+			continue
+		}
+		// Лимит неудач: состояние error с причиной, дальше ждём только событие (смена сети, kick, действие пользователя).
+		reason = fmt.Sprintf("ошибка: %d кругов неудач подряд, жду события (смена сети/повтор): %s", fails, reason)
+		c.set("down", path, reason, false)
+		c.log.Error("channel-error", "fails", fails, "why", reason)
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return
 		case <-c.netWake:
 			c.log.Info("pause-end", "by", "net-wake")
 		case <-c.kick:
 			c.log.Info("pause-end", "by", "kick")
-		case <-t.C:
-			c.log.Info("pause-end", "by", "timer")
 		}
-		t.Stop()
+		fails = 0
 	}
 }
 

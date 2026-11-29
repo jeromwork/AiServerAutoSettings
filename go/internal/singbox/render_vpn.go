@@ -481,12 +481,11 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 	return json.Marshal(cfg)
 }
 
-// vpnTestInterval — период urltest: рядом с чужим VPN чаще, чтобы результат был быстро и после смены сети.
-func vpnTestInterval(foreign bool) string {
-	if foreign {
-		return "1m"
-	}
-	return "3m"
+// vpnTestInterval — интервал urltest. Фоновый опрос запрещён (всё по событиям): интервал заведомо больше времени жизни
+// процесса, так что периодического замера нет; замер мостов идёт по событиям (старт, смена сети, провал выхода) через
+// Clash API GET /group/vpn-out/delay (core.waitBridges/raceMembers), которое и обновляет выбор группы.
+func vpnTestInterval(_ bool) string {
+	return "8760h"
 }
 
 // vpnGOOS — ОС для выбора способа перекрытия (подменяется в тестах).
