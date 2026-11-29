@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"remoteagents/internal/api"
 	"remoteagents/internal/config"
 	"remoteagents/internal/journal"
+	"remoteagents/internal/platform"
 )
 
 // Данные для страницы (SSE) очищаются теми же правилами, что журнал: зарегистрированные секреты → ***,
@@ -96,6 +98,7 @@ type events struct {
 }
 
 func (c *core) publish(kind string, data any) {
+	c.osNotify(kind, data)
 	if ui := c.ui; ui != nil {
 		ui.Publish(kind, data)
 	}
@@ -358,5 +361,37 @@ func (c *core) publishStartInfo() {
 	}
 	if le != "" && !c.upOnce.Load() {
 		c.publishApply("error", le)
+	}
+}
+
+// osNotify — уведомления ОС на macOS/Linux там же, где на Windows всплывает сообщение у значка трея (tray_windows.go):
+// переход баннера VPN (сбой сервера) и Диск в состоянии error. Событие, не опрос; неблокирующее (platform.Notify).
+func (c *core) osNotify(kind string, data any) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	m, _ := data.(map[string]any)
+	switch kind {
+	case "vpn":
+		b, _ := m["banner"].(map[string]any)
+		k, _ := b["kind"].(string)
+		if text, fire := c.vpnNote.Update(k); fire {
+			platform.Notify("VPN RemoteAgents", text)
+		}
+	case "disk":
+		st, _ := m["state"].(string)
+		text, _ := m["text"].(string)
+		why, _ := m["why"].(string)
+		c.diskNoteMu.Lock()
+		prev := c.diskNote
+		c.diskNote = st
+		c.diskNoteMu.Unlock()
+		if st == "error" && prev != "error" {
+			t := "Диск: " + text
+			if why != "" {
+				t += " — " + why
+			}
+			platform.Notify("Диск RemoteAgents", t)
+		}
 	}
 }

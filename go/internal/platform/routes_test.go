@@ -2,6 +2,7 @@ package platform
 
 import (
 	"net/netip"
+	"remoteagents/internal/api"
 	"testing"
 )
 
@@ -57,5 +58,30 @@ func TestForeignMaxPrefixIgnoresOursPrivateAndHost(t *testing.T) {
 	rs := []Route{{p("0.0.0.0/1"), "ra3-abcd1234-vpn"}, {p("10.1.0.0/16"), "HappTun"}, {p("203.0.113.5/32"), "HappTun"}, {p("1.2.3.0/24"), "Ethernet"}}
 	if l, _ := ForeignMaxPrefix(rs); l != 0 {
 		t.Fatalf("l=%d", l)
+	}
+}
+
+// macOS рядом с чужим VPN (utun4 держит default через link# и 0/1): физическим выбирается en0, не туннель.
+func TestDarwinDefaultsPickPhysical(t *testing.T) {
+	out := `Destination        Gateway            Flags           Netif Expire
+default            link#17            UCSIg           utun4
+default            192.168.1.1        UGScg             en0
+default            192.168.2.1        UGScIg            en1
+0/1                10.9.0.1           UGScg           utun4
+`
+	def := parseDarwinDefaults(out)
+	if len(def) != 3 || def["en0"] != 1 || def["utun4"] != 100 {
+		t.Fatalf("%v", def)
+	}
+	mk := func(n, a string) api.Iface {
+		f := ifc(n, "", false, 0, a)
+		if m, ok := def[n]; ok {
+			f.DefaultRoute, f.Metric = true, m
+		}
+		return f
+	}
+	ifs := []api.Iface{mk("utun4", "10.9.0.2"), mk("en1", "192.168.2.5"), mk("en0", "192.168.1.5")}
+	if got := PickPhysical(ifs); got != "en0" {
+		t.Fatalf("got %q", got)
 	}
 }

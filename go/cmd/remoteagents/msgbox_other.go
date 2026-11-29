@@ -2,8 +2,17 @@
 
 package main
 
-// showError — на не-Windows достаточно stderr.
-func showError(string) {}
+import (
+	"fmt"
 
-// showInfo — на не-Windows достаточно stdout.
-func showInfo(string) {}
+	"remoteagents/internal/platform"
+)
+
+// showError — уведомление ОС (osascript/notify-send), нет утилиты — stderr.
+func showError(msg string) { platform.Notify("RemoteAgents", msg) }
+
+// showInfo — итог действия в stdout и уведомление ОС.
+func showInfo(msg string) {
+	fmt.Println(msg)
+	platform.Notify("RemoteAgents", msg)
+}

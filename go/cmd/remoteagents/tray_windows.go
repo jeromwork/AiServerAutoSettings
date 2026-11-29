@@ -10,17 +10,16 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"fyne.io/systray"
 
 	"remoteagents/internal/api"
 	"remoteagents/internal/core"
+	"remoteagents/internal/platform"
 	"remoteagents/internal/supervise"
 )
 
@@ -370,16 +369,5 @@ func (t *tray) diskEvent(state, text, why string) {
 	}
 }
 
-// balloon — всплывающее сообщение у значка: одноразовый скрытый PowerShell с NotifyIcon (текст идёт через переменные окружения).
-func balloon(title, text string) {
-	const script = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing;` +
-		`$n=New-Object System.Windows.Forms.NotifyIcon;$n.Icon=[System.Drawing.SystemIcons]::Warning;$n.Visible=$true;` +
-		`$n.ShowBalloonTip(10000,$env:RA_T,$env:RA_X,[System.Windows.Forms.ToolTipIcon]::Warning);` +
-		`Start-Sleep -Seconds 11;$n.Dispose()`
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
-	cmd.Env = append(os.Environ(), "RA_T="+title, "RA_X="+text)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-	if cmd.Start() == nil {
-		_ = cmd.Wait()
-	}
-}
+// balloon — всплывающее сообщение у значка (общая реализация в platform.Notify).
+func balloon(title, text string) { platform.Notify(title, text) }

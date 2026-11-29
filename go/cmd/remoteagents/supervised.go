@@ -11,6 +11,7 @@ import (
 	"remoteagents/internal/api"
 	"remoteagents/internal/core"
 	"remoteagents/internal/install"
+	"remoteagents/internal/journal"
 	"remoteagents/internal/supervise"
 )
 
@@ -64,6 +65,7 @@ func runSupervised(ctx context.Context, p api.Paths, mode api.Mode, args []strin
 		launchLog("сторож переходит на новую версию: %s", perm)
 		if err := spawnSupervisor(perm, mode, args); err != nil {
 			launchLog("переход не удался: %v", err)
+			journal.AppendError(p.Logs, "launcher", "переход на новый сторож не удался: "+err.Error())
 			showError("RemoteAgents обновился, но новый сторож не запустился: " + err.Error() + "\nЗапустите ярлык вручную.")
 			return 1
 		}

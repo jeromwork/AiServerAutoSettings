@@ -293,6 +293,7 @@ func (j *Journal) logRecord(src, ev string, data any, why string) {
 		return
 	}
 
+	mirrorError(j.paths.Logs, src, ev, data, why) // data/why уже замаскированы
 	j.flushRepeatLocked()
 	j.lastKey = &key
 	j.forceSync = critical
@@ -444,7 +445,7 @@ func (j *Journal) Zip(w io.Writer) (err error) {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, "lab-") {
+		if !strings.HasPrefix(name, "lab-") && !strings.HasPrefix(name, errLogName) {
 			continue
 		}
 		filePath := filepath.Join(j.paths.Logs, name)

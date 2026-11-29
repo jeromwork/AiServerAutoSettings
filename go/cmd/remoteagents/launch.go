@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"remoteagents/internal/api"
+	"remoteagents/internal/journal"
 	"remoteagents/internal/platform"
 	"remoteagents/internal/supervise"
 )
@@ -44,6 +45,7 @@ func launch(ctx context.Context, args []string) (code int) {
 		if r := recover(); r != nil {
 			msg := fmt.Sprintf("RemoteAgents: внутренняя ошибка запуска: %v\nЖурнал: %s", r, logPath)
 			launchLog("panic: %v\n%s", r, debug.Stack())
+			journal.AppendError(p.Logs, "launcher", fmt.Sprintf("panic: %v", r))
 			fmt.Fprintln(os.Stderr, msg)
 			showError(msg)
 			pause()
@@ -55,6 +57,8 @@ func launch(ctx context.Context, args []string) (code int) {
 			msg := fmt.Sprintf("Не удалось создать папку %s: %v", d, err)
 			logPath = openLaunchLog(p)
 			launchLog("%s", msg)
+			journal.AppendError(p.Logs, "launcher", msg)
+			journal.AppendError(p.Logs, "launcher", msg)
 			fmt.Fprintln(os.Stderr, msg)
 			showError(msg + "\nЖурнал: " + logPath)
 			pause()
@@ -90,6 +94,7 @@ func launch(ctx context.Context, args []string) (code int) {
 	if code != 0 {
 		msg := fmt.Sprintf("RemoteAgents остановлен (код %d).\nЖурнал: %s", code, p.Logs+"\nлаунчер: "+logPath)
 		launchLog("%s", msg)
+		journal.AppendError(p.Logs, "launcher", msg)
 		fmt.Fprintln(os.Stderr, msg)
 		showError(msg)
 		pause()
@@ -99,6 +104,7 @@ func launch(ctx context.Context, args []string) (code int) {
 	if why := stoppedReason(p); why != "" {
 		msg := fmt.Sprintf("RemoteAgents не запустился: сторож остановил ядро (%s).\nЖурнал: %s", why, p.Logs+"\nлаунчер: "+logPath)
 		launchLog("%s", msg)
+		journal.AppendError(p.Logs, "launcher", msg)
 		fmt.Fprintln(os.Stderr, msg)
 		showError(msg)
 		pause()

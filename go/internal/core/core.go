@@ -60,6 +60,9 @@ type quitReq struct {
 }
 
 type core struct {
+	vpnNote    VPNNotice  // уведомления ОС (macOS/Linux): один раз на переход баннера VPN
+	diskNoteMu sync.Mutex // diskNote: прошлое состояние Диска для уведомления при переходе в error
+	diskNote   string
 	persistWG  sync.WaitGroup // фоновые записи режима VPN (тесты ждут завершения до очистки TempDir)
 	underMu    sync.Mutex     // underAddr: последний разрешённый адрес сервера VPN для определения нижнего адаптера
 	underAddr  string
@@ -360,7 +363,7 @@ func (c *core) updateChannel() string {
 func (c *core) startNetwork(ctx context.Context) {
 	f, log := c.f, c.log
 	var err error
-	c.tun = &tunGuard{c: c, mode: "off", vpnState: "off", lanState: "off"}
+	c.tun = &tunGuard{c: c, mode: "off", vpnState: "off", lanState: "off", isAdmin: c.plat.IsAdmin}
 	c.tun.releasePF(ctx, "start") // этап 4: остатки pf-якоря прошлого запуска (macOS) не должны переживать старт программы
 	if c.cfg != nil {
 		c.tun.mode = c.cfg.VPN.Mode

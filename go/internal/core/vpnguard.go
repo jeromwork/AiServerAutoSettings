@@ -44,6 +44,25 @@ type tunGuard struct {
 	excl        map[string]bool // мосты, исключённые из vpn-out после неверного выхода/провала пробы
 	exclTries   int
 	snap        atomic.Value // map[string]any, последний снимок для Status
+	isAdmin     func() bool  // права для TUN (root/администратор); nil — не проверять (тесты); в ядре — plat.IsAdmin
+	noAdminNote bool         // уведомление о нехватке прав уже показано
+}
+
+// NeedAdminWhy — причина, когда TUN нельзя поднять без прав.
+const NeedAdminWhy = "нужны права администратора (root)"
+
+// canTUN — есть ли права на TUN. Нет — запись в журнал ошибок и одно уведомление; канал (без TUN) работает дальше.
+func (g *tunGuard) canTUN(what string) bool {
+	if g.isAdmin == nil || g.isAdmin() {
+		g.noAdminNote = false
+		return true
+	}
+	g.c.log.Error("tun.need-admin", "what", what, "why", NeedAdminWhy)
+	if !g.noAdminNote {
+		g.noAdminNote = true
+		platform.Notify("RemoteAgents", strings.ToUpper(what[:1])+what[1:]+" не включён: "+NeedAdminWhy)
+	}
+	return false
 }
 
 // status читает снимок без mu: Status() вызывается из event() под mu.
@@ -257,6 +276,13 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 	}
 	g.finish(got)
 	g.syncPF(ctx, wantVPN, got.VPN)
+	if vpnBad == NeedAdminWhy {
+		// не сбой пробы: без прав TUN не поднять; счётчик неудач и режим не трогаем, канал работает
+		g.vpnState, g.vpnWhy = "error", NeedAdminWhy
+		g.blocked.Store(false)
+		g.event("vpn.need-admin")
+		return
+	}
 	if vpnBad != "" {
 		if g.lock() {
 			// Процесс VPN не запускается: перекрывать нечем (блок без туннеля — просто отрезанный интернет). С галочкой — сразу fail-open.
@@ -276,6 +302,10 @@ func (g *tunGuard) reconcile(ctx context.Context, reason string) {
 // applyLAN — состояние ЛВС в общем sing-box; возвращает факт (поднят ли TUN ЛВС).
 func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, want bool) bool {
 	c := g.c
+	if want && !sb.Effective().LAN && !g.canTUN("ЛВС") {
+		g.lanOff, g.lanState, g.lanWhy = true, "error", NeedAdminWhy
+		return false
+	}
 	if want != sb.Effective().LAN {
 		actx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		err := sb.Apply(actx, api.Effective{LAN: want})
@@ -302,6 +332,9 @@ func (g *tunGuard) applyLAN(ctx context.Context, sb api.Singbox, reason string, 
 // applyVPN — запуск/остановка процесса VPN; возвращает факт и причину неудачи ("" — нет).
 func (g *tunGuard) applyVPN(ctx context.Context, vsb api.Singbox, reason string, want bool) (bool, string) {
 	c := g.c
+	if want && !vsb.Effective().VPN && !g.canTUN("VPN") {
+		return false, NeedAdminWhy
+	}
 	if want != vsb.Effective().VPN {
 		defer c.underlay() // старт/стоп нашего VPN меняет сеть под каналом
 		to := 40 * time.Second

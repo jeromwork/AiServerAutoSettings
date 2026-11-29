@@ -177,3 +177,26 @@ func darwinDest(s string) (netip.Prefix, bool) {
 	p, err := netip.AddrFrom4(b).Prefix(bits)
 	return p, err == nil
 }
+
+// parseDarwinDefaults — интерфейс → «метрика» маршрута по умолчанию из `netstat -rn -f inet` (macOS метрик не показывает).
+// Обычный default (без флага I, ifscope) — 0, привязанный к интерфейсу (UGScIg) — 100; внутри класса порядок строк.
+// Строки с шлюзом «link#N» (на-канальные) тоже считаются: чужие utun отсеивает PickPhysical по имени.
+func parseDarwinDefaults(out string) map[string]int {
+	res := map[string]int{}
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[0] != "default" {
+			continue
+		}
+		m := n
+		if strings.Contains(f[2], "I") {
+			m += 100
+		}
+		n++
+		if old, ok := res[f[3]]; !ok || m < old {
+			res[f[3]] = m
+		}
+	}
+	return res
+}
