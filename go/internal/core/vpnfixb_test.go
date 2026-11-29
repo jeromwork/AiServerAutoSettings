@@ -77,14 +77,42 @@ func TestResetSplitOnlyWhenSplit(t *testing.T) {
 
 type clashSb struct {
 	fvSb
-	res  map[string]int
-	err  error
-	wait bool
-	path string
+	res     map[string]int
+	err     error
+	wait    bool
+	path    string
+	members map[string]int
 }
 
 func (s *clashSb) Clash(ctx context.Context, _, path string, _, out any) error {
-	s.path = path
+	if s.path == "" {
+		s.path = path // первый запрос — проверка группы
+	}
+	if s.members != nil { // замер группы уже идёт — пустая карта; по одному мосты отвечают
+		switch {
+		case strings.HasPrefix(path, "/group/"):
+			*(out.(*map[string]int)) = map[string]int{}
+			return nil
+		case path == "/proxies/vpn-out":
+			*(out.(*struct {
+				All []string `json:"all"`
+			})) = struct {
+				All []string `json:"all"`
+			}{All: []string{"a", "b"}}
+			return nil
+		default:
+			d := s.members[strings.Split(strings.TrimPrefix(path, "/proxies/"), "/")[0]]
+			*(out.(*struct {
+				Delay int `json:"delay"`
+			})) = struct {
+				Delay int `json:"delay"`
+			}{Delay: d}
+			return nil
+		}
+	}
+	if s.members == nil && strings.HasPrefix(path, "/proxies") {
+		return errors.New("singbox: clash-status: HTTP 404")
+	}
 	if s.wait {
 		<-ctx.Done()
 		return ctx.Err()
@@ -108,10 +136,14 @@ func TestWaitBridges(t *testing.T) {
 	}{
 		{"ok", &clashSb{res: map[string]int{"a": 0, "b": 120}}, false},
 		{"none", &clashSb{res: map[string]int{"a": 0}}, true},
+		// регрессия 3.0.28: пустая карта группы (идёт стартовый замер) не провал, если мост по одному отвечает
+		{"group-busy-member-ok", &clashSb{members: map[string]int{"a": 0, "b": 300}}, false},
+		{"group-busy-none", &clashSb{members: map[string]int{"a": 0, "b": 0}}, true},
 		{"status", &clashSb{err: errors.New("singbox: clash-status: HTTP 504")}, true},
 		{"timeout", &clashSb{wait: true}, true},
 		{"clash-down", &clashSb{err: errors.New("singbox: clash-connect: request failed")}, false},
 	} {
+		tc.sb.path = ""
 		c.vsb = tc.sb
 		why := c.tun.waitBridges(context.Background())
 		if (why != "") != tc.bad || !strings.Contains(tc.sb.path, "/group/vpn-out/delay") {
