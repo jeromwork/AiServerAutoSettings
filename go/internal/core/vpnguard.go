@@ -37,6 +37,7 @@ type tunGuard struct {
 	pfWhy       string       // почему pf-блок не действует (— действует или не нужен)
 	lanOff      bool         // ЛВС выключена после падения до смены сети
 	exitBusy    atomic.Bool  // проверка выхода уже идёт
+	bridgeBusy  atomic.Bool  // замер группы по жалобе уже идёт (debounce B: пачка жалоб — один замер)
 	exitDead    atomic.Bool  // отказ (б): сервер (мост) доступен, выход 104 не работает; мосты не исключаются
 	dnsDirect   atomic.Bool  // запасной прямой DNS при неподтверждённом выходе (без lockExit)
 	exit        atomic.Value // exitResult, последний итог проверки выхода
@@ -863,4 +864,27 @@ func (n *VPNNotice) Update(kind string) (text string, fire bool) {
 		return "", false
 	}
 	return VPNBannerText(kind), true
+}
+
+// bridgeComplaint — событие «жалоба на мост»: ошибка исходящего соединения в выводе sing-box VPN (мост умер посреди работы
+// без смены сети). Замер группы vpn-out через Clash API (/group/vpn-out/delay: заодно обновляет выбор urltest); провал
+// всех мостов — проверка выхода. Пачка жалоб, пришедших во время замера, даёт один замер. Не блокирует.
+func (g *tunGuard) bridgeComplaint(ctx context.Context) {
+	if !g.bridgeBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer g.bridgeBusy.Store(false)
+		g.mu.Lock()
+		on := g.mode != "off" && g.vpnState != "off" && g.vpnState != "foreign" && !isNil(g.c.getVpnSb())
+		g.mu.Unlock()
+		if !on {
+			return
+		}
+		why := g.waitBridges(ctx)
+		g.event("vpn.bridge-complaint", "dead", why != "")
+		if why != "" {
+			g.checkExit(ctx, "bridge-complaint")
+		}
+	}()
 }

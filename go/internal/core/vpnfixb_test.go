@@ -140,3 +140,20 @@ func TestWaitBridges(t *testing.T) {
 		}
 	}
 }
+
+// Жалоба на мост (ошибка исходящего в выводе sing-box VPN) → замер группы через Clash API; пачка жалоб — один замер.
+func TestBridgeComplaintMeasuresGroup(t *testing.T) {
+	defer func(d time.Duration) { vpnBridgeWait = d }(vpnBridgeWait)
+	vpnBridgeWait = 50 * time.Millisecond
+	c, _, _ := newFixBCore("")
+	sb := &clashSb{res: map[string]int{"a": 120}}
+	c.vsb = sb
+	c.tun.vpnState = "ok"
+	c.tun.bridgeComplaint(context.Background())
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !c.tun.bridgeBusy.CompareAndSwap(false, false) {
+	}
+	if !strings.Contains(sb.path, "/group/vpn-out/delay") {
+		t.Fatalf("замер группы не запущен: path=%q", sb.path)
+	}
+}

@@ -454,6 +454,7 @@ func (f *Forwarder) startInternalSocks() {
 			if err != nil {
 				return
 			}
+			f.demand()
 			if !f.acquireSem() {
 				_ = conn.Close()
 				continue
@@ -565,6 +566,7 @@ func (f *Forwarder) startLanProxy() {
 			if err != nil {
 				return
 			}
+			f.demand()
 			if !f.acquireSem() {
 				_ = conn.Close()
 				continue
@@ -650,6 +652,7 @@ func (f *Forwarder) serveForwardConn(entry *listenerEntry, toHost string, toPort
 		if err != nil {
 			return
 		}
+		f.demand()
 
 		if !f.acquireSem() {
 			_ = conn.Close()
@@ -922,4 +925,14 @@ func (c *trackedConn) CloseWrite() error {
 		return cw.CloseWrite()
 	}
 	return c.Close()
+}
+
+// demand — событие «спрос»: обращение к локальному входу при неработающем канале будит его (без цикла зависимостей — по интерфейсу).
+func (f *Forwarder) demand() {
+	if f.ch.State().State == "up" {
+		return
+	}
+	if d, ok := f.ch.(interface{ Demand() }); ok {
+		d.Demand()
+	}
 }

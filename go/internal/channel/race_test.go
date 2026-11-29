@@ -406,3 +406,29 @@ func TestRaceCancel(t *testing.T) {
 		t.Fatalf("err=%v за %v", err, time.Since(t0))
 	}
 }
+
+// Событие «спрос» при down: одна попытка на пачку запросов (debounce B), при up — игнор.
+func TestDemandWhenDownSingleWake(t *testing.T) {
+	good := newSigner(t)
+	sb := &raceSB{paddr: map[string]string{}}
+	c := newRaceChan(t, sb, good)
+	c.mu.Lock()
+	c.started = true
+	c.st.State = "down"
+	c.mu.Unlock()
+	c.Demand()
+	c.Demand()
+	c.Demand()
+	if len(c.demand) != 1 {
+		t.Fatalf("ожидалась одна попытка, в очереди %d", len(c.demand))
+	}
+	<-c.demand
+	c.mu.Lock()
+	c.st.State = "up"
+	c.demandAt = time.Time{}
+	c.mu.Unlock()
+	c.Demand()
+	if len(c.demand) != 0 {
+		t.Fatal("при up спрос игнорируется")
+	}
+}

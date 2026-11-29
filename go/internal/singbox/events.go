@@ -61,7 +61,7 @@ func (t *tap) Write(p []byte) (int, error) {
 
 // outWriters — вывод процесса: в журнал (как раньше) и, для канального sing-box, в читатель событий.
 func (s *box) outWriters() (io.Writer, io.Writer) {
-	if s.isVPN() || s.o.OnEvent == nil {
+	if s.o.OnEvent == nil {
 		return nil, nil
 	}
 	mk := func() io.Writer {

@@ -70,6 +70,8 @@ type chn struct {
 	done     chan struct{}
 	started  bool
 	kick     chan struct{} // ForcePath: drop the current ssh
+	demand   chan struct{} // Demand: входящий запрос к локальному входу при down — одна попытка
+	demandAt time.Time     // debounce B
 	netWake  chan struct{} // NetChanged: будит только паузу между кругами; живую сессию не рвёт (иначе устаревший сигнал обрывает up)
 	rcur     int
 	handover chan struct{} // запрос «поднять новую сессию, затем закрыть старую»
@@ -122,7 +124,7 @@ func New(cfg *api.Config, sb api.Singbox, agent api.AgentHost, log api.Logger, t
 		return nil, err
 	}
 	c := &chn{cfg: cfg, sb: sb, agent: agent, log: log.With("channel"), tr: tr, o: o, sv: sv, signr: signer, hkey: hk,
-		subs: map[int]chan api.ChannelState{}, kick: make(chan struct{}, 1), netWake: make(chan struct{}, 1),
+		subs: map[int]chan api.ChannelState{}, kick: make(chan struct{}, 1), demand: make(chan struct{}, 1), netWake: make(chan struct{}, 1),
 		handover: make(chan struct{}, 1), ulEvent: make(chan struct{}, 1), sbEvent: make(chan struct{}, 1)}
 	c.st = api.ChannelState{State: "waiting", Since: time.Now()}
 	c.log.Secret(agent.Token())
@@ -348,6 +350,10 @@ func (c *chn) loop(ctx context.Context) {
 		reason = fmt.Sprintf("ошибка: %d кругов неудач подряд, жду события (смена сети/повтор): %s", fails, reason)
 		c.set("down", path, reason, false)
 		c.log.Error("channel-error", "fails", fails, "why", reason)
+		select { // сбросить устаревший спрос: нужен только пришедший во время ожидания
+		case <-c.demand:
+		default:
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -355,6 +361,8 @@ func (c *chn) loop(ctx context.Context) {
 			c.log.Info("pause-end", "by", "net-wake")
 		case <-c.kick:
 			c.log.Info("pause-end", "by", "kick")
+		case <-c.demand:
+			c.log.Info("pause-end", "by", "demand")
 		}
 		fails = 0
 	}
@@ -1114,4 +1122,23 @@ func (c *chn) takePending() string {
 	p := c.pendingPick
 	c.pendingPick = ""
 	return p
+}
+
+// demandDebounce — debounce B: пачка запросов к локальным входам даёт одну попытку.
+const demandDebounce = time.Second
+
+// Demand — событие «спрос»: кто-то обратился к локальному входу канала (forward, socks/mixed, Happier-порт), а канал не up.
+// В состоянии down/ошибка будит ожидание после лимита неудач — одна попытка на пачку запросов. Не блокирует.
+func (c *chn) Demand() {
+	c.mu.Lock()
+	if c.st.State == "up" || !c.started || time.Since(c.demandAt) < demandDebounce {
+		c.mu.Unlock()
+		return
+	}
+	c.demandAt = time.Now()
+	c.mu.Unlock()
+	select {
+	case c.demand <- struct{}{}:
+	default:
+	}
 }
