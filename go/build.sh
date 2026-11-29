@@ -60,8 +60,9 @@ build() {
   work=$(mktemp -d "$PWD/.tmp/build.XXXXXX")
   resource=''
   embed=internal/singbox/embedded/sing-box.bin
+  geoembed=internal/singbox/embedded/geoip-ru.srs
   cleanup() {
-    rm -f -- "$embed" "$embed.tmp"
+    rm -f -- "$embed" "$embed.tmp" "$geoembed" "$geoembed.tmp"
     [[ -z $resource ]] || rm -f -- "$resource"
     rm -rf -- "$work"
   }
@@ -81,12 +82,15 @@ build() {
       resource="cmd/remoteagents/rsrc_windows_$arch.syso"
       cp -- "$work/rsrc_windows_$arch.syso" "$resource"
     fi
-    tags=''
+    # Список адресов РФ (geoip-ru.srs) вшивается всегда: без него VPN auto не пускает РФ напрямую. Нет файла/сети — ошибка сборки.
+    python3 -I tools/embed-geoip.py third_party/geoip.lock.json "$geoembed" "$PWD/.tmp/singbox-cache" ||
+      fail 'geoip-ru.srs не получен: нужен доступ к сети или кэш .tmp/singbox-cache'
+    tags=geoip_embed
     if [[ $embed_singbox == 1 ]]; then
       # Each exe carries only its own pinned, sha256-verified sing-box.
       python3 -I tools/embed-singbox.py third_party/singbox.lock.json "$os" "$arch" \
         "$embed" "$PWD/.tmp/singbox-cache"
-      tags=singbox_embed
+      tags+=",singbox_embed"
     fi
     printf 'Building %s (%s)\n' "$target" "$version"
     # Windows: GUI-подсистема (-H windowsgui) — ни сторож, ни ядро не открывают окно консоли.

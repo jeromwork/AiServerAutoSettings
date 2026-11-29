@@ -25,4 +25,4 @@ VPN — второй экземпляр sing-box: копия `RemoteAgents-VPN.e
 4. Fail-open: убить мост/выдернуть сеть при VPN up -> `vpn.fail`, затем `vpn.failopen`, адаптер -vpn исчезает, канал живёт.
 5. Выход из программы и убийство ядра (taskkill): адаптеры/маршруты исчезли (`Get-NetAdapter ra3-*` пусто), при следующем старте cleanup чистый.
 Откат: `/vpn off` (агент), убрать `vpn`/`lan` из конфига, либо запуск с `--safe`; аварийно — `leftovers.ps1`.
-Не сделано: загрузка geoip-ru.srs (файл кладётся в state вручную/установщиком).
+Список адресов РФ (`geoip-ru.srs`): build.sh всегда вшивает его в exe (`tools/embed-geoip.py`, URL и sha256 — `third_party/geoip.lock.json`, тег `geoip_embed`; нет сети/кэша — сборка падает). При старте ядра файл атомарно пишется в `State/geoip-ru.srs`, если его нет или sha отличается. Если при `mode auto` с включённым geoip файла всё же нет — журнал `vpn.geoip.missing` и тревога `geoip-missing` (warn, «РФ напрямую не работает: нет списка адресов»); снимается, когда файл появился.

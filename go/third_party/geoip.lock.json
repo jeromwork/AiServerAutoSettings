@@ -1,0 +1,5 @@
+{
+  "comment": "Список российских адресов для VPN (rule_set geoip-ru). Закреплён по коммиту ветки rule-set; обновить = новый коммит + sha256.",
+  "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/66c864fcfe1535549e0658569cb514dbd35756ba/geoip-ru.srs",
+  "sha256": "55869c680cf6489991cbfdf62c2f5da77ea85bf571babddb6cd9c4941d84cbfa"
+}

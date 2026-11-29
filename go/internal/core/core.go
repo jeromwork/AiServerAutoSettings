@@ -456,6 +456,7 @@ func (c *core) startNetwork(ctx context.Context) {
 				}
 				return c.tun.excluded()
 			},
+			OnGeoIP:   c.geoipAlert,
 			VPNBlock:  func() bool { return c.tun != nil && c.tun.blocked.Load() },
 			DNSDirect: func() bool { return c.tun != nil && c.tun.dnsDirect.Load() },
 			VPNSplit: func() int {

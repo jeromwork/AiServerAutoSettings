@@ -33,6 +33,7 @@ type Options struct {
 	LANSocks           func() string
 	RawConfig          string
 	OnTunCrash         func(api.Effective) // sing-box с TUN упал (откат без TUN уже запущен)
+	OnGeoIP            func(missing bool)  // VPN auto: список РФ (geoip-ru.srs) нужен, но файла нет (true) / он на месте (false); nil — нет
 	OnPortError        func(msg string)    // событие: нет свободного локального порта (msg) / порт получен (""); канал, не VPN; nil — нет
 	OnReady            func(why string)    // событие: бинарь получен ("binary") / процесс стал Ready ("ready"); не блокирует; nil — нет
 	OnEvent            func(kind string)   // события из журнала канального sing-box (EvNetworkChanged, EvOutboundError)
@@ -47,6 +48,8 @@ type Options struct {
 }
 
 type box struct {
+	geoKnown       bool
+	geoMissing     bool // список РФ нужен, но файла нет (для журнала при смене)
 	pmu            sync.Mutex
 	procs          map[api.Process]struct{} // живые процессы (счётчик, уборка забытых)
 	mu             sync.Mutex
@@ -233,6 +236,7 @@ func (s *box) Status() map[string]any {
 func (s *box) Start(ctx context.Context) error {
 	ctx, deadline := context.WithTimeout(ctx, 150*time.Second)
 	defer deadline()
+	s.ensureGeoIP() // до первого рендера VPN
 	if err := s.lockState(ctx); err != nil {
 		return fmt.Errorf("singbox: start: %w", err)
 	}
@@ -322,6 +326,10 @@ func (s *box) render(e api.Effective) ([]byte, error) {
 		rc.LANSocks = s.o.LANSocks()
 	}
 	if s.isVPN() {
+		if vpnGeoIP(rc.Cfg.VPN.Direct.GeoIP) {
+			st, err := os.Stat(rc.GeoIPPath)
+			s.noteGeoIP(err != nil || !st.Mode().IsRegular())
+		}
 		return RenderVPN(rc)
 	}
 	rc.OnPaths = s.noteMissedPaths

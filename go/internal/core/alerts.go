@@ -29,6 +29,7 @@ const (
 	AlertUpdateFailed   = "update-failed"     // обновление не выполнено
 	AlertUpdateRollback = "update-rolledback" // новая версия не заработала, возвращена прежняя
 	AlertLanError       = "lan-error"         // TUN ЛВС не поднялся
+	AlertGeoIPMissing   = "geoip-missing"     // VPN auto: нет списка адресов РФ
 	// AlertFault (fault.go) — включена имитация отказа
 )
 
@@ -335,5 +336,14 @@ func (c *core) alertsObserve(kind string, data any) {
 				c.alertClear(AlertUpdateRollback)
 			}
 		}
+	}
+}
+
+// geoipAlert — тревога «нет списка адресов РФ» (событие от рендера VPN, не опрос).
+func (c *core) geoipAlert(missing bool) {
+	if missing {
+		c.alertSet(AlertGeoIPMissing, AlertWarn, "РФ напрямую не работает: нет списка адресов")
+	} else {
+		c.alertClear(AlertGeoIPMissing)
 	}
 }
