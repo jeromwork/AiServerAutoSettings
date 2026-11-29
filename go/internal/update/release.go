@@ -291,6 +291,8 @@ func (u *updater) Fetch(ctx context.Context, r api.Release) (string, error) {
 	return "", last
 }
 
+const progressEvery = 500 * time.Millisecond
+
 func mib(n int64) string { return fmt.Sprintf("%.1f МиБ", float64(n)/(1<<20)) }
 
 // progressReader сообщает о ходе скачивания по мере чтения: каждые 10% (или каждые 2 МиБ, если размер неизвестен).
@@ -300,11 +302,18 @@ type progressReader struct {
 	total int64
 	n     int64
 	mark  int64
+	last  time.Time // время последней отправки байтов (не чаще 2 раз/с)
 }
 
 func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	p.n += int64(n)
+	if n > 0 || err == io.EOF {
+		if now := time.Now(); err == io.EOF || now.Sub(p.last) >= progressEvery {
+			p.last = now
+			stepBytes(p.ctx, p.n, p.total)
+		}
+	}
 	if p.total > 0 {
 		if pct := p.n * 10 / p.total; pct > p.mark {
 			p.mark = pct

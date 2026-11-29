@@ -143,6 +143,7 @@ func (c *core) updateNow(ctx context.Context, manual bool) (err error) {
 	}
 	if manual {
 		ctx = update.WithProgress(ctx, c.publishUpdate) // шаги проверки/скачивания/установки — в журнал страницы
+		ctx = update.WithBytes(ctx, c.publishUpdateBytes)
 	}
 	r, err := c.UpdateCheck(ctx)
 	if err != nil {

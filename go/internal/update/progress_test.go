@@ -69,3 +69,47 @@ func TestProgressStepsOnFetch(t *testing.T) {
 		}
 	}
 }
+
+func TestBytesProgressOnFetch(t *testing.T) {
+	r := newRelease(t)
+	u, _ := r.updater(t, t.TempDir())
+	var mu sync.Mutex
+	var n int
+	var lastDone, lastTotal int64
+	ctx := WithBytes(context.Background(), func(done, total int64) {
+		mu.Lock()
+		n++
+		lastDone, lastTotal = done, total
+		mu.Unlock()
+	})
+	rel, err := u.Check(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.Fetch(ctx, *rel); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if n == 0 || lastDone == 0 {
+		t.Fatalf("нет событий в байтах: n=%d done=%d", n, lastDone)
+	}
+	if lastTotal > 0 && lastDone != lastTotal {
+		t.Fatalf("последнее событие должно быть полным: %d из %d", lastDone, lastTotal)
+	}
+}
+
+func TestProgressReaderThrottle(t *testing.T) {
+	var n int
+	ctx := WithBytes(context.Background(), func(_, _ int64) { n++ })
+	pr := &progressReader{r: strings.NewReader(strings.Repeat("x", 100000)), ctx: ctx, total: 100000}
+	buf := make([]byte, 100)
+	for {
+		if _, err := pr.Read(buf); err != nil {
+			break
+		}
+	}
+	if n < 2 || n > 6 { // быстрый поток: первое чтение, возможно пара по 500 мс, и конец
+		t.Fatalf("событий %d, ждали 2..6 (не на каждое чтение)", n)
+	}
+}

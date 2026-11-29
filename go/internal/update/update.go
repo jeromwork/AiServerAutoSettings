@@ -65,6 +65,20 @@ func WithProgress(ctx context.Context, fn func(stage, text string)) context.Cont
 	return context.WithValue(ctx, progressKey{}, fn)
 }
 
+type bytesKey struct{}
+
+// WithBytes: ход скачивания в байтах (done из total; total 0 — размер неизвестен). Вызывается по мере поступления данных,
+// не чаще ~2 раз в секунду, и один раз в конце.
+func WithBytes(ctx context.Context, fn func(done, total int64)) context.Context {
+	return context.WithValue(ctx, bytesKey{}, fn)
+}
+
+func stepBytes(ctx context.Context, done, total int64) {
+	if fn, ok := ctx.Value(bytesKey{}).(func(done, total int64)); ok && fn != nil {
+		fn(done, total)
+	}
+}
+
 func step(ctx context.Context, stage, text string) {
 	if fn, ok := ctx.Value(progressKey{}).(func(stage, text string)); ok && fn != nil {
 		fn(stage, text)

@@ -3,6 +3,7 @@ package core
 import (
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -327,7 +328,7 @@ func (c *core) alertsObserve(kind string, data any) {
 		text, _ := m["text"].(string)
 		switch st {
 		case "error":
-			c.alertSet(AlertUpdateFailed, AlertWarn, "Обновление: "+text)
+			c.alertSet(AlertUpdateFailed, AlertWarn, updateFailText(text))
 		case "rolledback":
 			c.alertSet(AlertUpdateRollback, AlertWarn, text)
 		case "ready", "uptodate", "checking", "downloading", "verifying", "restarting":
@@ -337,4 +338,19 @@ func (c *core) alertsObserve(kind string, data any) {
 			}
 		}
 	}
+}
+
+// updateFailText — текст тревоги «обновление не удалось»: причина и что делать.
+func updateFailText(reason string) string {
+	reason = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reason), "Обновление не выполнено:"))
+	reason = strings.TrimRight(reason, ". ")
+	low := strings.ToLower(reason)
+	hint := "повторите позже кнопкой «Обновить» на странице; если не помогает — сообщите администратору"
+	switch {
+	case strings.Contains(low, "dns") || strings.Contains(low, "нет ответа") || strings.Contains(low, "соединение") || strings.Contains(low, "timeout"):
+		hint = "проверьте интернет и VPN, затем нажмите «Обновить» на странице"
+	case strings.Contains(low, "подпис") || strings.Contains(low, "контрольн"):
+		hint = "не запускайте этот файл, сообщите администратору"
+	}
+	return "Не удалось обновить: " + reason + ". Что сделать: " + hint + "."
 }

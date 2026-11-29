@@ -147,6 +147,23 @@ func (c *core) publishApply(stage, text string) {
 // uptodate | rolledback | error.
 func (c *core) publishUpdate(stage, text string) {
 	m := map[string]any{"stage": stage, "text": text, "at": time.Now().Format("15:04:05")}
+	if stage == "error" {
+		m["error"] = text // для человека; страница и тревога берут отсюда
+	}
+	c.ev.mu.Lock()
+	c.ev.update = m
+	c.ev.mu.Unlock()
+	c.publish("update", m)
+}
+
+// publishUpdateBytes — ход скачивания: done/total в байтах (total 0 — размер неизвестен). Вызывается по мере поступления данных.
+func (c *core) publishUpdateBytes(done, total int64) {
+	m := map[string]any{"stage": "downloading", "done": done, "total": total, "at": time.Now().Format("15:04:05")}
+	if total > 0 {
+		m["text"] = fmt.Sprintf("Скачано %d%%", done*100/total)
+	} else {
+		m["text"] = fmt.Sprintf("Скачано %.1f МиБ", float64(done)/(1<<20))
+	}
 	c.ev.mu.Lock()
 	c.ev.update = m
 	c.ev.mu.Unlock()
