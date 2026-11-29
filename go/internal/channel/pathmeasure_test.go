@@ -76,3 +76,23 @@ func TestSetRankWinnerFirstOnlyPassed(t *testing.T) {
 		t.Fatalf("победитель первым, без упавших: %s", got)
 	}
 }
+
+// Замер под живой сессией: текущий путь fail, другой ok — handover не запрошен, ранги обновлены.
+func TestRemeasureLiveNoHandover(t *testing.T) {
+	sb := &selectorSB{names: []string{"a", "b"}, now: "a", addr: map[string]string{}}
+	c := &chn{sb: sb, log: &fake.Logger{}, handover: make(chan struct{}, 1),
+		measureFn: func([]string) map[string]int { return map[string]int{"b": 60} }}
+	c.st.State, c.st.Path = "up", "a"
+	c.remeasureLiveRun()
+	select {
+	case <-c.handover:
+		t.Fatal("handover при живой сессии")
+	default:
+	}
+	if c.pendingPick != "" {
+		t.Fatal("pendingPick", c.pendingPick)
+	}
+	if r := c.PathRank(); len(r) != 1 || r[0] != "b" {
+		t.Fatal("ранги не обновлены", r)
+	}
+}

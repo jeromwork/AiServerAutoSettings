@@ -124,33 +124,27 @@ func (c *chn) selectBest(cur string) string {
 	return pick
 }
 
-// remeasureLive — событие под живой сессией (смена сети/чужого VPN): замер в фоне; если есть заметно лучший путь —
-// запрос handover (новая сессия поднимается до закрытия старой). Не опрос: вызывается только из события.
+// remeasureLive — событие под живой сессией (смена сети/чужого VPN): замер в фоне только обновляет ранги
+// (setRank) для будущих кругов. Живую сессию НЕ переключаем: замер текущего пути во время смены подложки
+// ложно fail. Переключение живого пути — только по verifier (session-dead), keepalive-loss, path-unstable.
+// Не опрос: вызывается только из события.
 func (c *chn) remeasureLive() {
 	if c.sb == nil || c.o.Mode.NoSingbox {
 		return
 	}
-	go func() {
-		c.mu.Lock()
-		pinned := time.Now().Before(c.pinned)
-		cur, up := c.st.Path, c.st.State == "up"
-		c.mu.Unlock()
-		names := c.sb.PathNames()
-		if pinned || !up || len(names) < 2 {
-			return
-		}
-		pick := c.choosePath(names, cur)
-		if pick == "" || pick == cur {
-			return
-		}
-		c.mu.Lock()
-		c.pendingPick = pick
-		c.mu.Unlock()
-		select {
-		case c.handover <- struct{}{}:
-		default:
-		}
-	}()
+	go c.remeasureLiveRun()
+}
+
+func (c *chn) remeasureLiveRun() {
+	c.mu.Lock()
+	pinned := time.Now().Before(c.pinned)
+	cur, up := c.st.Path, c.st.State == "up"
+	c.mu.Unlock()
+	names := c.sb.PathNames()
+	if pinned || !up || len(names) < 2 {
+		return
+	}
+	c.choosePath(names, cur) // пишет ранги и журнал; handover не запрашивает
 }
 
 // setRank запоминает итог замера: прошедшие пути по возрастанию задержки, выбранный — первым.
