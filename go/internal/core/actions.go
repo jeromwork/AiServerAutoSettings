@@ -156,6 +156,7 @@ func (c *core) updateNow(ctx context.Context, manual bool) (err error) {
 	c.publishUpdate("available", "Найдена версия "+r.Version+" (у вас "+c.f.Version+").")
 	cand, err := c.upd.Fetch(ctx, *r)
 	if err != nil {
+		c.log.Error("update-fetch-failed", "version", r.Version, "err", err.Error()) // публикация «error» ниже (defer) ставит тревогу update-failed
 		return err
 	}
 	c.publishUpdate("verifying", "Проверяю кандидата: запуск и чтение текущего конфига...")

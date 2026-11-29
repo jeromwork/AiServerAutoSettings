@@ -221,6 +221,7 @@ func (c *core) watchNet(ctx context.Context) {
 	for range debounce(ctx, resilientWatch(ctx, c.log, platform.WatchNet, netWatchMaxClosed), netDebounce) {
 		go c.checkSysProxy(ctx, "net-changed") // macOS: прокси без своего события — по смене сети; на Windows дубль гасится сравнением
 		rebuilt := n.onChange(ctx)
+		c.retryUpdate()
 		fc := n.foreignChanged()
 		switch {
 		case c.tun == nil:
@@ -269,6 +270,7 @@ func (c *core) watchPower(ctx context.Context) {
 			if p, ok := ch.(interface{ Resume() }); ok {
 				p.Resume()
 			}
+			c.retryUpdate()
 		}
 	}
 }

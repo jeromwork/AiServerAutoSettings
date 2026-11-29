@@ -87,8 +87,17 @@ func (u *updater) getVia(ctx context.Context, src *source, address string, from 
 	} else if strings.HasPrefix(u.o.BaseURL, "https:") && parsed.Scheme != "https" {
 		return nil, fail("url", "HTTPS required")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	// Дедлайн простоя (не общий таймаут): нет ни одного байта idle — запрос обрывается, большой файл на медленной сети идёт.
+	idle := orDur(u.o.IdleTimeout, 30*time.Second)
+	rctx, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(idle, func() { cancel(errIdle) }) // timer-ok: дедлайн простоя запроса
+	idleErr := func() error {
+		return fail("http", fmt.Sprintf("нет данных от %s в течение %.0f с", parsed.Host, idle.Seconds()))
+	}
+	req, err := http.NewRequestWithContext(rctx, http.MethodGet, address, nil)
 	if err != nil {
+		timer.Stop()
+		cancel(nil)
 		return nil, fail("http", "cannot create request")
 	}
 	req.Header.Set("User-Agent", "remoteagents-v3")
@@ -100,21 +109,63 @@ func (u *updater) getVia(ctx context.Context, src *source, address string, from 
 	}
 	resp, err := src.client.Do(req)
 	if err != nil {
+		timer.Stop()
+		idled := errors.Is(context.Cause(rctx), errIdle)
+		cancel(nil)
+		if idled {
+			return nil, unavailable(src, idleErr())
+		}
 		return nil, unavailable(src, fail("http", netErr(parsed.Host, err)))
 	}
+	release := func() { timer.Stop(); cancel(nil) }
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		_ = resp.Body.Close()
+		release()
 		return nil, errRangeNotSatisfiable
 	}
 	if resp.StatusCode != http.StatusOK && !(from > 0 && resp.StatusCode == http.StatusPartialContent) {
 		_ = resp.Body.Close()
+		release()
 		return nil, unavailable(src, fail("http", fmt.Sprintf("%s ответил статусом %d", parsed.Host, resp.StatusCode)))
 	}
 	if src.name == srcServer && strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/html") {
 		_ = resp.Body.Close() // старый сервер на неизвестный путь отдаёт страницу, а не 404
+		release()
 		return nil, unavailable(src, fail("http", parsed.Host+" вернул страницу вместо файла"))
 	}
+	timer.Stop() // дальше таймер ведёт idleBody: он идёт только пока ждём байты
+	resp.Body = &idleBody{rc: resp.Body, timer: timer, idle: idle, cancel: cancel, rctx: rctx, err: idleErr}
 	return resp, nil
+}
+
+// errIdle — причина отмены запроса дедлайном простоя.
+var errIdle = errors.New("update: idle timeout")
+
+// idleBody: тело ответа с дедлайном простоя — таймер взводится на время ожидания байтов каждого Read.
+type idleBody struct {
+	rc     io.ReadCloser
+	timer  *time.Timer
+	idle   time.Duration
+	cancel context.CancelCauseFunc
+	rctx   context.Context
+	err    func() error
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	b.timer.Reset(b.idle)
+	n, err := b.rc.Read(p)
+	b.timer.Stop()
+	if err != nil && err != io.EOF && errors.Is(context.Cause(b.rctx), errIdle) {
+		err = b.err()
+	}
+	return n, err
+}
+
+func (b *idleBody) Close() error {
+	b.timer.Stop()
+	err := b.rc.Close()
+	b.cancel(nil)
+	return err
 }
 
 // errSourceUnavailable — наш сервер не ответил/нет файла/вернул страницу: переход на GitHub без ошибки в errors.log.

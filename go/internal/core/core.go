@@ -100,7 +100,9 @@ type core struct {
 	upOnce     atomic.Bool
 	errMu      sync.Mutex
 	lastErr    string
-	updCheckAt atomic.Int64
+	updCheckAt atomic.Int64 // время последней УСПЕШНОЙ проверки (окно updateCheckGap действует только после неё)
+	updRetry   atomic.Bool  // последняя проверка/скачивание не удались: повтор по событию (channel up, смена сети, пробуждение) без окна
+	updRunning atomic.Bool  // проверка/установка уже идёт
 	trialTimer *time.Timer // срок пробного окна изменения vpn на ходу; под opMu
 	opMu       sync.Mutex  // UpdateNow, ConfigApply и прочие записи — одна за раз (+ LockOp между процессами)
 
@@ -807,43 +809,66 @@ func (c *core) logHealth() {
 		"fds", openFDs(), "logDrops", c.log.Drops())
 }
 
-// checkUpdateAvailable: проверка по событию «канал up» или уведомлению сервера о выпуске (force — мимо интервала);
-// новая не-bad версия ставится сама (dev-сборка — только событие «available»).
+// checkUpdateAvailable: проверка по событию «канал up», смене сети, пробуждению или уведомлению сервера о выпуске
+// (force — мимо окна); новая не-bad версия ставится сама (dev-сборка — только событие «available»).
+// Окно updateCheckGap действует лишь после успешной проверки; неудача (проверка или скачивание) ставит updRetry —
+// следующее событие повторит без окна.
 func (c *core) checkUpdateAvailable(ctx context.Context, force bool) {
 	if c.upd == nil || ctx.Err() != nil || (c.cfg != nil && !c.cfg.Update.Auto) {
 		return
 	}
-	now := time.Now().UnixNano()
-	last := c.updCheckAt.Load()
-	if !force && last != 0 && now-last < int64(updateCheckGap) {
+	if !force && !c.updRetry.Load() {
+		if last := c.updCheckAt.Load(); last != 0 && time.Now().UnixNano()-last < int64(updateCheckGap) {
+			return
+		}
+	}
+	if !c.updRunning.CompareAndSwap(false, true) {
 		return
 	}
-	if !c.updCheckAt.CompareAndSwap(last, now) {
-		return
+	defer c.updRunning.Store(false)
+	failed := func(what string, err error) {
+		c.updRetry.Store(true)
+		c.updCheckAt.Store(0)
+		c.log.Warn("core: "+what, "err", err.Error())
 	}
-	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second) // timer-ok: дедлайн одной проверки
 	defer cancel()
 	r, err := c.UpdateCheck(cctx)
 	if err != nil {
-		c.updCheckAt.CompareAndSwap(now, last) // неудача не расходует интервал: следующий «канал up» повторит
-		c.log.Warn("core: update-check", "err", err.Error())
+		failed("update-check", err)
 		return
 	}
 	if r == nil {
+		c.updRetry.Store(false)
+		c.updCheckAt.Store(time.Now().UnixNano())
 		return
 	}
 	if supervise.ReadInfo(c.p).Bad == r.Version {
+		c.updRetry.Store(false)
+		c.updCheckAt.Store(time.Now().UnixNano())
 		c.log.Info("core: update-available-skip-bad", "version", r.Version)
 		return
 	}
 	c.log.Info("core: update-available", "version", r.Version)
 	if !c.isDevBuild() {
 		if err := c.updateNow(ctx, false); err != nil {
-			c.log.Warn("core: auto-update", "err", err.Error())
+			failed("auto-update", err)
+			return
 		}
+		c.updRetry.Store(false)
+		c.updCheckAt.Store(time.Now().UnixNano())
 		return
 	}
+	c.updRetry.Store(false)
+	c.updCheckAt.Store(time.Now().UnixNano())
 	c.publishUpdate("available", "Доступна версия "+r.Version+" (установлена "+c.f.Version+"). Нажмите «Обновить», когда удобно.")
+}
+
+// retryUpdate: событие (смена сети, пробуждение) — если прошлая проверка/скачивание не удались, повторить сейчас.
+func (c *core) retryUpdate() {
+	if c.updRetry.Load() && c.runCtx != nil {
+		go c.checkUpdateAvailable(c.runCtx, false)
+	}
 }
 
 // isDevBuild: сборка без номера выпуска (build 0) или с git-суффиксом/dirty — автообновление отключено.

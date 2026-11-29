@@ -38,6 +38,8 @@ type Options struct {
 	BaseURL       string
 	// Таймауты сети (0 = по умолчанию): соединение (с DNS), TLS, ответ сервера, общий срок проверки.
 	DialTimeout, TLSTimeout, HeaderTimeout, CheckTimeout time.Duration
+	// IdleTimeout — сколько ждать байтов тела при скачивании (0 = 30 с); общего срока на скачивание нет.
+	IdleTimeout time.Duration
 	// Server — копия выпуска на нашем сервере, доступная через канал; пробуется раньше GitHub (nil — только GitHub).
 	Server *ServerSource
 }
