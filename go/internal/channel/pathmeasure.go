@@ -79,15 +79,14 @@ func pickByMeasure(names []string, ms map[string]int, bad func(string) bool, cur
 	return best, true
 }
 
-func (c *chn) isBad(n string, now time.Time) bool {
+func (c *chn) isBad(n string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return now.Before(c.badUntil[n])
+	return c.bad[n]
 }
 
 // choosePath замеряет пути и выбирает; cur — путь живой сессии ("" — сессии нет). Пишет в журнал.
 func (c *chn) choosePath(names []string, cur string) string {
-	now := time.Now()
 	ms := c.measurePaths(names)
 	var parts []string
 	for _, n := range names {
@@ -97,10 +96,10 @@ func (c *chn) choosePath(names []string, cur string) string {
 			parts = append(parts, n+"=fail")
 		}
 	}
-	pick, ok := pickByMeasure(names, ms, func(n string) bool { return c.isBad(n, now) }, cur)
+	pick, ok := pickByMeasure(names, ms, c.isBad, cur)
 	why := ""
 	if !ok {
-		pick, why = c.firstGood(names, now), " (замер не удался, порядок по рангу)"
+		pick, why = c.firstGood(names), " (замер не удался, порядок по рангу)"
 	}
 	c.setRank(names, ms, pick)
 	c.log.Info("path-measure", "msg", "замер путей: "+strings.Join(parts, " ")+", выбран "+pick+why)
@@ -113,7 +112,7 @@ func (c *chn) selectBest(cur string) string {
 		return ""
 	}
 	c.mu.Lock()
-	pinned := time.Now().Before(c.pinned)
+	pinned := c.pinned
 	c.mu.Unlock()
 	names := c.sb.PathNames()
 	if pinned || len(names) == 0 {
@@ -137,7 +136,7 @@ func (c *chn) remeasureLive() {
 
 func (c *chn) remeasureLiveRun() {
 	c.mu.Lock()
-	pinned := time.Now().Before(c.pinned)
+	pinned := c.pinned
 	cur, up := c.st.Path, c.st.State == "up"
 	c.mu.Unlock()
 	names := c.sb.PathNames()

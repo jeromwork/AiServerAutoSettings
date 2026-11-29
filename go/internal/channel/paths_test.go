@@ -281,29 +281,33 @@ func TestKeepaliveLossMarksPathBad(t *testing.T) {
 	if sb.now != "tcp" {
 		t.Fatalf("ожидался tcp, получен %s", sb.now)
 	}
-	now := time.Now()
-	if got := c.firstGood(sb.names, now); got != "tcp" {
+	if got := c.firstGood(sb.names); got != "tcp" {
 		t.Fatalf("firstGood=%s", got)
 	}
-	if got := c.firstGood(sb.names, now.Add(badPathTTL+time.Second)); got != "hy2" {
-		t.Fatalf("после срока ожидался hy2, получен %s", got)
+	time.Sleep(20 * time.Millisecond) // без событий метка держится
+	if got := c.firstGood(sb.names); got != "tcp" {
+		t.Fatalf("метка не должна забываться сама, получен %s", got)
+	}
+	c.clearBadAll()
+	if got := c.firstGood(sb.names); got != "hy2" {
+		t.Fatalf("после события ожидался hy2, получен %s", got)
 	}
 }
 
-// Две долгие, но частые потери подряд за окно — тоже нестабильность.
-func TestTwoLossesInWindowMarkBad(t *testing.T) {
+// Две долгие потери подряд (без события между ними) — нестабильность; событие обнуляет счёт.
+func TestTwoLossesInARowMarkBad(t *testing.T) {
 	c := &chn{}
-	now := time.Now()
-	if c.noteKeepaliveLoss("p", 10*time.Minute, now) {
+	if c.noteKeepaliveLoss("p", 10*time.Minute) {
 		t.Fatal("первая долгая потеря не должна метить")
 	}
-	if !c.noteKeepaliveLoss("p", 10*time.Minute, now.Add(time.Minute)) {
-		t.Fatal("вторая за окно должна метить")
+	if !c.noteKeepaliveLoss("p", 10*time.Minute) {
+		t.Fatal("вторая подряд должна метить")
 	}
 	c2 := &chn{}
-	c2.noteKeepaliveLoss("p", 10*time.Minute, now)
-	if c2.noteKeepaliveLoss("p", 10*time.Minute, now.Add(unstableWindow+time.Second)) {
-		t.Fatal("потери вне окна не считаются подряд")
+	c2.noteKeepaliveLoss("p", 10*time.Minute)
+	c2.clearBadAll()
+	if c2.noteKeepaliveLoss("p", 10*time.Minute) {
+		t.Fatal("счёт подряд должен обнуляться событием")
 	}
 }
 
