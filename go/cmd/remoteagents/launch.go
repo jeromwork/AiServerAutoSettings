@@ -80,7 +80,7 @@ func launch(ctx context.Context, args []string) (code int) {
 			}
 		})
 	}
-	mode := api.Mode{Safe: safeFlag || !hasConfig(p)}
+	mode := api.Mode{Safe: safeFlag || !hasConfig(p), AutoSafe: !safeFlag && !hasConfig(p)}
 	runArgs := []string{"--home", home, "--reset"}
 	if mode.Safe {
 		fmt.Println("Запускаю RemoteAgents (режим --safe)...")

@@ -94,7 +94,7 @@ func runSupervised(ctx context.Context, p api.Paths, mode api.Mode, args []strin
 // supervisorArgs — аргументы нового сторожа: те же, что у текущего, плюс режим.
 func supervisorArgs(mode api.Mode, args []string) []string {
 	out := append([]string{"supervise"}, args...)
-	if mode.Safe {
+	if mode.Safe && !mode.AutoSafe { // авто-safe не становится явным: новый сторож решит сам
 		out = append(out, "--safe")
 	}
 	if mode.NoTun {
