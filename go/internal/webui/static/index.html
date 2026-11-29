@@ -19,6 +19,7 @@ pre { background: #f4f4f4; padding: 8px; white-space: pre-wrap; word-break: brea
 </style>
 </head>
 <body>
+<div id="alerts" style="display:none;position:sticky;top:0;z-index:51;margin-bottom:8px"></div>
 <div id="vpn-banner" style="display:none;position:sticky;top:0;z-index:50;padding:10px 14px;margin-bottom:8px;color:#fff;font-weight:bold"><span id="vpn-banner-t"></span> <button id="vpn-banner-btn" type="button" style="display:none">Отключить и выйти напрямую</button></div>
 <h1>RemoteAgents &middot; <span id="ver">3.0</span></h1>
 <div id="pcl"></div>
@@ -481,6 +482,22 @@ function onApply(a) {
 var VPNMODE = {off: "выключен", auto: "авто", only: "только наш"};
 var VPNST = {blocked: "интернет перекрыт", off: "выключен", up: "работает", failopen: "не работает, сеть открыта напрямую", foreign: "работает другой VPN", error: "ошибка"};
 
+// Список активных тревог (core/alerts.go); тревоги VPN показывает баннер ниже (у него есть кнопка).
+function onAlerts(a) {
+  var box = document.getElementById("alerts");
+  while (box.firstChild) box.removeChild(box.firstChild);
+  var n = 0;
+  ((a && a.alerts) || []).forEach(function(x) {
+    if (x.id === "vpn-blocked" || x.id === "vpn-down" || x.id === "exit104-dead") return;
+    var d = document.createElement("div");
+    d.style.cssText = "padding:8px 14px;margin-bottom:2px;color:#fff;font-weight:bold;background:" + (x.level === "crit" ? "#b00020" : "#b26a00");
+    d.textContent = x.text || x.id;
+    box.appendChild(d);
+    n++;
+  });
+  box.style.display = n ? "" : "none";
+}
+
 function onBanner(b) {
   var el = document.getElementById("vpn-banner"), btn = document.getElementById("vpn-banner-btn");
   if (!b || !b.kind) { el.style.display = "none"; return; }
@@ -738,6 +755,7 @@ listen("pause", onPause);
 listen("update", onUpdate);
 listen("channel", onChannel);
 listen("vpn", onVPN);
+listen("alerts", onAlerts);
 listen("disk", onDisk);
 listen("sysproxy", onSysProxy);
 listen("singbox", onSingbox);

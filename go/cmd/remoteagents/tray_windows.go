@@ -38,8 +38,8 @@ type tray struct {
 
 	pause    *systray.MenuItem
 	diskItem *systray.MenuItem
-	vpnNote  core.VPNNotice // одно всплывающее сообщение на переход состояния VPN (сбой сервера)
-	disk     string         // последнее состояние Диска (для всплывающего сообщения при переходе в error)
+	alerts   []core.Alert // активные тревоги (событие alerts)
+	disk     string       // последнее состояние Диска (для всплывающего сообщения при переходе в error)
 }
 
 var theTray *tray
@@ -248,11 +248,15 @@ func (t *tray) event(kind string, data []byte) {
 		if json.Unmarshal(data, &m) == nil {
 			t.diskEvent(m.State, m.Text, m.Why)
 		}
-	case "vpn":
-		var m struct{ Banner struct{ Kind string } }
+	case "alerts":
+		var m struct {
+			Alerts []core.Alert
+			Toasts []core.Toast
+		}
 		if json.Unmarshal(data, &m) == nil {
-			if text, fire := t.vpnNote.Update(m.Banner.Kind); fire {
-				go balloon("VPN RemoteAgents", text)
+			t.update(func() { t.alerts = m.Alerts })
+			for _, ts := range m.Toasts {
+				go balloon(ts.Title, ts.Text)
 			}
 		}
 	case "pause":
@@ -269,33 +273,18 @@ func (t *tray) event(kind string, data []byte) {
 func (t *tray) update(f func()) {
 	t.mu.Lock()
 	f()
-	paused, state, path := t.paused, t.state, t.path
+	paused, state, path, alerts := t.paused, t.state, t.path, t.alerts
 	t.mu.Unlock()
 	if t.pause == nil {
 		return
 	}
-	var tip string
-	col := colGray
-	switch {
-	case paused:
-		tip = "RemoteAgents: пауза"
+	tip, name := core.TrayStatus(state, path, paused, alerts)
+	if paused {
 		t.pause.SetTitle("Продолжить")
-	default:
+	} else {
 		t.pause.SetTitle("Пауза")
-		switch state {
-		case "up":
-			tip, col = "RemoteAgents: канал подключён", colGreen
-			if path != "" {
-				tip += " (" + path + ")"
-			}
-		case "down", "error":
-			tip, col = "RemoteAgents: нет связи", colRed
-		case "":
-			tip = "RemoteAgents: ожидание ядра"
-		default:
-			tip, col = "RemoteAgents: подключение канала", colYellow
-		}
 	}
+	col := map[string]rgb{"gray": colGray, "green": colGreen, "yellow": colYellow, "red": colRed}[name]
 	systray.SetTooltip(tip)
 	systray.SetIcon(icon(col))
 }
@@ -352,7 +341,6 @@ func icon(c rgb) []byte {
 // diskEvent обновляет пункт «Диск: <состояние>» и при переходе в error показывает всплывающее сообщение.
 func (t *tray) diskEvent(state, text, why string) {
 	t.mu.Lock()
-	prev := t.disk
 	t.disk = state
 	t.mu.Unlock()
 	if t.diskItem == nil || state == "" {
@@ -364,9 +352,6 @@ func (t *tray) diskEvent(state, text, why string) {
 	}
 	t.diskItem.SetTitle(title)
 	t.diskItem.Show()
-	if state == "error" && prev != "error" {
-		go balloon("Диск RemoteAgents", title)
-	}
 }
 
 // balloon — всплывающее сообщение у значка (общая реализация в platform.Notify).

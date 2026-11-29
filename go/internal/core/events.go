@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"remoteagents/internal/api"
 	"remoteagents/internal/config"
 	"remoteagents/internal/journal"
-	"remoteagents/internal/platform"
 )
 
 // Данные для страницы (SSE) очищаются теми же правилами, что журнал: зарегистрированные секреты → ***,
@@ -98,7 +96,12 @@ type events struct {
 }
 
 func (c *core) publish(kind string, data any) {
-	c.osNotify(kind, data)
+	c.alertsObserve(kind, data)
+	c.publishRaw(kind, data)
+}
+
+// publishRaw — только страница/трей, без разбора источников тревог.
+func (c *core) publishRaw(kind string, data any) {
 	if ui := c.ui; ui != nil {
 		ui.Publish(kind, data)
 	}
@@ -204,6 +207,9 @@ func (c *core) confirmUpdate() {
 // страница при подключении к /api/events.
 func (c *core) snapshot() map[string]any {
 	out := map[string]any{"status": c.Status(), "trial": c.trialState()}
+	if c.alerts != nil {
+		out["alerts"] = map[string]any{"alerts": c.alerts.List()}
+	}
 	c.ev.mu.Lock()
 	if c.ev.apply != nil {
 		out["apply"] = c.ev.apply
@@ -268,7 +274,7 @@ func (c *core) onChannelState(st api.ChannelState) {
 	}
 	list := append([]attempt(nil), c.ev.attempts...)
 	c.ev.mu.Unlock()
-	c.publish("channel", map[string]any{"state": st.State, "path": st.Path, "reason": sanitize(st.Reason), "session": st.Session})
+	c.publish("channel", map[string]any{"state": st.State, "path": st.Path, "reason": sanitize(st.Reason), "session": st.Session, "roundEnd": st.RoundEnd})
 	c.publish("attempts", list)
 	c.publishStatus()
 	select {
@@ -361,37 +367,5 @@ func (c *core) publishStartInfo() {
 	}
 	if le != "" && !c.upOnce.Load() {
 		c.publishApply("error", le)
-	}
-}
-
-// osNotify — уведомления ОС на macOS/Linux там же, где на Windows всплывает сообщение у значка трея (tray_windows.go):
-// переход баннера VPN (сбой сервера) и Диск в состоянии error. Событие, не опрос; неблокирующее (platform.Notify).
-func (c *core) osNotify(kind string, data any) {
-	if runtime.GOOS == "windows" {
-		return
-	}
-	m, _ := data.(map[string]any)
-	switch kind {
-	case "vpn":
-		b, _ := m["banner"].(map[string]any)
-		k, _ := b["kind"].(string)
-		if text, fire := c.vpnNote.Update(k); fire {
-			platform.Notify("VPN RemoteAgents", text)
-		}
-	case "disk":
-		st, _ := m["state"].(string)
-		text, _ := m["text"].(string)
-		why, _ := m["why"].(string)
-		c.diskNoteMu.Lock()
-		prev := c.diskNote
-		c.diskNote = st
-		c.diskNoteMu.Unlock()
-		if st == "error" && prev != "error" {
-			t := "Диск: " + text
-			if why != "" {
-				t += " — " + why
-			}
-			platform.Notify("Диск RemoteAgents", t)
-		}
 	}
 }

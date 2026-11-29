@@ -33,6 +33,7 @@ type Options struct {
 	LANSocks           func() string
 	RawConfig          string
 	OnTunCrash         func(api.Effective) // sing-box с TUN упал (откат без TUN уже запущен)
+	OnPortError        func(msg string)    // событие: нет свободного локального порта (msg) / порт получен (""); канал, не VPN; nil — нет
 	OnReady            func(why string)    // событие: бинарь получен ("binary") / процесс стал Ready ("ready"); не блокирует; nil — нет
 	OnEvent            func(kind string)   // события из журнала канального sing-box (EvNetworkChanged, EvOutboundError)
 	DefaultIface       func() string       // физический внешний интерфейс сейчас ("" — не определён)
@@ -261,6 +262,12 @@ func (s *box) Start(ctx context.Context) error {
 }
 
 // notify — событие для ядра/канала (будит ожидание после лимита неудач); в отдельной горутине, чтобы не держать s.mu.
+func (s *box) portErr(msg string) {
+	if s.o.OnPortError != nil && !s.isVPN() {
+		go s.o.OnPortError(msg)
+	}
+}
+
 func (s *box) notify(why string) {
 	if s.o.OnReady != nil && !s.isVPN() {
 		go s.o.OnReady(why)
@@ -839,6 +846,7 @@ func (s *box) startWithPorts(ctx context.Context) error {
 		if bindCheck(s.rc.ChanPort) != nil || bindCheck(s.rc.ClashPort) != nil {
 			if err = s.reallocPorts(); err != nil {
 				s.gaveUp, s.gaveUpE = true, s.rc.Effective // повтор по NetChanged/Apply, не навсегда
+				s.portErr(err.Error())
 				s.log.Error("singbox.port-failed", "err", err.Error(), "reason", "нет свободного локального порта: повтор при смене сети или действии пользователя")
 				return err
 			}
@@ -850,6 +858,9 @@ func (s *box) startWithPorts(ctx context.Context) error {
 			err = s.applyHook(ctx)
 		} else {
 			err = s.apply(ctx, s.rc.Effective)
+		}
+		if err == nil {
+			s.portErr("")
 		}
 		if err == nil || !errors.Is(err, errEarlyExit) || attempt >= portRetries || ctx.Err() != nil {
 			return err

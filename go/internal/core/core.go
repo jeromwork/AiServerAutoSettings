@@ -60,20 +60,19 @@ type quitReq struct {
 }
 
 type core struct {
-	vpnNote    VPNNotice  // уведомления ОС (macOS/Linux): один раз на переход баннера VPN
-	diskNoteMu sync.Mutex // diskNote: прошлое состояние Диска для уведомления при переходе в error
-	diskNote   string
-	persistWG  sync.WaitGroup // фоновые записи режима VPN (тесты ждут завершения до очистки TempDir)
-	underMu    sync.Mutex     // underAddr: последний разрешённый адрес сервера VPN для определения нижнего адаптера
-	underAddr  string
-	underIface string // последний «нижний» адаптер, определённый по маршруту ОС к серверу VPN
-	f          Flags
-	p          api.Paths
-	log        api.Logger
-	jr         *journal.Journal
-	plat       api.Platform
-	clean      *cleanup.Cleaner
-	start      time.Time
+	alerts      *AlertSet      // активные тревоги (alerts.go)
+	alertsDirty atomic.Bool    // набор изменился без оповещения (warn): всё равно опубликовать
+	persistWG   sync.WaitGroup // фоновые записи режима VPN (тесты ждут завершения до очистки TempDir)
+	underMu     sync.Mutex     // underAddr: последний разрешённый адрес сервера VPN для определения нижнего адаптера
+	underAddr   string
+	underIface  string // последний «нижний» адаптер, определённый по маршруту ОС к серверу VPN
+	f           Flags
+	p           api.Paths
+	log         api.Logger
+	jr          *journal.Journal
+	plat        api.Platform
+	clean       *cleanup.Cleaner
+	start       time.Time
 
 	cfg *api.Config
 	gen string
@@ -165,7 +164,7 @@ func Run(ctx context.Context, f Flags) int {
 	}
 	defer unlockCore()
 
-	c := &core{f: f, p: p, log: log, jr: jr, plat: plat, start: time.Now(), quit: make(chan quitReq, 1)}
+	c := &core{f: f, p: p, log: log, jr: jr, plat: plat, start: time.Now(), quit: make(chan quitReq, 1), alerts: NewAlertSet()}
 	c.ev.kick = make(chan struct{}, 1)
 	log.Info("core: start", "version", f.Version, "pid", os.Getpid(), "safe", f.Mode.Safe, "noTun", f.Mode.NoTun,
 		"noChannel", f.Mode.NoChannel, "noSingbox", f.Mode.NoSingbox, "rollback", f.RollbackReason)
@@ -385,7 +384,8 @@ func (c *core) startNetwork(ctx context.Context) {
 	if hasChannel && !f.Mode.NoSingbox && !f.Mode.NoChannel {
 		sb, e := singbox.New(c.cfg, c.p, log, c.clean, c.pr, singbox.Options{
 			Mode: f.Mode, Instance: c.clean.Instance(),
-			OnTunCrash: func(e api.Effective) { c.tun.onTunCrash(ctx, e) },
+			OnTunCrash:  func(e api.Effective) { c.tun.onTunCrash(ctx, e) },
+			OnPortError: c.alertPort,
 			OnReady: func(why string) { // sing-box получен/Ready: канал после лимита неудач ждёт именно этого
 				if ch, ok := c.getCh().(interface{ Wake(string) }); ok {
 					ch.Wake("singbox-" + why)
