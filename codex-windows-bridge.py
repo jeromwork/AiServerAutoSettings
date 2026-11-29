@@ -97,7 +97,7 @@ def dispatch(message, path, catalog=None):
                 description += ' Requires exact projectId and hostId from windows_devices; never falls back to another node.'
             tools.append({"name": name, "description": description, "inputSchema": inputs, "annotations": {"readOnlyHint": readonly, "openWorldHint": not readonly}})
         if catalog:
-            tools.append({'name':'windows_devices','description':'List registered Windows bindings, names, live availability and discovered capabilities. Sleeping/disconnected devices are unavailable; executable discovery does not prove SDK/VPN functionality.', 'inputSchema':schema({'projectId':STR}), 'annotations':{'readOnlyHint':True}})
+            tools.append({'name':'windows_devices','description':'List all registered Windows computers (call WITHOUT projectId; a filter only moves matches first, nothing is hidden). Take an available record (usually kind=v3) and pass its projectId/hostId to the other tools. Sleeping/disconnected devices are unavailable; executable discovery does not prove SDK/VPN functionality.', 'inputSchema':schema({'projectId':STR}), 'annotations':{'readOnlyHint':True}})
         return {"tools":tools}
     if method == "tools/call":
         if catalog and params.get('name') == 'windows_devices':
@@ -106,8 +106,6 @@ def dispatch(message, path, catalog=None):
                 raise ValueError('Invalid project filter')
             devices = []
             for record in catalog_api.records(catalog, Path.home()):
-                if values.get('projectId') and record['projectId'] != values['projectId']:
-                    continue
                 row = {key:record[key] for key in ('projectId','hostId','serverWorkspace','windowsReplica')}
                 row['deviceName']=catalog_api.device_name(record.get('deviceName'),record['hostId'])
                 row['projectName']=record.get('projectName',record['projectId'])
@@ -125,7 +123,12 @@ def dispatch(message, path, catalog=None):
                     row['offlineReason'] = 'Мост не ответил за 3 секунды'
                 except Exception as error:
                     row['offlineReason'] = 'Ошибка связи с мостом: ' + type(error).__name__
+                row['kind'] = {'lab':'v3','control':'old-bridge'}.get(record['projectId'], record['projectId'])
+                if row['kind'] == 'old-bridge' and not row['available']:
+                    row['hint'] = 'старый мост; компьютер может быть подключён программой v3 — смотрите записи kind=v3'
                 devices.append(row)
+            wanted = values.get('projectId')
+            devices.sort(key=lambda row: (not row['available'], bool(wanted) and row['projectId'] != wanted, row['projectId'] != 'lab'))
             return {'content':[{'type':'text','text':json.dumps({'ok':True,'devices':devices},ensure_ascii=False)}]}
         tool = next((tool for tool in TOOLS if tool[0] == params.get("name")), None)
         if not tool:
