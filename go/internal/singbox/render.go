@@ -182,6 +182,14 @@ func toInt(v any) (int, bool) {
 		return int(t), true
 	case int:
 		return t, true
+	case int64:
+		return int(t), true
+	case json.Number: // конфиг разбирается с UseNumber (internal/config/parse.go)
+		if n, err := t.Int64(); err == nil {
+			return int(n), true
+		}
+		f, err := t.Float64()
+		return int(f), err == nil
 	case string:
 		n, err := strconv.Atoi(strings.TrimSpace(t))
 		return n, err == nil

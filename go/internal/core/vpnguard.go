@@ -392,13 +392,23 @@ func (g *tunGuard) probe(ctx context.Context) {
 		g.failLocked(ctx, why)
 		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, singbox.VPNProbeURL, nil)
-	resp, err := g.probeClient().Do(req)
-	ok := err == nil && resp.StatusCode == http.StatusNoContent
-	if resp != nil {
-		resp.Body.Close()
+	var ok bool
+	var err error
+	for try := 0; try < 3; try++ {
+		// порт входа проб читается в момент запроса у ЖИВОГО процесса; перезапуск VPN во время пробы (порты переназначаются) — не провал, а повтор
+		if !g.waitVPNReady(ctx) {
+			break
+		}
+		gen, addr := g.vpnGen()
+		ok, err = g.probeOnce(ctx)
+		if ok || ctx.Err() != nil {
+			break
+		}
+		g2, a2 := g.vpnGen()
+		if g2 == gen && a2 == addr {
+			break // процесс тот же — провал настоящий
+		}
+		g.event("vpn.probe-restart", "was", addr, "now", a2)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -427,6 +437,45 @@ func (g *tunGuard) probeProxy() *url.URL {
 		return nil
 	}
 	return &url.URL{Scheme: "http", Host: a}
+}
+
+// vpnGen — поколение процесса VPN (канал готовности меняется при каждой остановке) и адрес входа проб.
+func (g *tunGuard) vpnGen() (<-chan struct{}, string) {
+	vsb := g.c.getVpnSb()
+	if isNil(vsb) {
+		return nil, ""
+	}
+	return vsb.Ready(), vsb.ChanAddr()
+}
+
+// waitVPNReady — дождаться готовности процесса VPN (событие закрытия Ready), не дольше vpnBridgeWait. Без VPN — сразу true.
+func (g *tunGuard) waitVPNReady(ctx context.Context) bool {
+	rdy, _ := g.vpnGen()
+	if rdy == nil {
+		return true
+	}
+	t := time.NewTimer(vpnBridgeWait)
+	defer t.Stop()
+	select {
+	case <-rdy:
+		return true
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	return false
+}
+
+// probeOnce — один HTTP-запрос пробы через текущий вход vpn-probe.
+func (g *tunGuard) probeOnce(ctx context.Context) (bool, error) {
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, singbox.VPNProbeURL, nil)
+	resp, err := g.probeClient().Do(req)
+	ok := err == nil && resp.StatusCode == http.StatusNoContent
+	if resp != nil {
+		resp.Body.Close()
+	}
+	return ok, err
 }
 
 // probeClient — HTTP-клиент пробы туннеля: через вход vpn-probe, без него — обычный (проверки без запущенного VPN).

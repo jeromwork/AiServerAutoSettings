@@ -68,7 +68,7 @@ cfg = {"format": "remoteagents-2", "name": name,
                  "wsEntries": [{"name": "sslip", "host": "109-199-110-63.sslip.io", "address": ce['serverAddress'], "port": 2053,
                                 "path": "/3efaa47d01be14ab", "certificate": subprocess.run(['sudo', 'cat', '/etc/sing-box/ws-tls.crt'], capture_output=True, text=True, timeout=10).stdout}],
                  "secrets": secrets, "channel": chan},
-       "control": True, "autostart": True, "vpn": {"mode": "auto", "bridges": [], "direct": {"domains": []}},
+       "control": True, "autostart": True, "vpn": {"mode": "auto", "bridges": [], "exitIPs": EXIT_IPS, "direct": {"domains": []}},
        "lan": [{"name": "Клиника", "host": "192.168.88.244", "port": 22, "share": subnets or {
            "enabled": True, "domains": ["*.eastclinic.ru"], "subnets": []}}],
        "tun": {"enabled": True}, "happier": {"localWeb": {"enabled": True, "port": 47831, "serverPort": 47831}},
