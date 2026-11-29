@@ -28,10 +28,7 @@ const (
 const (
 	SilenceUnverifiedSec = 150 // больше испытательного срока ядра (120 с): сторож не должен опередить решение probation
 	SilenceVerifiedSec   = 120
-	MaxFailsGood         = 3
-	MaxFailsBoot         = 3 // v3: падения embedded без lastGood до остановки
 	MaxMemRestarts       = 3
-	LongRunSec           = 600
 	MaxSlots             = 5
 	ConfigSwitchSec      = 120
 )
