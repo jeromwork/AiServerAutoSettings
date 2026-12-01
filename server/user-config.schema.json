@@ -20,6 +20,7 @@
     },
     "resources": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "integer", "minimum": 1, "maximum": 256 }, "memory": { "type": "string" }, "disk": { "type": "string" } } },
     "projects": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["git", "path"], "properties": { "git": { "type": "string" }, "path": { "type": "string", "description": "Относительно домашней папки пользователя в контейнере" } } } },
+    "disk": { "type": "object", "additionalProperties": false, "description": "Диск человека на ПК: папки, которые программа ПК подключает сразу (по умолчанию пусто; новые папки человек отправляет на сервер правой кнопкой).", "properties": { "folders": { "type": "array", "maxItems": 256, "items": { "type": "string" } } } },
     "lan": { "type": "object", "additionalProperties": false, "description": "Своя ЛВС человека; по умолчанию её нет. mode: server (VPN в его контейнере) | pc (через его ПК) | none.",
       "properties": {
         "mode": { "enum": ["server", "pc", "none"] },
