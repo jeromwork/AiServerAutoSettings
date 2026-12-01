@@ -56,6 +56,8 @@ class PackageTests(unittest.TestCase):
             s.run(['curl', '--noproxy', '*', '--output', '/tmp/key', 'https://vendor.invalid'])
             s.run(['curl', '--noproxy', '*', 'https://ip.invalid'])
             self.assertIn('SECRET_SENTINEL', seen[0][1]['http_proxy'])
+            self.assertEqual(seen[0][0][:2], ['apt-get', 'update'])
+            self.assertIn('Acquire::http::Timeout=20', seen[0][0])  # мёртвое зеркало не вешает apt
             self.assertNotIn('--noproxy', seen[1][0])
             self.assertNotIn('http_proxy', seen[2][1])
             self.assertIn('--noproxy', seen[2][0])

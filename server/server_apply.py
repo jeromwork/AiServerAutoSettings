@@ -167,6 +167,23 @@ def validate(config):
             module('host_role').from_master(config['host'], config.get('proxyOut'))
         except Exception as exc:
             raise Error('host: ' + str(exc)) from None
+    if isinstance(config.get('egress'), dict) and (config.get('serverNetwork') or {}).get('enabled'):
+        # Замок выхода должен знать реальный TUN базовой сети (по умолчанию ra-tun, а не tun0).
+        config['egress'].setdefault('tunInterface', config['serverNetwork'].get('tunName', 'ra-tun'))
+        # sing-box из нашего пакета работает от пользователя sing-box; сравнение по cgroup ломается после рестарта службы
+        # (nft хранит id cgroup на момент загрузки правила), а skuid — нет.
+        config['egress'].setdefault('singBoxUser', 'sing-box')
+    if isinstance(config.get('egress'), dict) and isinstance(config.get('host'), dict) and not (config.get('serverNetwork') or {}).get('enabled'):
+        # Отдельный sing-box роли host (root) подключается к серверам прокси сам: замок должен это пропустить.
+        allow = config['egress'].setdefault('allow', [])
+        for item in [config.get('proxyOut') or {}] + [u['proxyOut'] for u in config['host'].get('users', []) if isinstance(u.get('proxyOut'), dict)]:
+            try:
+                ipaddress.IPv4Address(item.get('server'))
+            except (ValueError, TypeError):
+                continue
+            entry = {'ip': item['server'], 'proto': 'tcp', 'port': item.get('port'), 'user': 'root'}
+            if entry['port'] and entry not in allow:
+                allow.append(entry)
     if 'egress' in config:
         try:
             module('egress_lock').validate(config['egress'], config.get('proxyOut') or {})
@@ -342,6 +359,8 @@ class System:
                     i = args.index('--noproxy')
                     del args[i:i + 2]
             if args[0] == 'apt-get':
+                # Недоступное зеркало не должно подвешивать apt на весь тайм-аут шага.
+                args = [*args[:2], '-o', 'Acquire::http::Timeout=20', '-o', 'Acquire::https::Timeout=20', '-o', 'Acquire::Retries=0', *args[2:]]
                 environment['DEBIAN_FRONTEND'] = 'noninteractive'
                 environment['NEEDRESTART_MODE'] = 'l'
             result = self.runner(args, input=input, text=True, capture_output=True, timeout=timeout, env=environment)
@@ -349,8 +368,8 @@ class System:
             if not check:
                 return subprocess.CompletedProcess(args, 127, '', '')
             raise Error('Нужная программа не установлена.') from None
-        except Exception:
-            raise Error('Не удалось выполнить команду; диагностический вывод скрыт.') from None
+        except Exception as exc:
+            raise Error('Не удалось выполнить команду (%s: %s); диагностический вывод скрыт.' % (type(exc).__name__, args[0] if args else '')) from None
         if check:
             require(result.returncode == 0, 'Команда завершилась ошибкой; диагностический вывод скрыт.')
         result.stdout = result.stdout.replace('\r', '')
@@ -677,6 +696,8 @@ class Engine:
     def inbound(self, apply):
         if apply:
             self.guard_apply()
+        elif not self.s.path('/etc/sing-box/config.json').exists():
+            return self.row('inbound', 'change', 'будет установлена защита ответов на входящие подключения (после установки sing-box и TUN)')
         ok, reason = self.inbound_check()
         return self.row('inbound', 'ready' if ok else 'change', ('уже так; ' if ok else 'будет установлена постоянная защита; ') + reason)
 
@@ -1026,7 +1047,10 @@ class Engine:
         user = self.config.get('server', {}).get('login')
         require(user and user != 'root' and re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', user), 'Укажите server.login рабочего пользователя (не root).')
         if self.s.root == Path('/'):
-            info = pwd.getpwnam(user)
+            try:
+                info = pwd.getpwnam(user)
+            except KeyError:
+                raise WillCreate('будет создан рабочий пользователь ' + user + ' (install.sh, штатный скрипт managed-user)') from None
             require(info.pw_uid != 0, 'Рабочий пользователь не должен иметь uid 0.')
             return user, info.pw_uid, Path(info.pw_dir)
         passwd = self.s.path('/etc/passwd').read_text()
@@ -1144,7 +1168,9 @@ class Engine:
     def host_part(self, apply):
         """Incus-роль внутри мастер-конфига: тот же движок, что у kind=remoteagents-host; строки host:*."""
         role = module('host_role')
-        engine = role.Engine(role.from_master(self.config['host'], self.config.get('proxyOut')), self.secrets, self.s)
+        shared = bool((self.config.get('serverNetwork') or {}).get('enabled') or self.config.get('egress'))
+        engine = role.Engine(role.from_master(self.config['host'], self.config.get('proxyOut')), self.secrets, self.s, shared=shared,
+                             tun=(self.config.get('serverNetwork') or {}).get('tunName', 'ra-tun') if shared else None)
         result = engine.run('apply' if apply else 'plan', prefix='host:')
         self.rows.extend(result['parts'])
         ok = all(r['state'] == 'ready' for r in result['parts'])
@@ -1168,6 +1194,8 @@ class Engine:
             return fn()
         except Missing as exc:
             return self.row(name, 'waiting', 'ждёт секрет «' + exc.name + '»', missing=[exc.name])
+        except WillCreate as exc:
+            return self.row(name, 'change' if self.command != 'apply' else 'error', str(exc))
         except Exception as exc:
             if isinstance(exc, (Error, base.Error, lan.Error, lan_share.Error, components.Error)):
                 return self.row(name, 'error', str(exc))
@@ -1259,6 +1287,10 @@ class Engine:
         if degraded:
             result['summary'] = 'работает частично: ' + '; '.join(r['part'] + ' — ' + r['summary'] for r in degraded)
         return result
+
+
+class WillCreate(Error):
+    pass
 
 
 class Missing(Error):

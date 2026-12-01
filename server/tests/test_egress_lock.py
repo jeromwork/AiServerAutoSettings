@@ -96,6 +96,12 @@ class EgressLockTests(unittest.TestCase):
         self.assertNotIn('egressLock', [r['part'] for r in e.rows])
 
     # ---------- nftables ----------
+    def test_resolvers_allowed_for_any_process(self):
+        text = lock.nft(egress(resolvers=['9.9.9.9']))
+        self.assertIn('    ip daddr { 9.9.9.9 } udp dport 53 accept', text)
+        self.assertIn('    ip daddr { 9.9.9.9 } tcp dport 53 accept', text)
+        self.assertNotIn('9.9.9.9', lock.nft(egress()))
+
     def test_nft_enforce(self):
         text = lock.nft(egress())
         for needle in ('table inet ra_egress', 'delete table inet ra_egress', 'oifname "lo" accept', 'oifname "tun0" accept',

@@ -923,6 +923,29 @@ class InputTests(unittest.TestCase):
                 app.read_input('-', io.StringIO(text))
         app.validate(config())
 
+    def test_egress_inherits_base_network_tun(self):
+        cfg = config()
+        cfg['serverNetwork'] = {'enabled': True}
+        cfg['egress'] = {'mode': 'proxy-only', 'exitIps': ['8.8.8.8']}
+        app.validate(cfg)
+        self.assertEqual(cfg['egress']['tunInterface'], 'ra-tun')
+        self.assertEqual(cfg['egress']['singBoxUser'], 'sing-box')
+
+    def test_egress_allows_host_role_proxy_servers(self):
+        cfg = config()
+        cfg['egress'] = {'mode': 'proxy-only', 'exitIps': ['8.8.8.8']}
+        cfg['host'] = {'users': []}
+        app.validate(cfg)
+        self.assertIn({'ip': '8.8.8.8', 'proto': 'tcp', 'port': 1080, 'user': 'root'}, cfg['egress']['allow'])
+
+    def test_plan_without_worker_user_is_change_not_error(self):
+        engine = app.Engine(config(), {}, app.System('/tmp'))
+        engine.s.root = Path('/')
+        engine.command = 'plan'
+        with patch.object(app.pwd, 'getpwnam', side_effect=KeyError('x')):
+            engine.part('agent', engine.worker)
+        self.assertEqual(engine.rows[-1]['state'], 'change')
+
     def test_allowed_wrapper_resolves_symlinks_to_trusted_code(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)

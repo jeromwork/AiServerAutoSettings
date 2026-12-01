@@ -17,13 +17,17 @@ SECRETS = {'proxy-out-password-bob': 'p@ss'}
 
 class Runner:
     def __init__(self, exit_ip='203.0.113.20'):
-        self.calls, self.exit_ip, self.inputs = [], exit_ip, []
+        self.calls, self.exit_ip, self.inputs, self.tun = [], exit_ip, [], 1
 
     def __call__(self, args, input=None, **kwargs):
         self.calls.append(args)
         self.inputs.append(input)
         out = ''
-        if args[0] == 'curl':
+        if args[:3] == ['ip', 'link', 'show']:
+            return subprocess.CompletedProcess(args, self.tun, '', '')
+        if args[0] == 'curl' and input is None:
+            out = self.exit_ip  # обычный запрос (через TUN)
+        elif args[0] == 'curl':
             out = (input or '').split('\nproxy = ')[1].split('"')[1]  # адрес прокси из stdin-конфига
             out = {'socks5h://127.0.0.1:17890': self.exit_ip, 'socks5h://127.0.0.1:17891': '203.0.113.21'}.get(out, self.exit_ip if 'proxy.example.org' in out else '203.0.113.21')
         code = 0
@@ -56,6 +60,28 @@ class HostRoleTests(unittest.TestCase):
             with self.assertRaises(host.Error):
                 host.validate(bad)
 
+    def test_direct_check_with_system_tun_uses_plain_request(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner = Runner()
+            runner.tun = 0
+            engine, _ = self.engine(root, runner=runner)
+            cfg = copy.deepcopy(EXAMPLE)
+            cfg['users'] = []
+            engine, _ = self.engine(root, cfg, runner)
+            engine.direct_check()
+            self.assertTrue(all(a[0] != 'curl' or '-K' not in a for a in runner.calls))
+
+    def test_shared_mode_has_no_own_singbox_and_uses_base_tun(self):
+        with tempfile.TemporaryDirectory() as root:
+            system = app.System(root, runner=Runner())
+            engine = host.Engine(copy.deepcopy(EXAMPLE), SECRETS, system, shared=True, tun='ra-tun')
+            files = engine.files()
+            self.assertFalse([p for p in files if 'sing-box' in p or 'singbox' in p or 'routes' in p])
+            self.assertIn('iifname "incusbr0" oifname "ra-tun" accept', engine.nft())
+            self.assertIn('udp dport 53 accept', engine.nft())
+            self.assertNotIn('raw.dnsmasq', engine.incus_desired()[0])
+            self.assertNotIn('ra-htun', json.dumps(files))
+
     def test_proxy_without_login_is_allowed_and_has_no_credentials(self):
         with tempfile.TemporaryDirectory() as root:
             engine, _ = self.engine(root)
@@ -69,7 +95,7 @@ class HostRoleTests(unittest.TestCase):
     def test_nft_only_tun_and_bridge_channel_and_ipv6_dropped(self):
         with tempfile.TemporaryDirectory() as root:
             text = self.engine(root)[0].nft()
-        self.assertIn('iifname "incusbr0" oifname "ra-tun" accept', text)
+        self.assertIn('iifname "incusbr0" oifname "ra-htun" accept', text)
         self.assertIn('ip daddr 203.0.113.50 tcp dport 8443 accept', text)
         self.assertIn('iifname "incusbr0" meta nfproto ipv6 drop', text)
         self.assertIn('iifname "incusbr0" drop', text)
