@@ -555,6 +555,7 @@ func (c *core) startNetwork(ctx context.Context) {
 			}
 		}
 	}
+	c.writeSSHHost(log)
 	c.startDisk(ctx)
 	c.startTunGuard(ctx)
 	if c.cfg != nil && !hasChannel && !isNil(c.getVpnSb()) {

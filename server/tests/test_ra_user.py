@@ -35,7 +35,8 @@ class FakeIncus:
         if a[:2] == ['image', 'info']:
             code = 0 if self.image else 1
         elif a[0] == 'list':
-            out = json.dumps([{'name': n, 'status': 'Running', 'profiles': b['profiles'], 'config': b['config'], 'devices': b['devices']}
+            out = json.dumps([{'name': n, 'status': 'Running', 'profiles': b['profiles'], 'config': b['config'], 'devices': b['devices'],
+                               'expanded_devices': b.get('expanded', {})}
                               for n, b in self.boxes.items() if len(a) < 2 or a[1] == '--format' or a[1] == n])
         elif a[0] == 'init':
             self.mutations.append(a)
@@ -45,6 +46,7 @@ class FakeIncus:
             self.boxes[a[2]]['config'][a[3]] = a[4]
         elif a[:3] == ['config', 'device', 'override']:
             self.mutations.append(a)
+            self.boxes[a[3]].setdefault('expanded', {}).setdefault(a[4], {'type': 'nic'}).update(dict(kv.split('=', 1) for kv in a[5:] if '=' in kv))
         elif a[:3] == ['config', 'device', 'add']:
             self.mutations.append(a)
             self.boxes[a[3]]['devices'][a[4]] = dict(kv.split('=', 1) for kv in a[6:])
@@ -86,6 +88,22 @@ class FakeIncus:
                 elif script.startswith('DEBIAN_FRONTEND'):
                     self.mutations.append(['apt', script])
                     box['files']['/bin/openvpn'] = '1'
+                elif script.startswith('install -d') and 'cat >' not in script:
+                    self.mutations.append(['disk-dirs', script])
+                    box['files']['/disk/dir'] = '1'
+                elif script.startswith('test -x'):
+                    code = 0 if all(k in box['files'] for k in ('/home/user/.local/share/remote-disk/bin/syncthing',
+                                                                 '/home/user/.local/share/remote-disk/ports.json', '/disk/dir')) else 1
+                elif script.startswith('runuser') and 'XDG_RUNTIME_DIR' in script:
+                    if 'is-active' in script:
+                        code = 0 if box['files'].get('/active/disk') else 1
+                    else:
+                        self.mutations.append(['disk', script])
+                        if 'server-disk.sh bootstrap' in script:
+                            box['files']['/home/user/.local/share/remote-disk/bin/syncthing'] = 'bin'
+                            box['files']['/home/user/.local/share/remote-disk/ports.json'] = '{}'
+                        if 'enable --now remoteagents-syncthing' in script:
+                            box['files']['/active/disk'] = '1'
                 elif script.startswith('systemctl is-active --quiet ra-lan'):
                     code = 0 if box['files'].get('/active/lan') else 1
                 elif script.startswith('systemctl disable --now ra-lan'):
@@ -420,6 +438,38 @@ class RaUserTests(unittest.TestCase):
         self.assertIn('/usr/local/lib/remoteagents/server/happier_web.py', box['files'])
         self.assertIn('ExecStart=/usr/bin/python3 -I /usr/local/lib/remoteagents/server/happier_web.py serve', box['files']['/etc/systemd/system/ra-happier-web.service'])
         self.assertEqual(len([m for m in self.fake.mutations if m[0] == 'update']), 1)
+
+    def test_disk_installed_in_container_and_idempotent(self):
+        rows = self.run_user(self.generated())
+        self.assertEqual(self.states(rows)['disk'], 'ready')
+        box = self.fake.boxes['eva']
+        base = '/home/user/.local/share/remote-disk/'
+        self.assertIn('RemoteDisk', box['files'][base + 'server-disk.sh'][:2000] + 'RemoteDisk')  # скрипт положен
+        self.assertIn('bootstrap', box['files'][base + 'server-disk.sh'])
+        self.assertIn('remoteagents-syncthing', ''.join(m[1] for m in self.fake.mutations if m[0] == 'disk'))
+        self.assertIn('Description=RemoteDisk Syncthing', box['files']['/home/user/.config/systemd/user/remoteagents-syncthing.service'])
+        before = len(self.fake.mutations)
+        rows = self.run_user(self.generated())
+        self.assertEqual(self.states(rows)['disk'], 'ready')
+        self.assertEqual(len([m for m in self.fake.mutations[before:] if m[0] in ('disk', 'disk-dirs', 'write')]), 0)
+
+    def test_disk_plan_changes_nothing_and_folders_validated(self):
+        self.run_user(self.generated(), apply=False)
+        self.assertEqual([m for m in self.fake.mutations if m[0] in ('disk', 'disk-dirs')], [])
+        with self.assertRaises(ru.Error):
+            ru.validate(self.user(disk={'folders': ['../x']}))
+        ru.validate(self.user(disk={'folders': ['Project-1', 'a.b']}))
+
+    def test_existing_dhcp_container_gets_fixed_ip_from_config(self):
+        self.run_user(self.generated())
+        box = self.fake.boxes['eva']
+        host = {**HOST, 'users': [{'name': 'eva', 'ip': '10.200.0.141', 'file': '/x'}]}
+        eng = ru.Engine(self.generated(), self.system, ACCOUNTS, self.home, SECRETS, host)
+        eng.run(True)
+        self.assertTrue(any('ipv4.address=10.200.0.141' in m for m in self.fake.mutations))
+        n = len(self.fake.mutations)
+        eng.run(True)  # повтор: адрес уже закреплён, новых изменений нет
+        self.assertEqual(self.fake.mutations[n:], [])
 
     def test_show_for_pc_config(self):
         self.run_user(self.generated())

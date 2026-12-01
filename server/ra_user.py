@@ -18,7 +18,7 @@ LIMIT = re.compile(r'[0-9]+(?:\.[0-9]+)?(?:[KMGT]i?B|[KMGT]B|B)?\Z')
 SECRET_REF = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
 SERVER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z')
 KIND = 'remoteagents-user'
-FIELDS = ('kind', 'schema', 'name', 'happier', 'resources', 'projects', 'hint', 'ssh', 'lan')
+FIELDS = ('kind', 'schema', 'name', 'happier', 'resources', 'projects', 'hint', 'ssh', 'lan', 'disk')
 SSH_KEY = re.compile(r'(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]{20,800}={0,3}(?: [^\x00-\x1f\x7f]{0,100})?\Z')
 HOSTNAME = re.compile(r'[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?\Z')
 DOMAIN = re.compile(r'(?:\*\.)?[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?\Z')
@@ -132,6 +132,11 @@ def validate(cfg):
                 'projects[].path: относительный путь внутри домашней папки.')
     if 'lan' in cfg:
         validate_lan(cfg['lan'])
+    disk = cfg.get('disk', {})
+    require(isinstance(disk, dict) and set(disk) <= {'folders'}, 'disk: {folders}.')
+    folders = disk.get('folders', [])
+    require(isinstance(folders, list) and len(folders) <= 256 and all(isinstance(f, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,100}', f) and f not in ('.', '..') for f in folders),
+            'disk.folders: список ID папок Диска (буквы, цифры, «._-»).')
     return cfg
 
 
@@ -200,6 +205,14 @@ class Engine:
             ours = PROFILE in (box.get('profiles') or []) or (box.get('config') or {}).get('user.ra-user') == 'true'
             require(ours, 'контейнер «%s» уже есть и создан не нами (нет профиля %s): не трогаю, выберите другое имя.' % (self.name, PROFILE))
             nic = (box.get('expanded_devices') or {}).get('eth0', {})
+            want_ip = {u['name']: u.get('ip') for u in self.host.get('users', [])}.get(self.name)
+            if nic and want_ip and nic.get('ipv4.address') != want_ip:  # постоянный адрес из конфига (был DHCP): закрепляем
+                if not apply:
+                    return self.row('container', 'change', 'контейнер есть; будет закреплён адрес %s' % want_ip)
+                local = 'eth0' in (box.get('devices') or {})
+                self.incus('config', 'device', 'set' if local else 'override', self.name, 'eth0', 'ipv4.address=' + want_ip,
+                           *([] if nic.get('security.port_isolation') == 'true' else ['security.port_isolation=true']), change=True)
+                return self.row('container', 'ready', 'контейнер уже есть; закреплён адрес %s (остальное не менялось)' % want_ip)
             if nic and nic.get('security.port_isolation') != 'true':  # контейнеры не должны видеть друг друга на мосту
                 if not apply:
                     return self.row('container', 'change', 'контейнер есть; будет включена изоляция порта (контейнеры друг друга не видят)')
@@ -603,6 +616,7 @@ class Engine:
         self.part('accounts', lambda: self.accounts_part(apply))
         self.part('projects', lambda: self.projects(apply))
         self.part('lan', lambda: self.lan_part(apply))
+        self.part('disk', lambda: module('ra_disk').part(self, apply))
         return self.rows
 
 

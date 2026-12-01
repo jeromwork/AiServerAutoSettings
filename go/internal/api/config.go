@@ -16,6 +16,7 @@ type Config struct {
 	Tun       TunCfg
 	Happier   HappierCfg
 	Forwards  []ForwardCfg
+	ServerSsh *ServerSshCfg // serverSsh: запись ssh config для VS Code Remote-SSH через forward на sshd сервера
 	LanProxy  *LanProxyCfg
 	Control   ControlCfg
 	Autostart bool
@@ -23,6 +24,13 @@ type Config struct {
 	Disk      json.RawMessage
 	Raw       json.RawMessage
 	Unknown   []string
+}
+
+// ServerSshCfg — serverSsh {alias, port, user}: Host <alias> → 127.0.0.1:<port> (forward до sshd сервера), ключ ПК из server.key.
+type ServerSshCfg struct {
+	Alias string
+	Port  int
+	User  string
 }
 
 type Server struct {
