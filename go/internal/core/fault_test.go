@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,5 +130,34 @@ func TestFaultServerRequiresFor(t *testing.T) {
 	fc.all = true // последний из путей: набор блокирует всё
 	if _, err := c.Fault(context.Background(), "ws-sslip", "on"); err == nil {
 		t.Fatal("набор, блокирующий все пути, без --for должен отвергаться")
+	}
+}
+
+// staleSb — подставной VPN: Ready() с третьего вызова отдаёт другой канал (процесс VPN перезапущен за время проверки).
+type staleSb struct {
+	api.Singbox
+	n    atomic.Int32
+	a, b chan struct{}
+}
+
+func (s *staleSb) Effective() api.Effective { return api.Effective{VPN: true} }
+func (s *staleSb) ChanAddr() string         { return "127.0.0.1:56365" }
+func (s *staleSb) Ready() <-chan struct{} {
+	if s.n.Add(1) >= 3 {
+		return s.b
+	}
+	return s.a
+}
+
+// Ошибка проверки выхода при смене поколения VPN — результат устарел: не пишется ни exit, ни отказ «выход мёртв».
+func TestCheckExitStaleGenNotDead(t *testing.T) {
+	faultExit104.Store(true)
+	defer faultExit104.Store(false)
+	sb := &staleSb{a: make(chan struct{}), b: make(chan struct{})}
+	c := &core{log: &fake.Logger{}, vsb: sb}
+	g := &tunGuard{c: c}
+	g.checkExit(context.Background(), "up")
+	if g.exitDead.Load() || g.exit.Load() != nil {
+		t.Fatalf("устаревший результат записан: dead=%v exit=%v", g.exitDead.Load(), g.exit.Load())
 	}
 }
