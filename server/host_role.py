@@ -314,8 +314,15 @@ class Engine:
         """Прокси должен работать и давать exitIp ДО любых изменений (логин/пароль — через stdin curl)."""
         po = _proxy_out()
         url = self.config['proxyOut']['checkUrl']
+        # С системным TUN (базовая сеть) прямой curl к серверу прокси уходит в TUN и в тот же прокси (он отвечает 403 сам себе):
+        # для общего прокси мастера проверяем обычным запросом — он и так идёт через proxy-out.
+        tun = self.s.run(['ip', 'link', 'show', 'ra-tun'], check=False).returncode == 0
         for tag, proxy, auth, _ in self.proxies():
-            got = self.ip_via(po.proxy_url(proxy['type'], proxy['server'], proxy['port']), url, auth if auth[0] else None)
+            if tun and proxy['server'] == (self.config.get('proxyOut') or {}).get('server') and tag == 'proxy-out':
+                plain = self.s.run(['curl', '--disable', '--fail', '--silent', '--max-time', '15', url], check=False)
+                got = plain.stdout.strip() if plain.returncode == 0 else None
+            else:
+                got = self.ip_via(po.proxy_url(proxy['type'], proxy['server'], proxy['port']), url, auth if auth[0] else None)
             require(got == proxy['exitIp'], 'Прокси «' + tag + '» не отвечает или выходит не с exitIp; ничего не изменено.')
 
     def chain_check(self):

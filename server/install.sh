@@ -11,6 +11,7 @@ REPO=${RA_REPO:-https://github.com/jeromwork/AiServerAutoSettings.git}
 BRANCH=${RA_BRANCH:-main}
 YES=0
 PLAN_ONLY=0
+CONFIRM=()
 CONFIG=
 
 die() { echo "Стоп: $*" >&2; exit 1; }
@@ -19,6 +20,7 @@ for arg in "$@"; do
   case "$arg" in
     --yes) YES=1 ;;
     --plan-only) PLAN_ONLY=1 ;;
+    --confirm-ssh-checked) CONFIRM=(--confirm-ssh-checked) ;;  # повторный запуск из НОВОГО ssh-сеанса: подтверждает сетевые изменения
     -*) die "неизвестный флаг $arg" ;;
     *) [ -z "$CONFIG" ] || die "конфиг указан дважды"; CONFIG=$arg ;;
   esac
@@ -51,12 +53,21 @@ else
   git clone --quiet --branch "$BRANCH" "$REPO" "$SRC"
 fi
 APPLY="$SRC/server/server-apply.sh"
+
+# 2а. Рабочий пользователь remoteagents: если в конфиге server.login = remoteagents и его нет — создаём управляемого
+#     штатным скриптом (метка managed-user-v1); существующего чужого не трогаем (скрипт сам откажет).
+login=$(python3 -I -c 'import json,sys; print((json.load(open(sys.argv[1],encoding="utf-8-sig")).get("server") or {}).get("login",""))' "$CONFIG")
+if [ "$login" = remoteagents ] && ! id remoteagents >/dev/null 2>&1; then
+  [ "$PLAN_ONLY" = 1 ] || bash "$SRC/server-agent-user-v1.sh" >/dev/null || die "не удалось создать пользователя remoteagents."
+fi
 [ -x "$APPLY" ] || die "не найден $APPLY."
 
 # 3. Секреты: если конфиг защищён мастер-паролем, отдаём его штатным способом server-apply
 #    (маркер в stdin, не в argv и не в окружении). Пароль читаем с терминала.
 run() {  # run plan|apply
   local protected
+  local extra=()
+  [ "$1" != apply ] || extra=(${CONFIRM[@]+"${CONFIRM[@]}"})
   protected=$(python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1],encoding="utf-8-sig")); print(1 if (c.get("secrets") or {}).get("protected") else 0)' "$CONFIG")
   if [ "$protected" = 1 ]; then
     [ -r /dev/tty ] || die "конфиг защищён паролем, а терминала для ввода нет."
@@ -64,9 +75,9 @@ run() {  # run plan|apply
     read -rsp "Мастер-пароль конфига (не отображается): " pw </dev/tty; echo >&2
     { cat "$CONFIG"; printf '\n---remoteagents-stdin---\n'
       printf '%s' "$pw" | python3 -I -c 'import json,sys; print(json.dumps({"masterPassword": sys.stdin.read()}))'; } |
-      "$APPLY" "$1" --config - --secrets-stdin
+      "$APPLY" "$1" --config - --secrets-stdin ${extra[@]+"${extra[@]}"}
   else
-    "$APPLY" "$1" --config "$CONFIG"
+    "$APPLY" "$1" --config "$CONFIG" ${extra[@]+"${extra[@]}"}
   fi
 }
 
