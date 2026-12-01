@@ -349,8 +349,8 @@ class System:
             if not check:
                 return subprocess.CompletedProcess(args, 127, '', '')
             raise Error('Нужная программа не установлена.') from None
-        except Exception:
-            raise Error('Не удалось выполнить команду; диагностический вывод скрыт.') from None
+        except Exception as exc:
+            raise Error('Не удалось выполнить команду (%s: %s); диагностический вывод скрыт.' % (type(exc).__name__, args[0] if args else '')) from None
         if check:
             require(result.returncode == 0, 'Команда завершилась ошибкой; диагностический вывод скрыт.')
         result.stdout = result.stdout.replace('\r', '')
