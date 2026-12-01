@@ -315,7 +315,8 @@ class Engine:
         profile = {'description': 'RemoteAgents user container (no host mounts, no idmap)',
                    'config': {'limits.cpu': str(limits.get('cpu', 2)), 'limits.memory': limits.get('memory', '2GiB'),
                               'security.nesting': 'true', 'security.privileged': 'false'},
-                   'devices': {'eth0': {'name': 'eth0', 'network': BRIDGE, 'type': 'nic'},
+                   'devices': {'eth0': {'name': 'eth0', 'network': BRIDGE, 'type': 'nic',
+                                       'security.port_isolation': 'true'},
                                'root': {'path': '/', 'pool': 'default', 'size': limits.get('disk', '20GiB'), 'type': 'disk'},
                                'tun': {'path': '/dev/net/tun', 'source': '/dev/net/tun', 'type': 'unix-char'}}}
         return net, profile
@@ -422,7 +423,8 @@ class Engine:
                        'networks': [] if have_net else [{'name': BRIDGE, 'type': 'bridge', 'config': net}],
                        'profiles': [] if have_pool and foreign else [{'name': 'default', 'devices': {
                            'root': {'path': '/', 'pool': 'default', 'type': 'disk'},
-                           'eth0': {'name': 'eth0', 'network': BRIDGE, 'type': 'nic'}}}]}
+                           'eth0': {'name': 'eth0', 'network': BRIDGE, 'type': 'nic',
+                                       'security.port_isolation': 'true'}}}]}
             s.run(['incus', 'admin', 'init', '--preseed'], input=json.dumps(preseed), change=True, timeout=300)
         if not foreign or not have_net:
             for key, value in net.items():

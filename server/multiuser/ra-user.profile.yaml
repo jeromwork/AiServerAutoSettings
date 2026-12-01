@@ -14,6 +14,7 @@ devices:
     name: eth0
     network: incusbr0
     type: nic
+    security.port_isolation: "true"   # контейнеры не видят друг друга на L2 моста
   root:
     path: /
     pool: default
