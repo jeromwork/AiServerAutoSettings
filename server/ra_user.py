@@ -240,6 +240,8 @@ class Engine:
                 self.sh('umask 077; mkdir -p %s && cat > %s && chown -R user:user %s/.happier' % (d, self.key_path, HOME), input=key, check=True, change=True)
         if not have_unit:
             self.sh('cat > %s && systemctl daemon-reload && systemctl enable --now ra-happier.service' % UNIT, input=SERVICE, check=True, change=True)
+        elif not have_key:
+            self.sh('systemctl restart ra-happier.service', check=True, change=True)  # служба уже была, а вход появился только что
         return self.row('happier', 'ready', 'аккаунт Happier и служба ra-happier настроены')
 
     def ssh_port(self):
