@@ -15,7 +15,8 @@ function settingsPatch(settings, policy) {
     return {...settings, sessionDefaultPermissionModeByTargetKey: defaults, profiles,
         featureToggles: {...settings.featureToggles, connectedServices: true},
         connectedServicesProfileLabelByKey: {...settings.connectedServicesProfileLabelByKey,
-            ...Object.fromEntries(Object.entries(policy.claudeAccountLabels).map(([id, label]) => [`claude-subscription/${id}`, label]))}};
+            ...Object.fromEntries(Object.entries(policy.claudeAccountLabels || {}).map(([id, label]) => [`claude-subscription/${id}`, label])),
+            ...(policy.accountLabels || {})}};
 }
 
 async function main() {

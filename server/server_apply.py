@@ -22,6 +22,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from urllib.parse import urlsplit
@@ -30,7 +31,7 @@ MARKER = '---remoteagents-stdin---'
 HIDDEN = '<есть, скрыт>'
 OPTIONAL_PARTS = frozenset({'happierWeb'})
 SOURCE = Path(__file__).resolve().parent
-CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json',
+CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json', 'agent_accounts.py',
                      'happier_web.py', 'happier_web_common.py', 'happier_web_release.py', 'happier_web_quotas.py', 'agy_usage_scrape.py', 'happier_web_verify.cjs', 'happier_web_settings.cjs', 'happier_web_addon.js')
 TG_GATEWAY_FILES = ('gateway.py', 'tg_gateway_keys.py', 'tg_gateway_setup.py', 'install.sh', 'README.md')
 
@@ -95,6 +96,10 @@ def validate(config):
     web = strict_json((SOURCE / 'happier-web.schema.json').read_text())
     schema['properties']['serverComponents']['properties']['happierWeb'] = web['$defs']['serverComponent']
     schema['properties']['happier']['properties']['localWeb'] = web['$defs']['localWeb']
+    # Gemini (Antigravity CLI) — серверное расширение `agents`; installUrl — официальный установщик (https).
+    schema['properties']['agents']['properties']['gemini'] = {'type': 'object', 'additionalProperties': False, 'properties': {
+        'enabled': {'type': 'boolean'}, 'installUrl': {'type': 'string', 'format': 'https-url', 'maxLength': 2048},
+        'hint': {'type': 'string', 'maxLength': 2048}}}
     def check(value, rule):
         if 'oneOf' in rule:
             matches = 0
@@ -151,7 +156,12 @@ def validate(config):
             require(rule.get('minimum', value) <= value <= rule.get('maximum', value), 'Число вне диапазона.')
     config.pop('tailscale', None)  # Migration: old field is ignored, never reissued.
     # `egress` — серверный ключ (замок выхода): проверяется egress_lock, не клиентской схемой.
-    check({k: v for k, v in config.items() if k != 'egress'}, schema)
+    check({k: v for k, v in config.items() if k not in ('egress', 'agentAccounts')}, schema)
+    if 'agentAccounts' in config:
+        try:
+            module('agent_accounts').validate(config['agentAccounts'])
+        except Exception as exc:
+            raise Error(str(exc)) from None
     if 'egress' in config:
         try:
             module('egress_lock').validate(config['egress'], config.get('proxyOut') or {})
@@ -306,6 +316,7 @@ class System:
         self.actions = []
         self.download_proxy = None
         self.diagnostic_values = set()
+        self.login_runner = None
 
     def path(self, absolute):
         return self.root / str(absolute).lstrip('/')
@@ -339,6 +350,23 @@ class System:
             require(result.returncode == 0, 'Команда завершилась ошибкой; диагностический вывод скрыт.')
         result.stdout = result.stdout.replace('\r', '')
         return result
+
+    def login(self, args, timeout=900):
+        """Интерактивный вход: вывод процесса (ссылка/код) идёт на stderr сразу; ждём завершения процесса."""
+        args = [str(a) for a in args]
+        self.actions.append(args[0] + ' ' + (args[1] if len(args) > 1 else ''))
+        if self.login_runner:
+            return self.login_runner(args, timeout)
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        try:
+            for line in proc.stdout:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+            return proc.wait()
+        finally:
+            timer.cancel()
 
     def write(self, absolute, value, mode=0o600):
         path = self.path(absolute)
@@ -1156,12 +1184,17 @@ class Engine:
         if 'telegramGateway' in self.config:
             parts.append(('telegramGateway', lambda: self.telegram(self.config['telegramGateway'], apply)))
         parts.append(('bridgeState', lambda: components.bridge_state(self, apply)))
-        for kind in ('codex', 'claude'):
+        for kind in ('codex', 'claude', 'gemini'):
             if kind in self.config.get('agents', {}):
                 parts.append(('agents:' + kind, lambda kind=kind: components.agents(self, kind, apply)))
         for kind in ('disk', 'bridge', 'happier', 'happierWeb'):
             if kind in self.config.get('serverComponents', {}):
                 parts.append((kind, lambda kind=kind: getattr(components, kind)(self, apply)))
+        if self.config.get('agentAccounts'):
+            accounts = module('agent_accounts')
+            parts += [('agentAccounts:' + accounts.key(a), lambda a=a: accounts.reconcile_one(self, a, apply)) for a in self.config['agentAccounts']]
+        if 'agentAccounts' in self.config:
+            parts.append(('agentAccountsRemoved', lambda: module('agent_accounts').note_removed(self, apply)))
         parts.append(('extras', lambda: components.extras(self, apply)))
         parts.append(('agent', lambda: self.sudo(apply)))
         parts.append(('sshd', lambda: self.sshd(apply)))
@@ -1179,7 +1212,7 @@ class Engine:
                     # pending now; a NEW external SSH must confirm the network.
                     ready = False
         if apply and all(r['part'] in OPTIONAL_PARTS and r['state'] in ('error', 'waiting', 'blocked') or r['state'] in ('ready', 'waiting') or r['state'] == 'blocked' and r['part'] in ('desktop', 'projectViews', 'agents:codex') for r in self.rows):
-            public = {k: v for k, v in self.config.items() if k in ('deployment', 'serverNetwork', 'proxyOut', 'lan', 'telegramGateway', 'agent', *components.KEYS)}
+            public = {k: v for k, v in self.config.items() if k in ('deployment', 'serverNetwork', 'proxyOut', 'lan', 'telegramGateway', 'agent', 'agentAccounts', *components.KEYS)}
             if self.part('recovery', lambda: self.recovery(True)):
                 self.s.write('/var/lib/remoteagents-status/server-config.json', json.dumps(public, ensure_ascii=False, sort_keys=True) + '\n', 0o644)
                 os.chmod(self.s.path('/var/lib/remoteagents-status'), 0o755)

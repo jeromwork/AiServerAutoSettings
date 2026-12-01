@@ -79,5 +79,34 @@
         "hint": "OpenVPN клиники (root -> сервер клиники)"
       }
     ]
-  }
+  },
+  "agents": {
+    "claude": {
+      "enabled": true
+    },
+    "gemini": {
+      "enabled": true,
+      "installUrl": "https://example.org/agy/install.sh"
+    }
+  },
+  "agentAccounts": [
+    {
+      "id": "acc1",
+      "service": "claude",
+      "label": "acc1 — 20$",
+      "token": {
+        "secret": "agent-claude-acc1"
+      }
+    },
+    {
+      "id": "acc2",
+      "service": "claude",
+      "label": "acc2 — 100$"
+    },
+    {
+      "id": "main",
+      "service": "gemini",
+      "label": "Gemini Pro"
+    }
+  ]
 }

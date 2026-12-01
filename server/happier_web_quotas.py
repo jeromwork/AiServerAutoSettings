@@ -246,7 +246,7 @@ class Poller:
         if not self.options.get('enabled', True):
             self.accounts = {}
         else:
-            accounts = discover(self.home, self.options.get('claudeAccountLabels'))
+            accounts = discover(self.home, {**(self.options.get('claudeAccountLabels') or {}), **{k.split('/', 1)[1]: v for k, v in (self.options.get('accountLabels') or {}).items() if k.startswith('claude-subscription/')}})
             present = {a['id'] for a in accounts}
             self.accounts = {k: v for k, v in self.accounts.items() if k in present}
             for account in accounts:
