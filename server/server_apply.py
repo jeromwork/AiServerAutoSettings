@@ -167,6 +167,9 @@ def validate(config):
             module('host_role').from_master(config['host'], config.get('proxyOut'))
         except Exception as exc:
             raise Error('host: ' + str(exc)) from None
+    if isinstance(config.get('egress'), dict) and (config.get('serverNetwork') or {}).get('enabled'):
+        # Замок выхода должен знать реальный TUN базовой сети (по умолчанию ra-tun, а не tun0).
+        config['egress'].setdefault('tunInterface', config['serverNetwork'].get('tunName', 'ra-tun'))
     if 'egress' in config:
         try:
             module('egress_lock').validate(config['egress'], config.get('proxyOut') or {})

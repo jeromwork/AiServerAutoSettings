@@ -923,6 +923,13 @@ class InputTests(unittest.TestCase):
                 app.read_input('-', io.StringIO(text))
         app.validate(config())
 
+    def test_egress_inherits_base_network_tun(self):
+        cfg = config()
+        cfg['serverNetwork'] = {'enabled': True}
+        cfg['egress'] = {'mode': 'proxy-only', 'exitIps': ['8.8.8.8']}
+        app.validate(cfg)
+        self.assertEqual(cfg['egress']['tunInterface'], 'ra-tun')
+
     def test_allowed_wrapper_resolves_symlinks_to_trusted_code(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)
