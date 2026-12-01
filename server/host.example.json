@@ -1,0 +1,20 @@
+{
+  "kind": "remoteagents-host",
+  "schema": 1,
+  "hint": "Публичный пример роли host (Incus + выход только через proxyOut). Секреты задаёт владелец. Не запускать apply на живом сервере для проверки примера.",
+  "incus": { "subnet": "10.200.0.0/24", "dns": ["1.1.1.1", "8.8.8.8"] },
+  "limits": { "cpu": 2, "memory": "2GiB", "disk": "20GiB" },
+  "proxyOut": {
+    "type": "socks",
+    "server": "proxy.example.org",
+    "port": 8017,
+    "exitIp": "203.0.113.20",
+    "checkUrl": "https://example.org/ip"
+    
+  },
+  "bridge": { "address": "203.0.113.50", "port": 8443 },
+  "users": [
+    { "name": "alice", "ip": "10.200.0.11" },
+    { "name": "bob", "ip": "10.200.0.12", "proxyOut": { "type": "http", "server": "proxy2.example.org", "port": 3128, "exitIp": "203.0.113.21", "login": "bob", "password": { "secret": "proxy-out-password-bob" } } }
+  ]
+}
