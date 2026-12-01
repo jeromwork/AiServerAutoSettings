@@ -385,6 +385,17 @@ class RaUserTests(unittest.TestCase):
             ru.validate(self.user(disk={'folders': ['../x']}))
         ru.validate(self.user(disk={'folders': ['Project-1', 'a.b']}))
 
+    def test_existing_dhcp_container_gets_fixed_ip_from_config(self):
+        self.run_user(self.generated())
+        box = self.fake.boxes['eva']
+        host = {**HOST, 'users': [{'name': 'eva', 'ip': '10.200.0.141', 'file': '/x'}]}
+        eng = ru.Engine(self.generated(), self.system, ACCOUNTS, self.home, SECRETS, host)
+        eng.run(True)
+        self.assertTrue(any('ipv4.address=10.200.0.141' in m for m in self.fake.mutations))
+        n = len(self.fake.mutations)
+        eng.run(True)  # повтор: адрес уже закреплён, новых изменений нет
+        self.assertEqual(self.fake.mutations[n:], [])
+
     def test_show_for_pc_config(self):
         self.run_user(self.generated())
         self.fake.boxes['eva']['files']['/etc/ssh/ssh_host_ed25519_key.pub'] = 'ssh-ed25519 HOSTKEY root@eva\n'

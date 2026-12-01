@@ -191,6 +191,14 @@ class Engine:
             ours = PROFILE in (box.get('profiles') or []) or (box.get('config') or {}).get('user.ra-user') == 'true'
             require(ours, 'контейнер «%s» уже есть и создан не нами (нет профиля %s): не трогаю, выберите другое имя.' % (self.name, PROFILE))
             nic = (box.get('expanded_devices') or {}).get('eth0', {})
+            want_ip = {u['name']: u.get('ip') for u in self.host.get('users', [])}.get(self.name)
+            if nic and want_ip and nic.get('ipv4.address') != want_ip:  # постоянный адрес из конфига (был DHCP): закрепляем
+                if not apply:
+                    return self.row('container', 'change', 'контейнер есть; будет закреплён адрес %s' % want_ip)
+                local = 'eth0' in (box.get('devices') or {})
+                self.incus('config', 'device', 'set' if local else 'override', self.name, 'eth0', 'ipv4.address=' + want_ip,
+                           *([] if nic.get('security.port_isolation') == 'true' else ['security.port_isolation=true']), change=True)
+                return self.row('container', 'ready', 'контейнер уже есть; закреплён адрес %s (остальное не менялось)' % want_ip)
             if nic and nic.get('security.port_isolation') != 'true':  # контейнеры не должны видеть друг друга на мосту
                 if not apply:
                     return self.row('container', 'change', 'контейнер есть; будет включена изоляция порта (контейнеры друг друга не видят)')
