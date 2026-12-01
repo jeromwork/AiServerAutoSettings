@@ -929,6 +929,7 @@ class InputTests(unittest.TestCase):
         cfg['egress'] = {'mode': 'proxy-only', 'exitIps': ['8.8.8.8']}
         app.validate(cfg)
         self.assertEqual(cfg['egress']['tunInterface'], 'ra-tun')
+        self.assertEqual(cfg['egress']['singBoxUser'], 'sing-box')
 
     def test_allowed_wrapper_resolves_symlinks_to_trusted_code(self):
         with tempfile.TemporaryDirectory() as root:

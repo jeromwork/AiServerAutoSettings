@@ -170,6 +170,9 @@ def validate(config):
     if isinstance(config.get('egress'), dict) and (config.get('serverNetwork') or {}).get('enabled'):
         # Замок выхода должен знать реальный TUN базовой сети (по умолчанию ra-tun, а не tun0).
         config['egress'].setdefault('tunInterface', config['serverNetwork'].get('tunName', 'ra-tun'))
+        # sing-box из нашего пакета работает от пользователя sing-box; сравнение по cgroup ломается после рестарта службы
+        # (nft хранит id cgroup на момент загрузки правила), а skuid — нет.
+        config['egress'].setdefault('singBoxUser', 'sing-box')
     if 'egress' in config:
         try:
             module('egress_lock').validate(config['egress'], config.get('proxyOut') or {})
