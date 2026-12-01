@@ -79,5 +79,45 @@
         "hint": "OpenVPN клиники (root -> сервер клиники)"
       }
     ]
-  }
+  },
+  "agents": {
+    "claude": {
+      "enabled": true
+    },
+    "gemini": {
+      "enabled": true
+    }
+  },
+  "agentAccounts": [
+    {
+      "id": "acc1",
+      "service": "claude",
+      "label": "acc1 — 20$",
+      "token": {
+        "secret": "agent-claude-acc1"
+      },
+      "assignedTo": [
+        "ivan"
+      ]
+    },
+    {
+      "id": "acc2",
+      "service": "claude",
+      "label": "acc2 — 100$"
+    },
+    {
+      "id": "main",
+      "service": "gemini",
+      "label": "Gemini Pro"
+    },
+    {
+      "id": "cx",
+      "service": "codex",
+      "label": "Codex — сотрудник",
+      "token": {
+        "secret": "agent-codex-auth",
+        "hint": "содержимое auth.json Codex"
+      }
+    }
+  ]
 }

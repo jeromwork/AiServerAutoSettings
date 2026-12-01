@@ -94,6 +94,7 @@ server/server_recovery.py
 server/server_components.py
 server/component_files.py
 server/happier-web.schema.json
+server/agent_accounts.py
 server/happier_web.py
 server/happier_web_common.py
 server/happier_web_release.py

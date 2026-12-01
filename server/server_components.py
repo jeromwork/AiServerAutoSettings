@@ -17,6 +17,14 @@ class Error(Exception):
     pass
 
 
+def accounts_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('agent_accounts', SOURCE / 'agent_accounts.py')
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
 KEYS = ('serverComponents', 'agents', 'desktop', 'projectViews', 'sessions', 'ssh')
 
 
@@ -349,10 +357,36 @@ def auth_state(e, kind, item, supplied):
     return wanted, current, stamp
 
 
+def gemini(e, item, apply):
+    """Gemini = Antigravity CLI (agy): ставится официальным установщиком по installUrl из конфига."""
+    _, _, home = e.worker()
+    binary = e.s.path(home / '.local/bin/agy')
+    if binary.is_file() and not binary.is_symlink():
+        return e.row('agents:gemini', 'ready', 'CLI agy установлен; вход — через agentAccounts')
+    # Официальный установщик Antigravity CLI (ставит ~/.local/bin/agy); installUrl — только переопределение.
+    url = item.get('installUrl') or 'https://antigravity.google/cli/install.sh'
+    if not apply:
+        return e.row('agents:gemini', 'change', 'будет установлен CLI agy')
+    user_ready(e)
+    script = '''set -euo pipefail
+umask 077
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+curl -q --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 10 --max-time 120 "$1" -o "$stage/install.sh"
+bash "$stage/install.sh"
+'''
+    e.s.run(e.user_cmd('bash', '-c', script, 'vendor-install', url), change=True, timeout=900)
+    if not (binary.is_file() and not binary.is_symlink()):
+        raise Error('Установщик отработал, но ~/.local/bin/agy не появился')
+    return e.row('agents:gemini', 'ready', 'CLI agy установлен; вход — через agentAccounts')
+
+
 def agents(e, kind, apply):
     item = e.config['agents'][kind]
     if not item.get('enabled'):
         return e.row('agents:' + kind, 'ready', 'агент не выбран')
+    if kind == 'gemini':
+        return gemini(e, item, apply)
     user, uid, home = e.worker()
     expected = item.get('version', '0.166.0' if kind == 'codex' else '')
     binary = 'codex' if kind == 'codex' else str(home / '.local/bin/claude')
@@ -506,7 +540,11 @@ def extras(e, apply):
 
 def happierWeb(e, apply):
     """UI data and quota cache belong to the worker; root only supplies code/units."""
-    item = section(e, 'happierWeb')
+    item = dict(section(e, 'happierWeb'))
+    # Метки аккаунтов агентов из agentAccounts попадают в настройки UI (ключ «сервис/профиль»).
+    account_labels = accounts_module().labels(e.config.get('agentAccounts', []))
+    if account_labels:
+        item['accountLabels'] = {**item.get('accountLabels', {}), **account_labels}
     service_name = 'remoteagents-happier-web.service'
     timer_name = 'remoteagents-happier-web-update.timer'
     update_name = 'remoteagents-happier-web-update.service'

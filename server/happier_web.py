@@ -136,7 +136,7 @@ def make_server(base, port=47831, keep_chats=8, release=None, server_url=None, h
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
     server.base, server.keep_chats, server.release = Path(base), keep_chats, release
     server.server_url, server.home = server_url, home
-    server.session_policy = session_policy or dict(defaultPermissionMode='yolo', claudeAccountLabels={'acc1': '20$', 'acc2': '100$'})
+    server.session_policy = session_policy or dict(defaultPermissionMode='yolo', claudeAccountLabels={'acc1': '20$', 'acc2': '100$'}, accountLabels={})
     return server
 
 
@@ -148,7 +148,7 @@ def main():
     base = Path.home() / BASE
     options = settings()
     if args.command == 'serve':
-        policy = {k: options[k] for k in ('defaultPermissionMode', 'claudeAccountLabels')}
+        policy = {k: options[k] for k in ('defaultPermissionMode', 'claudeAccountLabels', 'accountLabels')}
         # Reconcile the encrypted account setting using the installed native CLI.
         # Failure (offline/login/version) must not prevent UI/quotas from serving.
         def reconcile():
@@ -163,7 +163,7 @@ def main():
                 time.sleep(300)
         threading.Thread(target=reconcile, daemon=True).start()
         from happier_web_quotas import Poller
-        poller = Poller(Path.home(), base / 'state/quotas.json', {**options['quotas'], 'claudeAccountLabels': options['claudeAccountLabels']})
+        poller = Poller(Path.home(), base / 'state/quotas.json', {**options['quotas'], 'claudeAccountLabels': options['claudeAccountLabels'], 'accountLabels': options['accountLabels']})
         threading.Thread(target=poller.run, daemon=True).start()
         server = make_server(base, options['port'], options['keepChats'], session_policy=policy, server_url=options['serverUrl'], home=Path.home())
         try:

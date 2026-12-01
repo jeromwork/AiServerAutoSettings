@@ -144,7 +144,7 @@
         const accountButton = document.createElement('button');
         accountButton.type = 'button';
         accountButton.textContent = 'Аккаунт чата';
-        accountButton.title = Object.entries(sessionPolicy.claudeAccountLabels).map(([id, label]) => `${id}: ${label}`).join(' · ');
+        accountButton.title = Object.entries({...sessionPolicy.claudeAccountLabels, ...Object.fromEntries(Object.entries(sessionPolicy.accountLabels || {}).map(([key, label]) => [key.split('/').pop(), label]))}).map(([id, label]) => `${id}: ${label}`).join(' · ');
         accountButton.style.cssText = 'margin-right:8px;color:inherit;background:#343c45;border:1px solid #68717c;border-radius:3px;cursor:pointer';
         const authSelector = () => document.querySelector('[data-testid="new-session-connected-services-auth-chip"]');
         accountButton.onclick = () => authSelector()?.click();

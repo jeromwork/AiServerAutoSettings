@@ -363,3 +363,39 @@ sudo server/remoteagents config --config /путь/к/публичным-нас�
 - sing-box (`/etc/sing-box/config.json`): исходящие порты 22/3389/37091 и публичные direct-CIDR (кроме `directCidrs`) больше не идут напрямую; `source_port` (ответы sshd/каналов) и частные сети остаются. direct-правило по домену/геобазе или без ограничения назначения — отказ с просьбой разобрать вручную.
 - Сторож (события, без таймеров): drop-in `sing-box.service.d/ra-egress.conf` (`Restart=always`, `RestartSec=3`, без лимита перезапусков) и `ExecStartPost/ExecStopPost` пишут `/run/ra-egress/state` (`singBox` up|down, `lock`, `mode`, `result`, `at`) и строку `daemon.crit` в журнал при падении. Лаборатория ПК читает этот файл.
 - Применение: `plan` показывает изменения; `apply` проверяет выход, делает копии, ставит таймер отката 120 с (`ra-egress-rollback`), включает замок, перезапускает sing-box и проверяет: через прокси `curl checkUrl` даёт IP из `exitIps`, а напрямую из-под `nobody` (`--interface` внешний) не проходит. Не прошло — немедленный откат. Прошло — часть `egressLock` в состоянии `pending`; подтверждение — новый SSH и `apply --confirm-ssh-checked` в течение 120 с, иначе откат (файлы возвращаются, таблица удаляется). Повторный apply идемпотентен. OpenVPN клиники (таблица `remoteagents_lan`, ip rule 2000) не затрагивается.
+
+## Аккаунты агентов (`agentAccounts`)
+
+Аккаунты Claude/Codex/Gemini сервера задаются в мастер-конфиге и подключаются к Happier админа как профили
+connected-services (то же, что вручную `happier connect <сервис> --profile <id>`), с метками для переключателя в Happier Web.
+
+```json
+"agentAccounts": [
+  {"id": "acc1", "service": "claude", "label": "acc1 — 20$", "token": {"secret": "agent-claude-acc1"}},
+  {"id": "acc2", "service": "claude", "label": "acc2 — 100$"},
+  {"id": "main", "service": "gemini", "label": "Gemini Pro"}
+]
+```
+
+- `id` — профиль Happier (`^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$`), `service` — `claude|codex|gemini`, `label` — метка (до 100 символов).
+  Пара «сервис Happier + id» уникальна. `token` — ссылка на секрет; значение не печатается и не попадает в argv.
+  Аккаунты — подписки сотрудников; `token.kind: "apiKey"` (по умолчанию `subscription`) нужен только для явного API-ключа.
+  `assignedTo: ["имя", ...]` — кому выдан аккаунт (пусто/нет = только админу); пока схема и валидация, раздача — этап С3.
+- **plan** (части `agentAccounts:<сервис>/<id>`): `ready` — профиль уже есть (каталог профиля в `connected-services/homes`
+  или квитанция apply; содержимое учётных данных не читается), `change` — будет подключён. Убранные из конфига
+  аккаунты показываются строкой `agentAccountsRemoved` и **не удаляются** автоматически.
+- **apply**, только для отсутствующего профиля, под рабочим пользователем и без управляющего терминала (`setsid`):
+  - с `token`: секрет подаётся в stdin. Claude → `--setup-token` (подписка, `claude-subscription`). Codex (подписка ChatGPT,
+    `openai-codex`) → секрет = содержимое `auth.json` Codex: оно кладётся во временный `CODEX_HOME` (0700, удаляется) и
+    импортируется `happier connect codex --import --source native`; нативный `~/.codex` не трогается. `kind: apiKey` →
+    `--api-key` (`openai`/`anthropic`). Для Gemini токен не поддерживается.
+  - без `token`: вход через браузер: `claude --oauth --paste`, `codex --device`, `gemini --paste`, всегда `--no-open`.
+    Ссылка/код выводятся процессом на stderr apply сразу; apply ждёт завершения процесса входа (событие, не опрос;
+    потолок 15 минут). Для `--paste` владелец вставляет redirect URL в терминал, где идёт apply.
+  - нужны установленный Happier CLI и вход в Happier (`happier auth login`); иначе часть `waiting`.
+- Метки всех сервисов уходят в настройки Happier Web как `accountLabels` (`"claude-subscription/acc1": "acc1 — 20$"`);
+  старый `serverComponents.happierWeb.claudeAccountLabels` читается как раньше, `accountLabels` из `agentAccounts` его дополняет.
+- Идемпотентность: подключённый профиль/каталог не перезаписываются; расхождение метки видно в plan
+  (`метка «старая» → «новая»`), apply меняет только метку (через `happierWeb`), профиль не трогается.
+- Gemini в `agents`: `"agents": {"gemini": {"enabled": true}}` ставит Antigravity CLI (`~/.local/bin/agy`) официальным
+  установщиком `https://antigravity.google/cli/install.sh` (тот же, что у автообновления agy); `installUrl` — только переопределение.
