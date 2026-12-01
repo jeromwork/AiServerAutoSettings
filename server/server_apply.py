@@ -342,6 +342,8 @@ class System:
                     i = args.index('--noproxy')
                     del args[i:i + 2]
             if args[0] == 'apt-get':
+                # Недоступное зеркало не должно подвешивать apt на весь тайм-аут шага.
+                args = [*args[:2], '-o', 'Acquire::http::Timeout=20', '-o', 'Acquire::https::Timeout=20', '-o', 'Acquire::Retries=0', *args[2:]]
                 environment['DEBIAN_FRONTEND'] = 'noninteractive'
                 environment['NEEDRESTART_MODE'] = 'l'
             result = self.runner(args, input=input, text=True, capture_output=True, timeout=timeout, env=environment)
