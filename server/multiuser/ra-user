@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# ra-user add <имя> [--cpu N] [--mem 2GiB] [--disk 20GiB] [--key <pub|файл>] | del <имя> | list | profile
+# Контейнер пользователя из образа ra-base с профилем ra-user. Идемпотентно. Нужен sudo без пароля для incus.
+set -euo pipefail
+I="sudo -n incus"
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+STATE="${RA_USER_STATE:-$HOME/.local/share/ra-user}"
+die(){ echo "ra-user: $*" >&2; exit 1; }
+valid(){ [[ "$1" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "имя: a-z, 0-9, '-', до 31 символа"; }
+cmd="${1:-}"; shift || true
+case "$cmd" in
+profile)
+  $I profile show ra-user >/dev/null 2>&1 || $I profile create ra-user
+  $I profile edit ra-user < "$HERE/ra-user.profile.yaml" ;;
+add)
+  name="${1:-}"; shift || true; valid "$name"
+  cpu=""; mem=""; disk=""; key=""
+  while [ $# -gt 0 ]; do case "$1" in
+    --cpu) cpu="$2"; shift 2;; --mem) mem="$2"; shift 2;; --disk) disk="$2"; shift 2;;
+    --key) key="$2"; shift 2;; *) die "неизвестный параметр $1";; esac; done
+  $I profile show ra-user >/dev/null 2>&1 || "$0" profile
+  $I image info ra-base >/dev/null 2>&1 || die "нет образа ra-base: bash $HERE/ra-base-build.sh"
+  if ! $I info "$name" >/dev/null 2>&1; then
+    $I init ra-base "$name" -p ra-user
+  fi
+  [ -z "$cpu" ] || $I config set "$name" limits.cpu "$cpu"
+  [ -z "$mem" ] || $I config set "$name" limits.memory "$mem"
+  [ -z "$disk" ] || $I config device override "$name" root size="$disk" 2>/dev/null || { [ -z "$disk" ] || $I config device set "$name" root size "$disk"; }
+  [ "$($I list "$name" -f csv -c s)" = RUNNING ] || $I start "$name"
+  # ключ входа: свой (--key) или сгенерированный на хосте
+  if [ -z "$key" ]; then
+    d="$STATE/$name"; mkdir -p "$d"; chmod 700 "$d"
+    [ -f "$d/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C "ra-user-$name" -f "$d/id_ed25519"
+    key="$d/id_ed25519.pub"
+  fi
+  [ -f "$key" ] && key="$(cat "$key")"
+  case "$key" in ssh-*|ecdsa-*|sk-*) ;; *) die "--key: не публичный ключ ssh";; esac
+  for _ in $(seq 1 90); do $I exec "$name" -- systemctl is-active ssh >/dev/null 2>&1 && break; sleep 1; done
+  printf '%s\n' "$key" | $I exec "$name" -- sh -c 'k=$(cat); f=/home/user/.ssh/authorized_keys; grep -qxF "$k" $f || echo "$k" >> $f; chown user:user $f'
+  ip=""; for _ in $(seq 1 60); do ip="$($I list "$name" -f csv -c 4 | sed 's/ .*//')"; [ -n "$ip" ] && break; sleep 1; done
+  hk="$($I exec "$name" -- cat /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $1" "$2}')"
+  echo "name: $name"; echo "ip: $ip"; echo "hostkey: $hk"
+  [ ! -f "$STATE/$name/id_ed25519" ] || echo "key: $STATE/$name/id_ed25519" ;;
+del)
+  name="${1:-}"; valid "$name"
+  $I info "$name" >/dev/null 2>&1 && $I delete -f "$name"
+  rm -rf "${STATE:?}/$name"; echo "удалён: $name" ;;
+list)
+  $I list -f csv -c n,s,4,l,m -- 2>/dev/null | while IFS=, read -r n s ip _; do
+    p="$($I config show "$n" | awk '/^profiles:/{f=1;next} f&&/- ra-user/{print "ra-user"}')"
+    [ "$p" = ra-user ] && echo "$n $s ${ip%% *}"; done; true ;;
+*) echo "usage: ra-user add <имя> [--cpu N --mem 2GiB --disk 20GiB --key K] | del <имя> | list | profile"; exit 2;;
+esac

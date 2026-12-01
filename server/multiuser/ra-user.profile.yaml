@@ -1,0 +1,24 @@
+# Профиль Incus ra-user (применяет ra-user profile). Без raw.idmap и без disk-монтирований хоста:
+# uid контейнера мапится в субординатный диапазон root (по умолчанию incus), не на uid хоста.
+# Выход в интернет: мост incusbr0 БЕЗ NAT; трафик контейнера уходит только в tun sing-box хоста (роль host в server-apply), иначе DROP.
+# Лимиты здесь только по умолчанию; на пользователя их ставит `ra-user add --cpu --mem --disk`.
+description: RemoteAgents user container (no host mounts, no idmap)
+config:
+  limits.cpu: "2"
+  limits.memory: 2GiB
+  security.nesting: "true"      # docker/incus внутри контейнера для проектов пользователя
+  security.privileged: "false"
+devices:
+  eth0:
+    name: eth0
+    network: incusbr0
+    type: nic
+  root:
+    path: /
+    pool: default
+    size: 20GiB
+    type: disk
+  tun:
+    path: /dev/net/tun
+    source: /dev/net/tun
+    type: unix-char                # ЛВС/VPN внутри контейнера
