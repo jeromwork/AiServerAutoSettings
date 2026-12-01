@@ -98,6 +98,8 @@ server/happier_web.py
 server/happier_web_common.py
 server/happier_web_release.py
 server/happier_web_quotas.py
+server/host_role.py
+server/host-config.schema.json
 server/egress_lock.py
 server/egress-lock.schema.json
 server/agy_usage_scrape.py
