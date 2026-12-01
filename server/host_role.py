@@ -497,7 +497,8 @@ class Engine:
         try:
             for path, (text, mode) in files.items():
                 s.write(path, text, mode)
-            s.run(['sing-box', 'check', '-c', s.path(ETC + '/sing-box.json')])
+            if not self.shared:
+                s.run(['sing-box', 'check', '-c', s.path(ETC + '/sing-box.json')])
             s.run(['systemctl', 'daemon-reload'], change=True)
             s.run(['systemctl', 'enable', *units], change=True)
             s.run(['systemctl', 'restart', 'ra-host-net.service'], change=True)   # nft первым: fail-closed
