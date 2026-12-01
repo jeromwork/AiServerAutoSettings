@@ -56,8 +56,9 @@ def retry_delay(raw, stamp, interval):
     return max(interval * 2, retry)
 
 
-def discover(home, labels=None):
+def discover(home, labels=None, account_labels=None):
     home = Path(home)
+    account_labels = account_labels if isinstance(account_labels, dict) else {}
     labels = {'acc1': '20$', 'acc2': '100$', 'default': '100$', 'native': '100$', **(labels or {})}
     result = {}
 
@@ -84,6 +85,25 @@ def discover(home, labels=None):
     for path in sorted(happier.glob('servers/*/daemon/connected-services/homes/claude-subscription/*/claude/claude-config/.credentials.json')):
         oauth = claude_oauth(path)
         add('claude', 'Claude ' + labels.get(path.parents[2].name, path.parents[2].name), oauth.get('accessToken'), oauth.get('scopes', []))
+    # Аккаунты, выданные человеку (ra-user): Happier материализует профиль в homes/<сервис>/<профиль> при запуске сессии.
+    for path in sorted(happier.glob('servers/*/daemon/connected-services/homes/openai-codex/*/codex/codex-home/auth.json')):
+        tokens = (read_json(path, {}) or {}).get('tokens')
+        tokens = tokens if isinstance(tokens, dict) else {}
+        add('codex', account_labels.get('openai-codex/' + path.parents[2].name, 'Codex ' + path.parents[2].name), tokens.get('access_token'), account_id=tokens.get('account_id'))
+    for path in sorted(happier.glob('servers/*/daemon/connected-services/homes/antigravity/*/agy/antigravity-cli/antigravity-oauth-token')):
+        agy = read_json(path, {}) or {}
+        token = agy.get('token', agy) if isinstance(agy, dict) else {}
+        if isinstance(token, dict) and isinstance(token.get('access_token'), str) and token['access_token']:
+            add('gemini', account_labels.get('antigravity/' + path.parents[2].name, 'Gemini ' + path.parents[2].name), token['access_token'])
+    for path in sorted((home / '.config/remoteagents/granted/openai-codex').glob('*.json')):
+        tokens = (read_json(path, {}) or {}).get('tokens')
+        tokens = tokens if isinstance(tokens, dict) else {}
+        add('codex', account_labels.get('openai-codex/' + path.stem, 'Codex ' + path.stem), tokens.get('access_token'), account_id=tokens.get('account_id'))
+    for path in sorted((home / '.config/remoteagents/granted/antigravity').glob('*.json')):
+        agy = read_json(path, {}) or {}
+        token = agy.get('token', agy) if isinstance(agy, dict) else {}
+        if isinstance(token, dict) and isinstance(token.get('access_token'), str) and token['access_token']:
+            add('gemini', account_labels.get('antigravity/' + path.stem, 'Gemini ' + path.stem), token['access_token'])
     oauth = claude_oauth(home / '.claude/.credentials.json')
     add('claude', 'Claude сервера', oauth.get('accessToken'), oauth.get('scopes', []))
     try:
@@ -246,7 +266,9 @@ class Poller:
         if not self.options.get('enabled', True):
             self.accounts = {}
         else:
-            accounts = discover(self.home, {**(self.options.get('claudeAccountLabels') or {}), **{k.split('/', 1)[1]: v for k, v in (self.options.get('accountLabels') or {}).items() if k.startswith('claude-subscription/')}})
+            # метки выданных аккаунтов ra-user перечитываются при каждом проходе (файл меняется при выдаче/снятии)
+            labels = {**(self.options.get('accountLabels') or {}), **(read_json(self.home / '.config/remoteagents/account-labels.json', {}) or {})}
+            accounts = discover(self.home, {**(self.options.get('claudeAccountLabels') or {}), **{k.split('/', 1)[1]: v for k, v in labels.items() if k.startswith('claude-subscription/')}}, labels)
             present = {a['id'] for a in accounts}
             self.accounts = {k: v for k, v in self.accounts.items() if k in present}
             for account in accounts:

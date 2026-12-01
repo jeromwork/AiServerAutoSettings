@@ -45,7 +45,7 @@ def settings(home=None):
     item = read_json(home / '.config/remoteagents/happier-web.json', {})
     return dict(port=item.get('port', 47831), keepReleases=item.get('keepReleases', 2),
                 keepChats=item.get('keepChats', 8), defaultPermissionMode=item.get('defaultPermissionMode', 'yolo'),
-                claudeAccountLabels=item.get('claudeAccountLabels', {'acc1': '20$', 'acc2': '100$'}), accountLabels=item.get('accountLabels', {}), quotas=item.get('quotas', {}), serverUrl=item.get('serverUrl'))
+                claudeAccountLabels=item.get('claudeAccountLabels', {'acc1': '20$', 'acc2': '100$'}), accountLabels={**item.get('accountLabels', {}), **(read_json(home / '.config/remoteagents/account-labels.json', {}) or {})}, quotas=item.get('quotas', {}), serverUrl=item.get('serverUrl'))
 
 
 def server_origin(value):

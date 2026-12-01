@@ -64,7 +64,7 @@ def service_id(item):
         return 'anthropic' if api_key(item) else 'claude-subscription'
     if item['service'] == 'codex':
         return 'openai' if api_key(item) else 'openai-codex'
-    return 'gemini'
+    return 'antigravity'  # Gemini = Google Antigravity (agy): сервис Happier `antigravity`, команда `connect agy`
 
 
 def key(item):
@@ -76,7 +76,7 @@ def labels(accounts):
 
 
 def connect_args(item, binary):
-    base = [binary, 'connect', item['service'], '--profile', item['id']]
+    base = [binary, 'connect', 'agy' if item['service'] == 'gemini' else item['service'], '--profile', item['id']]
     if item.get('token'):
         if api_key(item):
             return base + ['--no-open', '--api-key']

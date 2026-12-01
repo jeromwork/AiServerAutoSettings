@@ -2,8 +2,8 @@
 """Пользователь из своего конфига: `ra-user add user-<имя>.json` (контейнер Incus, свой Happier, выданные аккаунты).
 
 Строго идемпотентно: существующий контейнер не пересоздаётся и не перезаписывается; чужие контейнеры не трогаются.
-Аккаунты агентов — каталоги профилей админа монтируются в контейнер только для чтения (Incus disk, readonly);
-учётные данные не читаются. Секреты идут только через stdin, не через argv.
+Аккаунты агентов (assignedTo) подключаются в Happier ЭТОГО человека (`happier connect --import` из профиля админа);
+настоящий refresh-токен Codex остаётся у админа. Секреты идут только через stdin, не через argv.
 """
 import base64
 import hashlib
@@ -37,8 +37,21 @@ LAN_UNIT = '/etc/systemd/system/ra-lan.service'
 LAN_SERVICE = ('[Unit]\nDescription=RemoteAgents LAN VPN (user)\nAfter=network-online.target\nWants=network-online.target\n'
                '[Service]\nType=simple\nExecStart=/usr/sbin/openvpn --config ' + LAN_DIR + '/client.conf --cd ' + LAN_DIR + '\n'
                'Restart=on-failure\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n')
+CLOUD_SERVICES = ('openai-codex', 'antigravity')
+OWNER_REFRESH = 'ra-owner-refreshes'  # вместо настоящего refresh-токена Codex в копии человека
+WRAP = ('import os,sys,shutil,subprocess,tempfile\nenv,rel=sys.argv[1:3]\nd=tempfile.mkdtemp()\ntry:\n os.chmod(d,0o700)\n'
+        ' p=os.path.join(d,rel);os.makedirs(os.path.dirname(p),0o700,exist_ok=True)\n'
+        ' fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);os.write(fd,sys.stdin.buffer.read());os.close(fd)\n'
+        ' sys.exit(subprocess.run(sys.argv[3:],env=dict(os.environ,**{env:d}),stdin=subprocess.DEVNULL).returncode)\nfinally:\n shutil.rmtree(d,True)\n')
+# Облако Happier человека его же токеном (из access.key): list — профили сервиса, delete — убрать выданный профиль.
+CLOUD_JS = ("const fs=require('fs');const [a,s,p]=process.argv.slice(1);"
+            "const t=JSON.parse(fs.readFileSync(process.env.HOME+'/.happier/servers/'+process.env.RA_SERVER+'/access.key','utf8')).token;"
+            "const u='https://api.happier.dev/v2/connect/'+encodeURIComponent(s)+'/profiles';"
+            "(async()=>{const r=a==='delete'?await fetch(u+'/'+encodeURIComponent(p)+'/credential',{method:'DELETE',headers:{Authorization:'Bearer '+t}}):await fetch(u,{headers:{Authorization:'Bearer '+t}});"
+            "if(!r.ok)process.exit(2);process.stdout.write(a==='delete'?'{}':JSON.stringify(await r.json()));})().catch(()=>process.exit(3))")
 UNIT = '/etc/systemd/system/ra-happier.service'
 LABELS = HOME + '/.config/remoteagents/account-labels.json'
+GRANTED = HOME + '/.config/remoteagents'
 SERVICE = ('[Unit]\nDescription=RemoteAgents Happier (user)\nAfter=network-online.target\n[Service]\nType=simple\nUser=user\n'
            'Environment=HOME=' + HOME + '\nEnvironment=HAPPIER_HOME_DIR=' + HOME + '/.happier\n'
            'Environment=PATH=' + HOME + '/.local/bin:/usr/local/bin:/usr/bin:/bin\n'
@@ -130,11 +143,12 @@ def device_name(service, profile):
 class Engine:
     """system — server_apply.System (run/path); accounts — agentAccounts мастер-конфига; admin_home — домашняя папка админа."""
 
-    def __init__(self, cfg, system, accounts=(), admin_home='/root', secrets=None, host=None):
+    def __init__(self, cfg, system, accounts=(), admin_home='/root', secrets=None, host=None, master_path=''):
         self.cfg, self.s = validate(json.loads(json.dumps(cfg))), system
         self.name = self.cfg['name']
         self.accounts, self.admin_home, self.secrets = list(accounts), Path(admin_home), dict(secrets or {})
         self.host = host or {}
+        self.master_path = master_path
         self.rows = []
         self.server = self.cfg.get('happier', {}).get('server', 'cloud')
         self.key_path = '%s/.happier/servers/%s/access.key' % (HOME, self.server)
@@ -364,40 +378,141 @@ class Engine:
         require(ok, 'Happier-веб контейнера не ответил на health.')
         return self.row('web', 'ready', 'Happier-веб контейнера установлен (127.0.0.1:%d)' % WEB_PORT)
 
+    # ---------- выданные аккаунты: подключение в Happier ЭТОГО человека ----------
+    def grant_source(self, a, svc):
+        """(содержимое для импорта, отпечаток) из профиля админа; None — профиль у админа не подключён.
+
+        Codex вращает refresh-токен: настоящий остаётся только у админа (его Happier — единственный, кто обновляет),
+        человеку уходит копия с заглушкой вместо refresh-токена, а свежий access-токен — при каждом обновлении у админа
+        (systemd path-юнит, событие). Google (agy) refresh-токены не вращает: копия целиком, человек обновляет сам."""
+        root = self.s.path(self.admin_home / '.happier/servers' / self.server / 'daemon/connected-services/homes' / svc / a['id'])
+        try:
+            if svc == 'openai-codex':
+                data = json.loads((root / 'codex/codex-home/auth.json').read_text())
+                tokens = data.get('tokens') if isinstance(data.get('tokens'), dict) else {}
+                fp = hashlib.sha256(str(tokens.get('access_token')).encode()).hexdigest()
+                for holder in (data, tokens):
+                    if 'refresh_token' in holder:
+                        holder['refresh_token'] = OWNER_REFRESH
+                return json.dumps(data), fp
+            if svc == 'antigravity':
+                text = (root / 'agy/antigravity-cli/antigravity-oauth-token').read_text()
+                token = json.loads(text)
+                token = token.get('token', token) if isinstance(token, dict) else {}
+                return text, hashlib.sha256(str(token.get('refresh_token')).encode()).hexdigest()
+        except (OSError, ValueError, AttributeError):
+            return None
+        raise Error('выдача аккаунтов сервиса «%s» не поддерживается (codex и gemini/agy)' % svc)
+
+    def cloud(self, action, svc='', profile=''):
+        """Профили connected-services в аккаунте Happier человека (JSON из контейнера) или delete одного."""
+        out = self.incus('exec', self.name, '--', 'runuser', '-u', 'user', '--', 'env', 'HOME=' + HOME, 'RA_SERVER=' + self.server,
+                         'node', '-e', CLOUD_JS, action, svc, profile, check=False, change=action == 'delete', timeout=60)
+        require(out.returncode == 0, 'облако Happier человека недоступно (%s)' % action)
+        return json.loads(out.stdout or '{}')
+
+    def provider_clis(self, services):
+        """Для выданного аккаунта нужен CLI провайдера: libatomic1 (codex) и управляемая установка Happier (идемпотентно)."""
+        names = {'openai-codex': 'codex', 'antigravity': 'agy'}
+        if 'openai-codex' in services and self.sh('dpkg -s libatomic1 >/dev/null 2>&1').returncode != 0:
+            self.sh('DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libatomic1', check=True, change=True, timeout=300)
+        for svc in sorted(services):
+            self.sh('runuser -u user -- env HOME=%s %s/.local/bin/happier install provider %s' % (HOME, HOME, names[svc]), check=True, change=True, timeout=300)
+
     def accounts_part(self, apply):
         box = self.box()
-        want = self.desired_accounts()
-        have = {n: d for n, d in ((box or {}).get('devices') or {}).items() if n.startswith(DEV)}
-        notes, waiting = [], []
-        add, drop = [], sorted(set(have) - set(want))
-        for dev, (a, svc) in sorted(want.items()):
+        everything = self.desired_accounts()
+        # Codex и Gemini(agy) — в Happier человека; остальное (claude) — прежняя схема: профиль админа монтируется только для чтения
+        want = {s + '/' + a['id']: (a, s) for a, s in everything.values() if s in CLOUD_SERVICES}
+        mounts = {dev: v for dev, v in everything.items() if v[1] not in CLOUD_SERVICES}
+        have_mounts = {n: d for n, d in ((box or {}).get('devices') or {}).items() if n.startswith(DEV)}
+        old = sorted(set(have_mounts) - set(mounts))
+        add_mounts, waiting = [], []
+        for dev, (a, svc) in sorted(mounts.items()):
             src = self.admin_home / '.happier/servers/cloud/daemon/connected-services/homes' / svc / a['id']
-            path = '%s/.happier/servers/%s/daemon/connected-services/homes/%s/%s' % (HOME, self.server, svc, a['id'])
-            if dev in have:
-                continue
             real = self.s.path(src)
+            if dev in have_mounts:
+                continue
             if not real.is_dir() or real.is_symlink():
                 waiting.append(a['label'] + ' (профиль у админа не подключён)')
                 continue
-            add.append((dev, str(src), path, a['label']))
-        if box is None:
-            notes.append('после создания контейнера: подключить %d, снять 0' % len(want))
+            add_mounts.append((dev, str(src), '%s/.happier/servers/%s/daemon/connected-services/homes/%s/%s' % (HOME, self.server, svc, a['id'])))
+        granted = dict(self.state().get('granted', {}))
+        add, drop = [], sorted(set(granted) - set(want))
+        online = box is not None and self.sh('test -s ' + self.key_path).returncode == 0
+        have = {}
+        if online and (want or granted):
+            have = {s: set(p['profileId'] for p in self.cloud('list', s).get('profiles', [])) for s in {s for _, s in want.values()} | {k.split('/')[0] for k in granted}}
+        for k, (a, svc) in sorted(want.items()):
+            got = self.grant_source(a, svc)
+            if got is None:
+                waiting.append(a['label'] + ' (профиль у админа не подключён)')
+            elif (granted.get(k) != got[1] or a['id'] not in have.get(svc, ())
+                  or online and self.sh('test -s %s/granted/%s/%s.json' % (GRANTED, svc, a['id'])).returncode != 0):
+                add.append((k, a, svc, got))
+        waiting_text = '; ждут: ' + ', '.join(waiting) if waiting else ''
+        if box is not None and not online and (want or granted):  # (вход нужен только для выдачи в Happier)
+            return self.row('accounts', 'waiting', 'выданные аккаунты: ждёт вход в Happier человека')
+        text = 'выданные аккаунты: подключить/обновить %d, снять %d' % (len(add) + len(add_mounts), len(drop) + len(old))
         if not apply or box is None:
-            state = 'change' if add or drop or box is None and want else 'ready'
-            text = 'выданные аккаунты: подключить %d, снять %d' % (len(add), len(drop)) + ('; ждут: ' + ', '.join(waiting) if waiting else '')
-            return self.row('accounts', 'waiting' if waiting and not add and not drop and box is not None else state, text)
-        for dev, src, path, _ in add:
-            # shift=true: владелец профиля на хосте виден внутри под тем же uid (иначе 0700 не прочитать); readonly — запись невозможна.
+            return self.row('accounts', 'change' if add or add_mounts or drop or old or box is None and (want or mounts) else 'ready', text + waiting_text)
+        for dev in old:
+            self.incus('config', 'device', 'remove', self.name, dev, check=True, change=True)  # отозванный или переведённый в Happier человека
+        for dev, src, path in add_mounts:
+            # shift=true: владелец профиля на хосте виден внутри под тем же uid; readonly — запись невозможна.
             self.incus('config', 'device', 'add', self.name, dev, 'disk', 'source=' + src, 'path=' + path, 'readonly=true', 'shift=true', check=True, change=True)
-        for dev in drop:
-            self.incus('config', 'device', 'remove', self.name, dev, check=True, change=True)  # отозванный аккаунт; данные пользователя не затронуты
-        table = {module('agent_accounts').key(a): a['label'] for a, _ in want.values()}
+        if old and want:  # точки монтирования, созданные Incus под root, мешают Happier человека
+            self.sh('chown -R user:user %s/.happier' % HOME, change=True)
+        if add:
+            self.provider_clis({svc for _, _, svc, _ in add})
+        for k, a, svc, (payload, fp) in add:
+            cmd = ['exec', self.name, '--', 'runuser', '-u', 'user', '--', 'env', 'HOME=' + HOME, 'python3', '-I', '-c', WRAP]
+            if svc == 'openai-codex':
+                cmd += ['CODEX_HOME', 'auth.json', HOME + '/.local/bin/happier', 'connect', 'codex', '--profile', a['id'], '--import', '--source', 'native']
+            else:
+                cmd += ['GEMINI_HOME', 'antigravity-cli/antigravity-oauth-token', HOME + '/.local/bin/happier', 'connect', 'agy', '--profile', a['id'], '--import', '--source', 'cli']
+            res = self.incus(*cmd, input=payload, check=False, change=True, timeout=120)
+            require(res.returncode == 0, a['label'] + ': подключение к Happier человека не удалось (вывод скрыт)')
+            # копия для полосок расхода веба (до первого запуска сессии Happier профиль не материализован); 0600, владелец — человек
+            self.sh('umask 077; d=%s/granted/%s; mkdir -p $d && cat > $d/%s.json && chown -R user:user %s/.config' % (GRANTED, svc, a['id'], HOME),
+                    input=payload, check=True, change=True)
+            granted[k] = fp
+        for k in drop:
+            svc, pid = k.split('/', 1)
+            self.cloud('delete', svc, pid)
+            self.sh('rm -rf %s/.happier/servers/%s/daemon/connected-services/homes/%s/%s' % (HOME, self.server, svc, pid), change=True)
+            self.sh('rm -f %s/granted/%s/%s.json' % (GRANTED, svc, pid), change=True)
+            granted.pop(k, None)
+        if add or drop:
+            self.save_state(granted=granted)
+        self.sync_units()
+        table = {module('agent_accounts').key(a): a['label'] for a, _ in everything.values()}
         text = json.dumps(table, ensure_ascii=False, sort_keys=True) + '\n'
         cur = self.sh('cat ' + LABELS)
         if cur.returncode != 0 or cur.stdout.strip() != text.strip():
             self.sh('umask 077; mkdir -p %s && cat > %s && chown -R user:user %s/.config' % (LABELS.rsplit('/', 1)[0], LABELS, HOME), input=text, check=True, change=True)
         return self.row('accounts', 'waiting' if waiting else 'ready',
-                        'выданные аккаунты: подключено %d, снято %d' % (len(add), len(drop)) + ('; ждут: ' + ', '.join(waiting) if waiting else ''))
+                        'выданные аккаунты: подключено/обновлено %d, снято %d' % (len(add) + len(add_mounts), len(drop) + len(old)) + waiting_text)
+
+    def sync_units(self):
+        """Событие вместо таймера: при обновлении Codex-токена у админа (auth.json) systemd запускает `ra-user sync-accounts`."""
+        if not self.master_path:
+            return False
+        files = sorted({str(self.admin_home / '.happier/servers' / self.server / 'daemon/connected-services/homes/openai-codex' / a['id'] / 'codex/codex-home/auth.json')
+                        for a, svc in self.desired_accounts().values() if svc == 'openai-codex'})
+        if not files:
+            return False
+        path = ('[Unit]\nDescription=RemoteAgents: свежий Codex-токен админа людям\n[Path]\n' + ''.join('PathChanged=%s\n' % f for f in files)
+                + 'Unit=ra-accounts-sync.service\n[Install]\nWantedBy=multi-user.target\n')
+        service = ('[Unit]\nDescription=RemoteAgents: выдача аккаунтов людям\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/ra-user sync-accounts --master '
+                   + self.master_path + '\nTimeoutStartSec=10min\n')
+        changed = False
+        for name, text in (('ra-accounts-sync.path', path), ('ra-accounts-sync.service', service)):
+            changed = bool(self.s.write('/etc/systemd/system/' + name, text, 0o644)) or changed
+        if changed:
+            self.s.run(['systemctl', 'daemon-reload'], check=True, change=True)
+        self.s.run(['systemctl', 'enable', '--now', 'ra-accounts-sync.path'], check=False, change=changed)
+        return changed
 
     def projects(self, apply):
         box = self.box()
@@ -563,6 +678,8 @@ def main(argv=None, system=None):
         a.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''), help='мастер-конфиг (agentAccounts, host)')
         a.add_argument('--secrets-stdin', action='store_true')
     sub.add_parser('list')
+    sy = sub.add_parser('sync-accounts', help='обновить выданные аккаунты у всех людей из мастер-конфига (запускает systemd при обновлении токена админа)')
+    sy.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
     sh = sub.add_parser('show')
     sh.add_argument('name')
     sh.add_argument('--json', action='store_true')
@@ -589,12 +706,27 @@ def main(argv=None, system=None):
         alias = remove(system, args.name, args.confirm)
         print('удалён: %s; снимок сохранён как образ %s' % (args.name, alias))
         return 0
+    if args.command == 'sync-accounts':
+        require(args.master, 'Нужен --master <мастер-конфиг>.')
+        master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
+        home = app.Engine(master, secrets, system).worker()[2]
+        bad = 0
+        for u in master.get('host', {}).get('users', []):
+            if not u.get('file'):
+                continue
+            engine = Engine(load(u['file']), system, master.get('agentAccounts', []), home, secrets, master.get('host', {}), str(Path(args.master).resolve()))
+            if engine.box() is not None:
+                engine.part('accounts', lambda: engine.accounts_part(True))
+            for row in engine.rows:
+                print('%-8s %s: %s' % (row['state'], row['part'], row['summary']))
+                bad += row['state'] not in ('ready', 'change')
+        return 1 if bad else 0
     require(args.master, 'Нужен --master <мастер-конфиг> (или RA_MASTER_CONFIG): оттуда выданные аккаунты и ресурсы.')
     master, secrets = app.read_input(args.master, sys.stdin, args.secrets_stdin, diagnostic=system)
     cfg = load(args.file)
     home = app.Engine(master, secrets, system).worker()[2]
     host = master.get('host', {})
-    engine = Engine(cfg, system, master.get('agentAccounts', []), home, secrets, host)
+    engine = Engine(cfg, system, master.get('agentAccounts', []), home, secrets, host, str(Path(args.master).resolve()))
     rows = engine.run(args.command == 'add')
     for row in rows:
         print('%-8s %s: %s' % (row['state'], row['part'], row['summary']))
