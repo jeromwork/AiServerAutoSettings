@@ -102,7 +102,7 @@ class IssueTests(unittest.TestCase):
         self.assertIn('ra-pc:ann', uf['ssh']['keys'][0])
         sb = ri.secretbox()
         k = sb.derive('pw', cfg['kdf'])
-        self.assertEqual(sb.decrypt(cfg['paths']['secrets']['happier-access-key-ann'], k), HAPPIER)
+        self.assertEqual(json.loads(sb.decrypt(cfg['paths']['secrets']['happier-access-key-ann'], k)), HAPPIER)
         self.assertIn('PRIVATE KEY', sb.decrypt(cfg['server']['key'], k))
 
     def write_pw(self):

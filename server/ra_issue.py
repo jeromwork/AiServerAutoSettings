@@ -201,7 +201,7 @@ def build_config(master, secrets, info, priv, pc, password):
     cfg['server']['key'] = sb.encrypt(cfg['server']['key'], k)
     if 'channel' in cfg['paths']:
         cfg['paths']['channel'] = sb.encrypt(cfg['paths']['channel'], k)
-    cfg['paths']['secrets'] = {n: sb.encrypt(v, k) for n, v in cfg['paths']['secrets'].items()}
+    cfg['paths']['secrets'] = {n: sb.encrypt(json.dumps(v), k) for n, v in cfg['paths']['secrets'].items()}
     return json.dumps(cfg, ensure_ascii=False, separators=(',', ':'))
 
 
