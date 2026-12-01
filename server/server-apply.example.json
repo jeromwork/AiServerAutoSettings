@@ -55,5 +55,29 @@
   },
   "agent": {
     "sudo": "full"
+  },
+  "egress": {
+    "mode": "observe",
+    "hint": "Замок выхода: наружу только через proxyOut. Сначала observe (только журнал ra-egress-drop), потом proxy-only.",
+    "exitIps": [
+      "203.0.113.20"
+    ],
+    "proxyServerIps": [
+      "203.0.113.20"
+    ],
+    "dns": [
+      "1.1.1.1"
+    ],
+    "tunInterface": "tun0",
+    "directCidrs": [],
+    "allow": [
+      {
+        "ip": "203.0.113.77",
+        "proto": "udp",
+        "port": 1313,
+        "user": "root",
+        "hint": "OpenVPN клиники (root -> сервер клиники)"
+      }
+    ]
   }
 }
