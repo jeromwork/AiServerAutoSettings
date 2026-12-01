@@ -51,6 +51,13 @@ UNITS = {
 }
 
 
+SHARED_UNIT = (
+    '[Unit]\nDescription=RemoteAgents host: правила выхода контейнеров (nftables, policy routing; общий TUN базовой сети)\n'
+    'Before=incus.service\nAfter=network-pre.target\nWants=network-pre.target\n\n'
+    '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=' + LIB + '/ra-host-net.sh base\n\n'
+    '[Install]\nWantedBy=multi-user.target\n')
+
+
 class Error(Exception):
     pass
 
@@ -161,8 +168,10 @@ def _sha(value):
 
 
 class Engine:
-    def __init__(self, config, secrets=None, system=None, ssh_checked=False, public_only=False):
+    def __init__(self, config, secrets=None, system=None, ssh_checked=False, public_only=False, shared=False, tun=None):
         self.config = json.loads(json.dumps(config))
+        # shared: в мастер-конфиге есть serverNetwork/egress — контейнеры выходят через общий TUN базовой сети, своего sing-box нет.
+        self.shared, self.tun = bool(shared), tun or (TUN if not shared else 'ra-tun')
         self.secrets = dict(secrets or {})
         self.s = system
         self.rows = []
@@ -241,10 +250,10 @@ class Engine:
                  '    type filter hook forward priority -10; policy accept;',
                  '    iifname "%s" meta nfproto ipv6 drop' % BRIDGE,
                  '    oifname "%s" meta nfproto ipv6 drop' % BRIDGE,
-                 '    iifname "%s" oifname "%s" accept' % (BRIDGE, TUN)]
+                 '    iifname "%s" oifname "%s" accept' % (BRIDGE, self.tun)]
         if bridge:
             lines.append('    iifname "%s" ip daddr %s tcp dport %d accept' % (BRIDGE, bridge['address'], bridge['port']))
-        lines += ['    iifname "%s" accept' % TUN,
+        lines += ['    iifname "%s" accept' % self.tun,
                   '    oifname "%s" ct state established,related accept' % BRIDGE,
                   '    iifname "%s" drop' % BRIDGE,
                   '    oifname "%s" drop' % BRIDGE, '  }', '  chain input {',
@@ -252,6 +261,9 @@ class Engine:
                   '    iifname "%s" meta nfproto ipv6 drop' % BRIDGE,
                   '    iifname "%s" ct state established,related accept' % BRIDGE,
                   '    iifname "%s" udp sport 68 udp dport 67 accept' % BRIDGE]
+        if self.shared:  # DNS контейнеров: dnsmasq моста (наружу его запросы идут через разрешённый egress.resolvers)
+            lines += ['    iifname "%s" ip daddr %s udp dport 53 accept' % (BRIDGE, self.gateway),
+                      '    iifname "%s" ip daddr %s tcp dport 53 accept' % (BRIDGE, self.gateway)]
         if bridge and bridge['address'] == self.gateway:
             lines.append('    iifname "%s" tcp dport %d accept' % (BRIDGE, bridge['port']))
         lines += ['    iifname "%s" drop' % BRIDGE, '  }', '  chain output {',
@@ -260,6 +272,11 @@ class Engine:
         return '\n'.join(lines) + '\n'
 
     def script(self):
+        if self.shared:
+            return ('#!/bin/bash\n# Генерируется server-apply (роль host, общий TUN). Не редактировать.\nset -eu\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin\n'
+                    'case "${1:-}" in\nbase)\n  sysctl -qw net.ipv4.ip_forward=1\n  nft -f %s/nft.conf\n'
+                    '  ip -6 rule del priority 110 2>/dev/null || true\n  ip -6 rule add priority 110 iif %s prohibit ;;\n'
+                    '*) echo "usage: $0 base" >&2; exit 2 ;;\nesac\n') % (ETC, BRIDGE)
         bridge = self.config.get('bridge')
         keep = ''
         if bridge and bridge['address'] != self.gateway:
@@ -275,10 +292,13 @@ class Engine:
 
     def files(self):
         data = {
-            ETC + '/sing-box.json': (json.dumps(self.singbox_config(), indent=1, sort_keys=True) + '\n', 0o600),
             ETC + '/nft.conf': (self.nft(), 0o644),
             LIB + '/ra-host-net.sh': (self.script(), 0o755),
         }
+        if self.shared:
+            data['/etc/systemd/system/ra-host-net.service'] = (SHARED_UNIT, 0o644)
+            return data
+        data[ETC + '/sing-box.json'] = (json.dumps(self.singbox_config(), indent=1, sort_keys=True) + '\n', 0o600)
         for name, text in UNITS.items():
             data['/etc/systemd/system/' + name] = (text, 0o644)
         return data
@@ -288,6 +308,9 @@ class Engine:
         net = {'ipv4.address': self.gateway + '/' + str(self.subnet.prefixlen), 'ipv4.nat': 'false', 'ipv4.dhcp': 'true',
                'ipv6.address': 'none', 'dns.mode': 'none',
                'raw.dnsmasq': 'dhcp-option=6,' + ','.join(self.config.get('incus', {}).get('dns') or ['1.1.1.1', '8.8.8.8'])}
+        if self.shared:  # UDP-DNS наружу через HTTP-прокси невозможен: контейнеры спрашивают dnsmasq моста (шлюз)
+            net = {k: v for k, v in net.items() if k != 'raw.dnsmasq'}
+            net['dns.mode'] = 'managed'
         profile = {'description': 'RemoteAgents user container (no host mounts, no idmap)',
                    'config': {'limits.cpu': str(limits.get('cpu', 2)), 'limits.memory': limits.get('memory', '2GiB'),
                               'security.nesting': 'true', 'security.privileged': 'false'},
@@ -326,6 +349,12 @@ class Engine:
             require(got == proxy['exitIp'], 'Прокси «' + tag + '» не отвечает или выходит не с exitIp; ничего не изменено.')
 
     def chain_check(self):
+        if self.shared:
+            if self.s.run(['nft', 'list', 'table', 'inet', 'ra_host'], check=False).returncode:
+                return False, 'нет правил nftables ra_host'
+            if self.s.run(['sysctl', '-n', 'net.ipv4.ip_forward'], check=False).stdout.strip() != '1':
+                return False, 'ip_forward выключен'
+            return True, 'контейнеры выходят через общий TUN %s (замок egress закрывает остальное)' % self.tun
         url = self.config['proxyOut']['checkUrl']
         for tag, local, expected in self.probes():
             if self.ip_via(local, url) != expected:
@@ -340,7 +369,7 @@ class Engine:
     # ---------- части ----------
     def packages(self, apply):
         missing = [p for p in PACKAGES if not self.installed(p)]
-        singbox = self.s.run(['sing-box', 'version'], check=False).returncode == 0
+        singbox = self.shared or self.s.run(['sing-box', 'version'], check=False).returncode == 0
         if not missing and singbox:
             return self.row('packages', 'ready', 'пакеты на месте')
         if not apply:
@@ -452,13 +481,16 @@ class Engine:
     def egress(self, apply):
         files = self.files()
         changed = [p for p, (text, mode) in files.items() if not self.same(p, text, mode)]
-        running = all(self.s.active(u) for u in ('ra-host-net.service', 'ra-host-singbox.service'))
+        units = ('ra-host-net.service',) if self.shared else ('ra-host-net.service', 'ra-host-singbox.service')
+        running = all(self.s.active(u) for u in units)
         if not changed and running:
             ok, reason = self.chain_check()
             return self.row('egress', 'ready' if ok else 'blocked', reason if ok else reason + '; нужен apply')
         if not apply:
-            return self.row('egress', 'change', 'будут записаны sing-box, nftables, маршрутизация и службы ra-host-*; автооткат при неверном выходе')
-        self.direct_check()
+            return self.row('egress', 'change', ('будут записаны nftables и ra-host-net (выход контейнеров через общий TUN)' if self.shared else
+                                                 'будут записаны sing-box, nftables, маршрутизация и службы ra-host-*') + '; автооткат при неверном выходе')
+        if not self.shared:
+            self.direct_check()
         s = self.s
         before = {p: (s.path(p).read_bytes() if s.path(p).exists() else None) for p in files}
         was_running = running
@@ -467,9 +499,10 @@ class Engine:
                 s.write(path, text, mode)
             s.run(['sing-box', 'check', '-c', s.path(ETC + '/sing-box.json')])
             s.run(['systemctl', 'daemon-reload'], change=True)
-            s.run(['systemctl', 'enable', 'ra-host-net.service', 'ra-host-singbox.service'], change=True)
+            s.run(['systemctl', 'enable', *units], change=True)
             s.run(['systemctl', 'restart', 'ra-host-net.service'], change=True)   # nft первым: fail-closed
-            s.run(['systemctl', 'restart', 'ra-host-singbox.service'], change=True)
+            if not self.shared:
+                s.run(['systemctl', 'restart', 'ra-host-singbox.service'], change=True)
             ok, reason = self.chain_check()
             require(ok, reason)
         except Exception as exc:

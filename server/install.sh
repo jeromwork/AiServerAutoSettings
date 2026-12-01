@@ -90,4 +90,21 @@ if [ "$YES" = 0 ]; then
   case "$answer" in y|Y|yes|да) ;; *) die "отменено, ничего не изменено." ;; esac
 fi
 echo "== Применяю =="
-run apply
+# Автоподтверждение сетевых шагов: apply идёт в живой ssh-сессии. После сетевого шага проверяем, что sshd слушает порт 22,
+# а текущая сессия жива (не было SIGHUP, вывод в терминал проходит) — тогда подтверждаем; иначе сработает автооткат.
+HUP=0; trap 'HUP=1' HUP
+LOG=$(mktemp); trap 'rm -f "$LOG"' EXIT
+set +e
+rc=0
+for attempt in 1 2 3 4 5 6; do
+  run apply 2>&1 | tee "$LOG"; rc=${PIPESTATUS[0]}
+  grep -q 'ждёт нового SSH' "$LOG" || break
+  if [ "$HUP" = 0 ] && { systemctl is-active --quiet ssh || systemctl is-active --quiet sshd; } &&
+     ss -ltn 2>/dev/null | grep -qE ':22[[:space:]]' && printf 'Сеанс жив, sshd слушает: подтверждаю сетевой шаг (%s).\n' "$attempt" >&2; then
+    CONFIRM=(--confirm-ssh-checked)
+  else
+    echo "Сеанс ssh потерян или sshd не слушает: подтверждения нет, сработает автооткат." >&2
+    exit 1
+  fi
+done
+exit "$rc"

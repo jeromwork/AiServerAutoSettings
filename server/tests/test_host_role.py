@@ -71,6 +71,17 @@ class HostRoleTests(unittest.TestCase):
             engine.direct_check()
             self.assertTrue(all(a[0] != 'curl' or '-K' not in a for a in runner.calls))
 
+    def test_shared_mode_has_no_own_singbox_and_uses_base_tun(self):
+        with tempfile.TemporaryDirectory() as root:
+            system = app.System(root, runner=Runner())
+            engine = host.Engine(copy.deepcopy(EXAMPLE), SECRETS, system, shared=True, tun='ra-tun')
+            files = engine.files()
+            self.assertFalse([p for p in files if 'sing-box' in p or 'singbox' in p or 'routes' in p])
+            self.assertIn('iifname "incusbr0" oifname "ra-tun" accept', engine.nft())
+            self.assertIn('udp dport 53 accept', engine.nft())
+            self.assertNotIn('raw.dnsmasq', engine.incus_desired()[0])
+            self.assertNotIn('ra-htun', json.dumps(files))
+
     def test_proxy_without_login_is_allowed_and_has_no_credentials(self):
         with tempfile.TemporaryDirectory() as root:
             engine, _ = self.engine(root)
