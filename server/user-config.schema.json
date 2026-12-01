@@ -1,18 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "remoteagents-user",
-  "type": "object", "additionalProperties": false, "required": ["kind", "schema", "name", "happier"],
+  "type": "object", "additionalProperties": false, "required": ["kind", "schema", "name"],
   "properties": {
     "kind": { "const": "remoteagents-user" },
     "schema": { "const": 1 },
     "hint": { "type": "string" },
     "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,30}$" },
     "happier": {
-      "type": "object", "additionalProperties": false, "required": ["accessKey"],
-      "properties": {
+      "type": "object", "additionalProperties": false, "properties": {
         "server": { "type": "string", "default": "cloud" },
         "accessKey": { "type": "object", "additionalProperties": false, "required": ["secret"], "properties": { "secret": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" } } }
       }
+    },
+    "ssh": {
+      "type": "object", "additionalProperties": false,
+      "description": "Вход ПК в свой контейнер: порт хоста (иначе выделяется из 22001..22099 и запоминается) и публичные ключи ПК (в authorized_keys контейнера)",
+      "properties": { "port": { "type": "integer", "minimum": 1024, "maximum": 65535 }, "keys": { "type": "array", "maxItems": 16, "items": { "type": "string" } } }
     },
     "resources": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "integer", "minimum": 1, "maximum": 256 }, "memory": { "type": "string" }, "disk": { "type": "string" } } },
     "projects": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["git", "path"], "properties": { "git": { "type": "string" }, "path": { "type": "string", "description": "Относительно домашней папки пользователя в контейнере" } } } }

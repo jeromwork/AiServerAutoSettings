@@ -9,7 +9,7 @@ function Get-WizardApplyMode([string]$Root,$Request) {
     return Get-WizardAdminMode $Root $Request
 }
 function Get-WizardApplyFiles([string]$Bundle) {
-    $names=@('server_apply.py','host_role.py','ra_user.py','ra-user.sh','user-config.schema.json','host-config.schema.json','egress_lock.py','egress-lock.schema.json','server-apply.sh','base_network.py','lan_share.py','lan_pc_access.py','server_recovery.py','server_components.py','server_packages.py','component_files.py','happier-web.schema.json','agent_accounts.py','happier_web.py','happier_web_common.py','happier_web_release.py','happier_web_quotas.py','agy_usage_scrape.py','happier_web_settings.cjs','happier_web_verify.cjs','happier_web_addon.js','lan_vpn.py','lan-vpn.sh','lan-config.schema.json','proxy_out.py','proxy-out.sh','remoteagents_config.py')
+    $names=@('server_apply.py','host_role.py','ra_user.py','ra-user.sh','user_account.mjs','user-config.schema.json','host-config.schema.json','egress_lock.py','egress-lock.schema.json','server-apply.sh','base_network.py','lan_share.py','lan_pc_access.py','server_recovery.py','server_components.py','server_packages.py','component_files.py','happier-web.schema.json','agent_accounts.py','happier_web.py','happier_web_common.py','happier_web_release.py','happier_web_quotas.py','agy_usage_scrape.py','happier_web_settings.cjs','happier_web_verify.cjs','happier_web_addon.js','lan_vpn.py','lan-vpn.sh','lan-config.schema.json','proxy_out.py','proxy-out.sh','remoteagents_config.py')
     $body=Get-WizardNetFiles $Bundle $names
     $body+='mkdir -p "$d/tg-gateway"'+"`n"
     foreach($name in @('config.paste.schema.json','tg-gateway/gateway.py','tg-gateway/tg_gateway_keys.py','tg-gateway/tg_gateway_setup.py','tg-gateway/install.sh','tg-gateway/README.md')){

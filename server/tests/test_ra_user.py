@@ -47,6 +47,9 @@ class FakeIncus:
         elif a[:3] == ['config', 'device', 'add']:
             self.mutations.append(a)
             self.boxes[a[3]]['devices'][a[4]] = dict(kv.split('=', 1) for kv in a[6:])
+        elif a[:3] == ['config', 'device', 'set']:
+            self.mutations.append(a)
+            self.boxes[a[3]]['devices'][a[4]].update(dict(kv.split('=', 1) for kv in a[5:]))
         elif a[:3] == ['config', 'device', 'remove']:
             self.mutations.append(a)
             del self.boxes[a[3]]['devices'][a[4]]
@@ -59,6 +62,17 @@ class FakeIncus:
                 m = re.match(r'test -[sfe] (\S+)$', script)
                 if m:
                     code = 0 if m.group(1) in box['files'] else 1
+                elif script.startswith('systemctl is-active'):
+                    code = 0 if 'ssh' in script and box.get('ssh_active', True) or box['files'].get('/active/web') else 1
+                elif script.startswith(('systemctl', 'curl', 'chown')):
+                    self.mutations.append(['sys', script])
+                    if 'enable --now ra-happier-web' in script:
+                        box['files']['/active/web'] = '1'
+                elif script.startswith('runuser') and script.endswith('installed'):
+                    code = 0 if '/installed' in box['files'] else 1
+                elif script.startswith('runuser') and script.endswith('update'):
+                    self.mutations.append(['update', script])
+                    box['files']['/installed'] = '1'
                 elif script.startswith('cat ') and '>' not in script:
                     path = script[4:]
                     code, out = (0, box['files'][path]) if path in box['files'] else (1, '')
@@ -68,7 +82,12 @@ class FakeIncus:
                     box['files'][re.search(r'cat > (\S+)', script).group(1)] = input
             elif a[3:5] == ['runuser', '-u']:
                 self.mutations.append(a[3:])
+                self.inputs.append(input)
                 box['files'][a[-1]] = 'x'
+                if a[-1].endswith('user_account.mjs'):
+                    box['files']['/home/user/.happier/servers/cloud/access.key'] = 'logged-in'
+            elif a[3] == 'cat':
+                code, out = (0, box['files'][a[4]]) if a[4] in box['files'] else (1, '')
         elif a[0] in ('snapshot', 'publish', 'delete'):
             self.mutations.append(a)
             if a[0] == 'delete':
@@ -120,7 +139,7 @@ class RaUserTests(unittest.TestCase):
         self.assertEqual(box['config']['limits.cpu'], '2')
         self.assertIn('KEY-EVA', box['files']['/home/user/.happier/servers/cloud/access.key'])
         self.assertIn('ra-happier.service', ' '.join(m[1] for m in self.fake.mutations if m[0] == 'write'))
-        devs = box['devices']
+        devs = {k: v for k, v in box['devices'].items() if k.startswith(ru.DEV)}
         self.assertEqual(len(devs), 2)  # acc1, acc2 — не gemini и не админский codex
         self.assertTrue(all(d['readonly'] == 'true' and d['source'].startswith('/home/admin/.happier/') for d in devs.values()))
         self.assertTrue(all(d['path'].startswith('/home/user/.happier/servers/cloud/daemon/connected-services/homes/claude-subscription/') for d in devs.values()))
@@ -140,7 +159,7 @@ class RaUserTests(unittest.TestCase):
         rows = self.run_user(self.user('ivan'))
         self.assertTrue(all(r['state'] == 'ready' for r in rows), rows)
         self.assertEqual(json.dumps(self.fake.boxes['eva'], sort_keys=True), before)
-        self.assertEqual(len(self.fake.boxes['ivan']['devices']), 2)  # acc2, gemini
+        self.assertEqual(len([d for d in self.fake.boxes['ivan']['devices'] if d.startswith(ru.DEV)]), 2)  # acc2, gemini
 
     def test_existing_container_not_recreated_or_overwritten(self):
         self.run_user()
@@ -156,7 +175,7 @@ class RaUserTests(unittest.TestCase):
         revoked = [dict(a, assignedTo=[u for u in a.get('assignedTo', []) if u != 'eva']) for a in ACCOUNTS]
         self.fake.boxes['eva']['devices']['own-device'] = {'type': 'disk'}
         self.run_user(accounts=revoked)
-        self.assertEqual(sorted(self.fake.boxes['eva']['devices']), ['own-device'])  # снят только ra-acc-*
+        self.assertEqual(sorted(d for d in self.fake.boxes['eva']['devices'] if not d.startswith(ru.DEV)), ['own-device', 'ra-ssh'])  # снят только ra-acc-*
         self.run_user(accounts=ACCOUNTS)
         self.assertEqual(len([d for d in self.fake.boxes['eva']['devices'] if d.startswith(ru.DEV)]), 2)
 
@@ -165,7 +184,7 @@ class RaUserTests(unittest.TestCase):
         shutil.rmtree(self.system.path(self.home / '.happier/servers/cloud/daemon/connected-services/homes/claude-subscription/acc1'))
         rows = self.run_user()
         self.assertEqual(self.states(rows)['accounts'], 'waiting')
-        self.assertEqual(len(self.fake.boxes['eva']['devices']), 1)
+        self.assertEqual(len([d for d in self.fake.boxes['eva']['devices'] if d.startswith(ru.DEV)]), 1)
 
     def test_foreign_container_with_same_name_is_not_touched(self):
         before = json.dumps(self.fake.boxes['foreign'], sort_keys=True)
@@ -180,6 +199,84 @@ class RaUserTests(unittest.TestCase):
         self.fake.image = False
         self.assertEqual(self.states(self.run_user(self.user('ivan')))['image'], 'waiting')
         self.assertNotIn('ivan', self.fake.boxes)
+
+    PCKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCKEYPCKEYPCKEYPCKEYPCKEYPCKEYPCKEY1 pc@home'
+
+    def generated(self, name='eva', **ssh):
+        cfg = self.user(name)
+        del cfg['happier']['accessKey']
+        cfg['ssh'] = {'keys': [self.PCKEY], **ssh}
+        return cfg
+
+    def test_new_account_generated_once_and_logged_in_via_stdin(self):
+        cfg = self.generated()
+        rows = self.run_user(cfg)
+        self.assertTrue(all(r['state'] == 'ready' for r in rows), rows)
+        keyfile = self.system.path(ru.STATE_DIR + '/eva/happier.key')
+        key = keyfile.read_text().strip()
+        self.assertTrue(ru.RECOVERY.fullmatch(key))
+        self.assertEqual(keyfile.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(keyfile.parent.stat().st_mode & 0o777, 0o700)
+        self.assertIn(key, [json.loads(i).get('key') for i in self.fake.inputs if i and i.startswith('{')])  # вход ключом через stdin
+        self.assertNotIn(key, json.dumps(self.fake.mutations))  # ключа нет в argv
+        self.assertEqual(self.fake.boxes['eva']['files']['/home/user/.happier/servers/cloud/access.key'], 'logged-in')
+        self.assertIn('ra-happier.service', ' '.join(m[1] for m in self.fake.mutations if m[0] == 'write'))
+        self.fake.mutations.clear()  # повтор: ни действий, ни нового ключа
+        self.assertTrue(all(r['state'] == 'ready' for r in self.run_user(cfg)))
+        self.assertEqual(self.fake.mutations, [])
+        self.assertEqual(keyfile.read_text().strip(), key)
+        # контейнер пересоздан (аккаунт потерян) — тот же ключ, не новый
+        ru.remove(self.system, 'eva', 'eva')
+        self.run_user(cfg)
+        self.assertEqual(keyfile.read_text().strip(), key)
+
+    def test_config_recovery_key_is_used_not_generated(self):
+        own = 'ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-AB'
+        engine = ru.Engine(self.user(), self.system, ACCOUNTS, self.home, {'happier-access-key-eva': own}, HOST)
+        self.assertTrue(all(r['state'] == 'ready' for r in engine.run(True)))
+        self.assertIn(own, [json.loads(i).get('key') for i in self.fake.inputs if i and i.startswith('{')])
+        self.assertFalse(self.system.path(ru.STATE_DIR + '/eva/happier.key').exists())
+
+    def test_ssh_port_stable_unique_and_proxy_to_container(self):
+        self.run_user(self.generated())
+        dev = self.fake.boxes['eva']['devices'][ru.SSH_DEVICE]
+        self.assertEqual((dev['listen'], dev['connect']), ('tcp:0.0.0.0:22001', 'tcp:127.0.0.1:22'))
+        self.run_user(self.generated('ivan'))
+        self.assertEqual(self.fake.boxes['ivan']['devices'][ru.SSH_DEVICE]['listen'], 'tcp:0.0.0.0:22002')
+        self.run_user(self.generated())  # повтор — тот же порт
+        self.assertEqual(self.fake.boxes['eva']['devices'][ru.SSH_DEVICE]['listen'], 'tcp:0.0.0.0:22001')
+        self.run_user(self.generated(port=22050))  # явный порт из конфига меняет proxy, а не создаёт второй
+        self.assertEqual(self.fake.boxes['eva']['devices'][ru.SSH_DEVICE]['listen'], 'tcp:0.0.0.0:22050')
+
+    def test_pc_key_goes_to_container_not_host_and_is_not_duplicated(self):
+        self.run_user(self.generated())
+        keys = self.fake.boxes['eva']['files']['/home/user/.ssh/authorized_keys']
+        self.assertEqual(keys.split('\n').count(self.PCKEY), 1)
+        self.fake.boxes['eva']['files']['/home/user/.ssh/authorized_keys'] = 'ssh-ed25519 OWNKEY own\n' + keys
+        self.run_user(self.generated())
+        self.assertIn('OWNKEY', self.fake.boxes['eva']['files']['/home/user/.ssh/authorized_keys'])
+        self.assertNotIn('/root/.ssh/authorized_keys', json.dumps(self.fake.mutations))
+        for bad in ('command="x" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPCKEYPCKEYPCKEY1', 'ssh-ed25519 AAAA\nssh-rsa BBBB', 'x'):
+            with self.assertRaises(ru.Error):
+                ru.validate({**self.generated(), 'ssh': {'keys': [bad]}})
+
+    def test_web_installed_in_container_and_idempotent(self):
+        self.run_user(self.generated())
+        box = self.fake.boxes['eva']
+        self.assertIn('/usr/local/lib/remoteagents/server/happier_web.py', box['files'])
+        self.assertIn('ExecStart=/usr/bin/python3 -I /usr/local/lib/remoteagents/server/happier_web.py serve', box['files']['/etc/systemd/system/ra-happier-web.service'])
+        self.assertEqual(len([m for m in self.fake.mutations if m[0] == 'update']), 1)
+
+    def test_show_for_pc_config(self):
+        self.run_user(self.generated())
+        self.fake.boxes['eva']['files']['/etc/ssh/ssh_host_ed25519_key.pub'] = 'ssh-ed25519 HOSTKEY root@eva\n'
+        info = ru.show(self.system, 'eva', '77.0.0.1')
+        self.assertEqual((info['address'], info['port'], info['login'], info['hostKey']), ('77.0.0.1', 22001, 'user', 'ssh-ed25519 HOSTKEY'))
+        self.assertNotIn('value', info['happier']['key'])
+        self.assertEqual(info['happier']['key']['secret'], 'happier-access-key-eva')
+        self.assertTrue(ru.RECOVERY.fullmatch(ru.show(self.system, 'eva', '', True)['happier']['key']['value']))
+        with self.assertRaises(ru.Error):
+            ru.show(self.system, 'foreign')
 
     def test_list_and_remove_only_ours_with_confirm(self):
         self.run_user()
