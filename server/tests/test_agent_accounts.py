@@ -74,7 +74,7 @@ class AccountTests(unittest.TestCase):
         self.f.path(PROFILES).exists() or None
         e = self.f.engine(self.c, {}); bad = {'id': 'new', 'service': 'gemini', 'label': 'n'}
         self.mod.reconcile_one(e, bad, True)
-        self.assertEqual(self.row(e, 'gemini/new')['state'], 'error')
+        self.assertEqual(self.row(e, 'antigravity/new')['state'], 'error')
 
     def test_existing_profile_is_untouched(self):
         self.f.write(PROFILES + '/claude-subscription/acc1/marker', 'SECRET_CREDENTIALS')
@@ -97,16 +97,16 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.row(e, 'claude-subscription/acc1')['state'], 'waiting')
 
     def test_removed_account_only_reported(self):
-        self.f.write('/var/lib/remoteagents/server-apply/receipts.json', json.dumps({'agent-accounts': {'done': ['gemini/old'], 'known': ['gemini/old']}}))
+        self.f.write('/var/lib/remoteagents/server-apply/receipts.json', json.dumps({'agent-accounts': {'done': ['antigravity/old'], 'known': ['antigravity/old']}}))
         e = self.f.engine(self.c, {})
         self.mod.note_removed(e, False)
-        self.assertIn('gemini/old', next(r for r in e.rows if r['part'] == 'agentAccountsRemoved')['summary'])
+        self.assertIn('antigravity/old', next(r for r in e.rows if r['part'] == 'agentAccountsRemoved')['summary'])
         self.assertFalse(any(a[0] == 'rm' for a in self.f.calls))
 
     def test_labels_for_all_services_and_happier_web(self):
         accounts = [{'id': 'a', 'service': 'claude', 'label': 'A'}, {'id': 'b', 'service': 'codex', 'label': 'B'},
                     {'id': 'c', 'service': 'codex', 'label': 'C', 'token': {'secret': 'k', 'kind': 'apiKey'}}, {'id': 'd', 'service': 'gemini', 'label': 'D'}]
-        self.assertEqual(self.mod.labels(accounts), {'claude-subscription/a': 'A', 'openai-codex/b': 'B', 'openai/c': 'C', 'gemini/d': 'D'})
+        self.assertEqual(self.mod.labels(accounts), {'claude-subscription/a': 'A', 'openai-codex/b': 'B', 'openai/c': 'C', 'antigravity/d': 'D'})
         self.assertEqual(comp.accounts_module().labels(accounts[:1]), {'claude-subscription/a': 'A'})
 
     def test_codex_subscription_token_is_imported_not_api_key(self):
