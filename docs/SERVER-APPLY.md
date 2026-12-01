@@ -428,3 +428,35 @@ curl -fsSL https://raw.githubusercontent.com/jeromwork/AiServerAutoSettings/main
 `host:packages`, `host:egress`, `host:incus`, `host:containers`. Контейнеры Incus, не описанные в `host.users`, не
 трогаются (в плане только их имена); описанные и уже существующие сверяются по IP, отличия показываются, контейнер не
 пересоздаётся. Старый отдельный конфиг `kind: remoteagents-host` работает как раньше.
+
+## Пользователи (`ra-user`)
+
+Один пользователь = один контейнер Incus (образ `ra-base`, профиль `ra-user`, выход только через прокси роли `host`),
+в нём его Happier (его аккаунт) и агенты Claude/Codex/Gemini с **выданными ему** аккаунтами.
+
+Файл `user-<имя>.json` (схема `server/user-config.schema.json`, пример `server/user.example.json`): `name`, `happier`
+(`server`, `accessKey` — ссылка на секрет с ключом аккаунта Happier; сам ключ лежит в `secrets` мастер-конфига под его
+мастер-паролем), `resources` (`cpu`/`memory`/`disk`; по умолчанию из `host.users[]`/`host.limits`), `projects`
+(`git` → путь в домашней папке контейнера).
+
+```bash
+bash server/multiuser/ra-base-build.sh        # образ, один раз (идемпотентно, через heavy)
+ra-user plan  /root/user-eva.json --master /root/master-config.json [--secrets-stdin]
+ra-user add   /root/user-eva.json --master /root/master-config.json [--secrets-stdin]
+ra-user list
+ra-user remove eva --confirm eva              # снимок -> образ ra-removed-eva, затем удаление
+```
+
+Или из мастер-конфига: `host.users[].file` = `/root/user-eva.json` — части `host:user:<имя>:*` идут вслед за `host:*`.
+
+- **Идемпотентно**: повтор ничего не меняет. Существующий контейнер не пересоздаётся и не перезаписывается; ключ Happier и
+  служба `ra-happier` пишутся, только если их ещё нет. Контейнер с тем же именем, созданный не нами (нет профиля
+  `ra-user`) — стоп. Остальные пользователи и чужие контейнеры не затрагиваются.
+- **Аккаунты**: `agentAccounts[].assignedTo` содержит имя -> каталог профиля админа
+  (`~/.happier/servers/cloud/daemon/connected-services/homes/<сервис>/<id>`) монтируется в контейнер Incus-устройством
+  `ra-acc-*` **только для чтения** (`readonly`, `shift`) на то же место в `~/.happier/...` пользователя; учётные данные не
+  читаются и не копируются. Убрали имя из `assignedTo` — устройство снимается при следующем apply (данные пользователя не
+  затрагиваются). Метки — `~/.config/remoteagents/account-labels.json` в контейнере. Профиль, ещё не подключённый у админа,
+  — строка `waiting`.
+- Профиль только для чтения: обновление токена делает Happier админа; в контейнере запись в профиль невозможна.
+- На живом сервере `plan` безопасен; `add`/`apply` создают контейнер.

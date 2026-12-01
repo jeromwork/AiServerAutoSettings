@@ -95,6 +95,9 @@ server/server_components.py
 server/component_files.py
 server/happier-web.schema.json
 server/agent_accounts.py
+server/ra_user.py
+server/ra-user.sh
+server/user-config.schema.json
 server/happier_web.py
 server/happier_web_common.py
 server/happier_web_release.py

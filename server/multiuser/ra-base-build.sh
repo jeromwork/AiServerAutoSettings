@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# Сборка образа Incus `ra-base` (Ubuntu + sshd только по ключам + user с linger + syncthing + python3).
+# Сборка образа Incus `ra-base` (Ubuntu + sshd только по ключам + user с linger + syncthing + python3 + node + Happier CLI, claude, codex, agy).
+# Идемпотентно: образ с тем же отпечатком версий (свойство user.ra-base-hash) не пересобирается. Запускать через `heavy bash ra-base-build.sh`.
+# RA_HAPPIER_VERSION / RA_CLAUDE_CHANNEL / RA_CODEX_VERSION — версии (пусто = актуальная/stable); секретов в образе нет.
 # Без секретов и без host key (генерируется на первом старте контейнера). Запуск: bash ra-base-build.sh
 # RA_SRC_IMAGE — исходный образ (по умолчанию первый локальный ubuntu-образ, иначе images:ubuntu/24.04).
 set -euo pipefail
 I="sudo -n incus"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 B=ra-base-build
+HV="${RA_HAPPIER_VERSION:-}"; CC="${RA_CLAUDE_CHANNEL:-stable}"; CX="${RA_CODEX_VERSION:-latest}"
+WANT="$(printf 'happier=%s claude=%s codex=%s script=%s profile=%s' "$HV" "$CC" "$CX" "$(sha256sum "$0" | cut -c1-16)" "$(sha256sum "$HERE/ra-user.profile.yaml" | cut -c1-16)" | sha256sum | cut -c1-24)"
+HAVE="$($I image list ra-base -f json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["properties"].get("user.ra-base-hash","") if d else "")' 2>/dev/null || true)"
+[ "$HAVE" != "$WANT" ] || { echo "ra-base уже собран (версии те же), пересборка не нужна"; exit 0; }
 SRC="${RA_SRC_IMAGE:-$($I image list -f csv -c f,d | awk -F, '/Ubuntu/{print $1; exit}')}"
 SRC="${SRC:-images:ubuntu/24.04}"
 $I profile show ra-user >/dev/null 2>&1 || $I profile create ra-user
@@ -15,16 +21,21 @@ $I launch "$SRC" "$B" -p ra-user
 trap '$I delete -f "$B" >/dev/null 2>&1 || true' EXIT
 $I exec "$B" -- cloud-init status --wait >/dev/null 2>&1 || true
 for _ in $(seq 1 60); do $I exec "$B" -- getent hosts archive.ubuntu.com >/dev/null 2>&1 && break; sleep 1; done
-$I exec "$B" -- bash -euxc '
+$I exec "$B" --env HV="$HV" --env CC="$CC" --env CX="$CX" -- bash -euxc '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends openssh-server python3 curl ca-certificates syncthing sudo git
+apt-get install -y --no-install-recommends openssh-server python3 curl ca-certificates syncthing sudo git nodejs npm
 id user >/dev/null 2>&1 || useradd -m -s /bin/bash user
 passwd -l user; passwd -l root
 mkdir -p /home/user/.ssh && chmod 700 /home/user/.ssh && touch /home/user/.ssh/authorized_keys && chmod 600 /home/user/.ssh/authorized_keys
 chown -R user:user /home/user/.ssh
 echo "user ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-user; chmod 440 /etc/sudoers.d/90-user
 loginctl enable-linger user
+# агенты и Happier CLI — официальные установщики, под user; без секретов и без входа в аккаунты
+runuser -u user -- env HOME=/home/user bash -euc "curl -fsSL --proto =https https://happier.dev/install | bash -s -- --yes ${HV:+--version $HV}"
+runuser -u user -- env HOME=/home/user bash -euc "curl -fsSL --proto =https https://claude.ai/install.sh | bash -s -- $CC"
+runuser -u user -- env HOME=/home/user bash -euc "curl -fsSL --proto =https https://antigravity.google/cli/install.sh | bash"
+npm install -g "@openai/codex@$CX"
 # syncthing как пользовательская служба (systemd --user)
 install -d -o user -g user /home/user/.config/systemd/user/default.target.wants
 ln -sf /usr/lib/systemd/user/syncthing.service /home/user/.config/systemd/user/default.target.wants/syncthing.service
@@ -55,5 +66,5 @@ apt-get clean; rm -rf /var/lib/apt/lists/* /etc/machine-id; touch /etc/machine-i
 '
 $I stop "$B"
 $I image delete ra-base >/dev/null 2>&1 || true
-$I publish "$B" --alias ra-base
+$I publish "$B" --alias ra-base "user.ra-base-hash=$WANT"
 echo "ra-base готов"
