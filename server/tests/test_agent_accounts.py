@@ -105,9 +105,48 @@ class AccountTests(unittest.TestCase):
 
     def test_labels_for_all_services_and_happier_web(self):
         accounts = [{'id': 'a', 'service': 'claude', 'label': 'A'}, {'id': 'b', 'service': 'codex', 'label': 'B'},
-                    {'id': 'c', 'service': 'codex', 'label': 'C', 'token': {'secret': 'k'}}, {'id': 'd', 'service': 'gemini', 'label': 'D'}]
+                    {'id': 'c', 'service': 'codex', 'label': 'C', 'token': {'secret': 'k', 'kind': 'apiKey'}}, {'id': 'd', 'service': 'gemini', 'label': 'D'}]
         self.assertEqual(self.mod.labels(accounts), {'claude-subscription/a': 'A', 'openai-codex/b': 'B', 'openai/c': 'C', 'gemini/d': 'D'})
         self.assertEqual(comp.accounts_module().labels(accounts[:1]), {'claude-subscription/a': 'A'})
+
+    def test_codex_subscription_token_is_imported_not_api_key(self):
+        item = {'id': 'cx', 'service': 'codex', 'label': 'cx', 'token': {'secret': 'cx-auth'}}
+        auth = json.dumps({'tokens': {'access_token': 'AUTH_SENTINEL'}})
+        e = self.f.engine(self.c, {'cx-auth': auth})
+        self.mod.reconcile_one(e, item, True)
+        call = next(a for a in self.f.calls if 'setsid' in a)
+        self.assertIn('--import', call); self.assertNotIn('--api-key', call); self.assertEqual(self.mod.service_id(item), 'openai-codex')
+        self.assertNotIn('AUTH_SENTINEL', json.dumps(self.f.calls)); self.assertEqual(self.f.stdin, auth)
+        self.assertEqual(self.row(e, 'openai-codex/cx')['state'], 'ready')
+
+    def test_api_key_only_when_explicit(self):
+        item = {'id': 'k', 'service': 'codex', 'label': 'k', 'token': {'secret': 'k1', 'kind': 'apiKey'}}
+        e = self.f.engine(self.c, {'k1': 'sk-SENTINEL'})
+        self.mod.reconcile_one(e, item, True)
+        self.assertIn('--api-key', next(a for a in self.f.calls if 'setsid' in a)); self.assertEqual(self.mod.service_id(item), 'openai')
+
+    def test_label_drift_changes_only_label(self):
+        item = self.c['agentAccounts'][0]
+        self.f.write(PROFILES + '/claude-subscription/acc1/marker', 'KEEP')
+        self.f.write(HOME + '/.config/remoteagents/happier-web.json', json.dumps({'accountLabels': {'claude-subscription/acc1': 'old'}}))
+        e = self.f.engine(self.c, {})
+        self.mod.reconcile_one(e, item, False)
+        row = self.row(e, 'claude-subscription/acc1')
+        self.assertEqual(row['state'], 'change'); self.assertIn('old', row['summary'])
+        e = self.f.engine(self.c, {})
+        self.mod.reconcile_one(e, item, True)
+        self.assertFalse(any('setsid' in a for a in self.f.calls)); self.assertEqual(self.f.logins, [])
+        self.assertEqual(self.f.path(PROFILES + '/claude-subscription/acc1/marker').read_text(), 'KEEP')
+        self.f.write(HOME + '/.config/remoteagents/happier-web.json', json.dumps({'accountLabels': {'claude-subscription/acc1': item['label']}}))
+        e = self.f.engine(self.c, {}); self.mod.reconcile_one(e, item, False)
+        self.assertEqual(self.row(e, 'claude-subscription/acc1')['state'], 'ready')
+
+    def test_assigned_to_validation(self):
+        base = {'id': 'a', 'service': 'claude', 'label': 'A'}
+        self.mod.validate([{**base, 'assignedTo': ['ivan', 'olga_2']}]); self.mod.validate([{**base, 'assignedTo': []}])
+        for bad in (['Ivan'], ['a', 'a'], 'ivan', [1]):
+            with self.subTest(bad=bad), self.assertRaises(self.mod.Error):
+                self.mod.validate([{**base, 'assignedTo': bad}])
 
     def test_validation(self):
         ok = [{'id': 'a', 'service': 'claude', 'label': 'A'}]
@@ -125,10 +164,10 @@ class AccountTests(unittest.TestCase):
         self.c['agentAccounts'] = ok; self.c['agents'] = {'gemini': {'enabled': True, 'installUrl': 'https://example.org/i.sh'}}
         app.validate(self.c)
 
-    def test_gemini_agent_needs_install_url(self):
+    def test_gemini_agent_default_official_installer(self):
         e = self.f.engine(self.c, {})
         self.assertFalse(comp.gemini(e, {'enabled': True}, False))
-        self.assertEqual(e.rows[-1]['state'], 'waiting')
+        self.assertEqual(e.rows[-1]['state'], 'change')
         self.f.write(HOME + '/.local/bin/agy', 'bin')
         self.assertTrue(comp.gemini(e, {'enabled': True}, False))
 

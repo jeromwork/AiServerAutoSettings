@@ -363,9 +363,8 @@ def gemini(e, item, apply):
     binary = e.s.path(home / '.local/bin/agy')
     if binary.is_file() and not binary.is_symlink():
         return e.row('agents:gemini', 'ready', 'CLI agy установлен; вход — через agentAccounts')
-    url = item.get('installUrl')
-    if not url:
-        return e.row('agents:gemini', 'waiting', 'agy не установлен: задайте agents.gemini.installUrl (официальный установщик, https)')
+    # Официальный установщик Antigravity CLI (ставит ~/.local/bin/agy); installUrl — только переопределение.
+    url = item.get('installUrl') or 'https://antigravity.google/cli/install.sh'
     if not apply:
         return e.row('agents:gemini', 'change', 'будет установлен CLI agy')
     user_ready(e)

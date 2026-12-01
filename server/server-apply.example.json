@@ -85,8 +85,7 @@
       "enabled": true
     },
     "gemini": {
-      "enabled": true,
-      "installUrl": "https://example.org/agy/install.sh"
+      "enabled": true
     }
   },
   "agentAccounts": [
@@ -96,7 +95,10 @@
       "label": "acc1 — 20$",
       "token": {
         "secret": "agent-claude-acc1"
-      }
+      },
+      "assignedTo": [
+        "ivan"
+      ]
     },
     {
       "id": "acc2",
@@ -107,6 +109,15 @@
       "id": "main",
       "service": "gemini",
       "label": "Gemini Pro"
+    },
+    {
+      "id": "cx",
+      "service": "codex",
+      "label": "Codex — сотрудник",
+      "token": {
+        "secret": "agent-codex-auth",
+        "hint": "содержимое auth.json Codex"
+      }
     }
   ]
 }

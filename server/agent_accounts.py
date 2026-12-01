@@ -5,12 +5,19 @@
 через stdin (без argv, без tty), учётные данные профилей не читаются:
 «подключён» = есть каталог профиля или квитанция apply.
 """
+import json
 import re
 
 PROFILE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$')
 SECRET = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
 SERVICES = ('claude', 'codex', 'gemini')
-FIELDS = {'id', 'service', 'label', 'token', 'hint'}
+FIELDS = {'id', 'service', 'label', 'token', 'hint', 'assignedTo'}
+USER = re.compile(r'^[a-z_][a-z0-9_-]{0,31}$')
+KINDS = ('subscription', 'apiKey')
+# Codex: подписка ChatGPT импортируется из auth.json (CODEX_HOME во временном каталоге) через `connect codex --import`.
+IMPORT = ('import os,sys,shutil,subprocess,tempfile\nd=tempfile.mkdtemp()\ntry:\n os.chmod(d,0o700)\n'
+          ' fd=os.open(os.path.join(d,"auth.json"),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)\n os.write(fd,sys.stdin.buffer.read());os.close(fd)\n'
+          ' sys.exit(subprocess.run(sys.argv[1:],env=dict(os.environ,CODEX_HOME=d),stdin=subprocess.DEVNULL).returncode)\nfinally:\n shutil.rmtree(d,True)\n')
 LOGIN_TIMEOUT = 900
 
 
@@ -35,21 +42,28 @@ def validate(accounts):
         require(isinstance(label, str) and 1 <= len(label) <= 100, 'agentAccounts: нужна метка (label) до 100 символов.')
         token = item.get('token')
         if token is not None:
-            require(isinstance(token, dict) and set(token) <= {'secret', 'hint'} and isinstance(token.get('secret'), str)
+            require(isinstance(token, dict) and set(token) <= {'secret', 'hint', 'kind'} and token.get('kind', 'subscription') in KINDS and isinstance(token.get('secret'), str)
                     and SECRET.fullmatch(token['secret']), 'agentAccounts: token — ссылка {"secret": "<имя>"}.')
             require(item['service'] != 'gemini', 'agentAccounts: для gemini токен не поддерживается, вход через браузер.')
+        users = item.get('assignedTo', [])
+        require(isinstance(users, list) and len(users) <= 64 and len(set(users)) == len(users)
+                and all(isinstance(u, str) and USER.fullmatch(u) for u in users), 'agentAccounts: assignedTo — список уникальных имён пользователей.')
         key = (service_id(item), item['id'])
         require(key not in seen, 'agentAccounts: профиль повторяется.')
         seen.add(key)
     return accounts
 
 
+def api_key(item):
+    return (item.get('token') or {}).get('kind') == 'apiKey'
+
+
 def service_id(item):
-    """Сервис connected-services, под которым Happier хранит профиль."""
+    """Сервис connected-services, под которым Happier хранит профиль (подписка, если не apiKey)."""
     if item['service'] == 'claude':
-        return 'claude-subscription'
+        return 'anthropic' if api_key(item) else 'claude-subscription'
     if item['service'] == 'codex':
-        return 'openai' if item.get('token') else 'openai-codex'
+        return 'openai' if api_key(item) else 'openai-codex'
     return 'gemini'
 
 
@@ -62,16 +76,16 @@ def labels(accounts):
 
 
 def connect_args(item, binary):
-    args = [binary, 'connect', item['service'], '--profile', item['id'], '--no-open']
+    base = [binary, 'connect', item['service'], '--profile', item['id']]
     if item.get('token'):
-        args.append('--setup-token' if item['service'] == 'claude' else '--api-key')
-    elif item['service'] == 'claude':
-        args += ['--oauth', '--paste']
-    elif item['service'] == 'codex':
-        args.append('--device')
-    else:
-        args.append('--paste')
-    return args
+        if api_key(item):
+            return base + ['--no-open', '--api-key']
+        # Подписка Codex: токен = auth.json, импорт из временного CODEX_HOME.
+        return base + ['--import', '--source', 'native'] if item['service'] == 'codex' else base + ['--no-open', '--setup-token']
+    base.append('--no-open')
+    if item['service'] == 'claude':
+        return base + ['--oauth', '--paste']
+    return base + ['--device'] if item['service'] == 'codex' else base + ['--paste']
 
 
 def profile_dir(e, item, home):
@@ -81,6 +95,15 @@ def profile_dir(e, item, home):
 def connected(e, item, home):
     d = profile_dir(e, item, home)
     return (d.is_dir() and not d.is_symlink()) or key(item) in e.receipts.get('agent-accounts', {}).get('done', [])
+
+
+def stored_label(e, item, home):
+    """Метка, записанная в настройках Happier Web (None — не включён/не записана)."""
+    p = e.s.path(home / '.config/remoteagents/happier-web.json')
+    try:
+        return json.loads(p.read_text()).get('accountLabels', {}).get(key(item))
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def removed(e):
@@ -94,6 +117,12 @@ def reconcile_one(e, item, apply):
     _, _, home = e.worker()
     binary = str(home / '.local/bin/happier')
     if connected(e, item, home):
+        # Профиль не трогаем; расхождение метки правит только часть happierWeb.
+        stored = stored_label(e, item, home)
+        if stored is not None and stored != item['label']:
+            if not apply:
+                return e.row(part, 'change', 'метка «' + stored + '» → «' + item['label'] + '»; профиль не меняется')
+            return e.row(part, 'ready', item['label'] + ': подключён; метка обновлена')
         return e.row(part, 'ready', item['label'] + ': подключён')
     mode = 'токен из секрета' if item.get('token') else 'вход через браузер'
     if not apply:
@@ -106,9 +135,14 @@ def reconcile_one(e, item, apply):
     args = connect_args(item, binary)
     if item.get('token'):
         token = e.secret(item['token'], item['token']['secret'])
-        require(not re.search(r'\s', token), 'agentAccounts: токен не должен содержать пробелов.')
+        require(item['service'] == 'codex' and not api_key(item) or not re.search(r'\s', token), 'agentAccounts: токен не должен содержать пробелов.')
         # setsid: без управляющего терминала CLI читает токен из stdin, а не из /dev/tty.
-        result = e.s.run(e.user_cmd('setsid', '-w', *args), input=token + '\n', check=False, change=True, timeout=120)
+        if item['service'] == 'codex' and not api_key(item):
+            require(isinstance(json.loads(token), dict), 'agentAccounts: токен подписки Codex — содержимое auth.json.')
+            cmd = e.user_cmd('setsid', '-w', 'python3', '-I', '-c', IMPORT, *args)
+            result = e.s.run(cmd, input=token, check=False, change=True, timeout=120)
+        else:
+            result = e.s.run(e.user_cmd('setsid', '-w', *args), input=token + '\n', check=False, change=True, timeout=120)
         code = result.returncode
     else:
         # Ссылка/код входа печатаются процессом как есть; ждём его завершения без опросов.

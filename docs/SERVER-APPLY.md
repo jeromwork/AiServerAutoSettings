@@ -379,17 +379,23 @@ connected-services (то же, что вручную `happier connect <серв�
 
 - `id` — профиль Happier (`^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$`), `service` — `claude|codex|gemini`, `label` — метка (до 100 символов).
   Пара «сервис Happier + id» уникальна. `token` — ссылка на секрет; значение не печатается и не попадает в argv.
+  Аккаунты — подписки сотрудников; `token.kind: "apiKey"` (по умолчанию `subscription`) нужен только для явного API-ключа.
+  `assignedTo: ["имя", ...]` — кому выдан аккаунт (пусто/нет = только админу); пока схема и валидация, раздача — этап С3.
 - **plan** (части `agentAccounts:<сервис>/<id>`): `ready` — профиль уже есть (каталог профиля в `connected-services/homes`
   или квитанция apply; содержимое учётных данных не читается), `change` — будет подключён. Убранные из конфига
   аккаунты показываются строкой `agentAccountsRemoved` и **не удаляются** автоматически.
 - **apply**, только для отсутствующего профиля, под рабочим пользователем и без управляющего терминала (`setsid`):
-  - с `token`: токен подаётся в stdin. Claude → `--setup-token` (подписка, сервис `claude-subscription`),
-    Codex → `--api-key` (сервис `openai`). Для Gemini токен не поддерживается.
+  - с `token`: секрет подаётся в stdin. Claude → `--setup-token` (подписка, `claude-subscription`). Codex (подписка ChatGPT,
+    `openai-codex`) → секрет = содержимое `auth.json` Codex: оно кладётся во временный `CODEX_HOME` (0700, удаляется) и
+    импортируется `happier connect codex --import --source native`; нативный `~/.codex` не трогается. `kind: apiKey` →
+    `--api-key` (`openai`/`anthropic`). Для Gemini токен не поддерживается.
   - без `token`: вход через браузер: `claude --oauth --paste`, `codex --device`, `gemini --paste`, всегда `--no-open`.
     Ссылка/код выводятся процессом на stderr apply сразу; apply ждёт завершения процесса входа (событие, не опрос;
     потолок 15 минут). Для `--paste` владелец вставляет redirect URL в терминал, где идёт apply.
   - нужны установленный Happier CLI и вход в Happier (`happier auth login`); иначе часть `waiting`.
 - Метки всех сервисов уходят в настройки Happier Web как `accountLabels` (`"claude-subscription/acc1": "acc1 — 20$"`);
   старый `serverComponents.happierWeb.claudeAccountLabels` читается как раньше, `accountLabels` из `agentAccounts` его дополняет.
-- Gemini в `agents`: `"agents": {"gemini": {"enabled": true, "installUrl": "https://…"}}` ставит Antigravity CLI (`~/.local/bin/agy`)
-  официальным установщиком по `installUrl`; без URL и без установленного `agy` часть остаётся `waiting`.
+- Идемпотентность: подключённый профиль/каталог не перезаписываются; расхождение метки видно в plan
+  (`метка «старая» → «новая»`), apply меняет только метку (через `happierWeb`), профиль не трогается.
+- Gemini в `agents`: `"agents": {"gemini": {"enabled": true}}` ставит Antigravity CLI (`~/.local/bin/agy`) официальным
+  установщиком `https://antigravity.google/cli/install.sh` (тот же, что у автообновления agy); `installUrl` — только переопределение.
