@@ -98,6 +98,7 @@ server/agent_accounts.py
 server/ra_user.py
 server/ra-user.sh
 server/user-config.schema.json
+server/user_account.mjs
 server/happier_web.py
 server/happier_web_common.py
 server/happier_web_release.py
