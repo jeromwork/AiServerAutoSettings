@@ -62,6 +62,20 @@ class FakeIncus:
                 m = re.match(r'test -[sfe] (\S+)$', script)
                 if m:
                     code = 0 if m.group(1) in box['files'] else 1
+                elif script.startswith('command -v openvpn'):
+                    code = 0 if '/bin/openvpn' in box['files'] else 1
+                elif script.startswith('DEBIAN_FRONTEND'):
+                    self.mutations.append(['apt', script])
+                    box['files']['/bin/openvpn'] = '1'
+                elif script.startswith('systemctl is-active --quiet ra-lan'):
+                    code = 0 if box['files'].get('/active/lan') else 1
+                elif script.startswith('systemctl disable --now ra-lan'):
+                    self.mutations.append(['sys', script])
+                    box['files'].pop('/active/lan', None)
+                    box['files'].pop('/etc/systemd/system/ra-lan.service', None)
+                elif script.startswith('systemctl enable --now ra-lan'):
+                    self.mutations.append(['sys', script])
+                    box['files']['/active/lan'] = '1'
                 elif script.startswith('systemctl is-active'):
                     code = 0 if 'ssh' in script and box.get('ssh_active', True) or box['files'].get('/active/web') else 1
                 elif script.startswith(('systemctl', 'curl', 'chown')):
@@ -126,6 +140,71 @@ class RaUserTests(unittest.TestCase):
                     {'happier': {'accessKey': {'secret': 'A B'}}}, {'resources': {'cpu': 0}}):
             with self.assertRaises(ru.Error):
                 ru.validate({**self.user(), **bad})
+
+    PROFILE = ('client\ndev tun\nproto udp\nremote vpn.example.org 1194\nroute 10.5.0.0 255.255.0.0\nredirect-gateway def1\nup /tmp/evil.sh\n'
+               '<ca>\nCA-DATA\n</ca>\n<key>\nSECRET-KEY-DATA\n</key>\n').replace('up /tmp/evil.sh\n', '')
+
+    def lan_user(self, **lan):
+        return self.user(lan={'mode': 'server', 'hosts': [{'host': '10.5.0.10'}], 'subnets': ['10.6.0.0/24'], 'vpn': {'secret': 'lan-eva'}, **lan})
+
+    def run_lan(self, cfg, secrets, apply=True):
+        return ru.Engine(cfg, self.system, ACCOUNTS, self.home, secrets, HOST).run(apply)
+
+    def test_no_lan_nothing_installed_or_started(self):
+        rows = self.run_user()
+        self.assertEqual(self.states(rows)['lan'], 'ready')
+        self.assertFalse([m for m in self.fake.mutations if 'ra-lan' in json.dumps(m) or m[0] == 'apt'])
+
+    def test_lan_vpn_generated_inside_container_without_host_hooks(self):
+        sec = {**SECRETS, 'lan-eva': self.PROFILE}
+        rows = self.run_lan(self.lan_user(), sec)
+        self.assertEqual(self.states(rows)['lan'], 'ready')
+        files = self.fake.boxes['eva']['files']
+        conf = files['/etc/ra-lan/client.conf']
+        self.assertIn('route-noexec', conf)
+        self.assertIn('route-up "/etc/ra-lan/route-up.sh"', conf)
+        self.assertNotIn('/usr/local/lib/remoteagents', conf)
+        self.assertNotIn('redirect-gateway def1', conf.replace('pull-filter ignore "redirect-gateway"', ''))
+        self.assertIn('SECRET-KEY-DATA', conf)
+        self.assertEqual(files['/etc/ra-lan/route-up.sh'], '#!/bin/sh\nip route replace 10.5.0.0/16 dev "$dev"\nip route replace 10.6.0.0/24 dev "$dev"\n')
+        self.assertIn('ExecStart=/usr/sbin/openvpn --config /etc/ra-lan/client.conf', files['/etc/systemd/system/ra-lan.service'])
+        self.assertIn(['write', 'umask 022; mkdir -p /etc/ra-lan && cat > /etc/ra-lan/client.conf && chmod 600 /etc/ra-lan/client.conf'],
+                      [m for m in self.fake.mutations if m[0] == 'write'])
+        self.assertNotIn('SECRET-KEY-DATA', json.dumps(rows) + json.dumps([m for m in self.fake.mutations]))
+        self.assertTrue(any(m[0] == 'apt' for m in self.fake.mutations))
+
+    def test_lan_repeat_changes_nothing_and_removal_stops_it(self):
+        sec = {**SECRETS, 'lan-eva': self.PROFILE}
+        self.run_lan(self.lan_user(), sec)
+        before = len(self.fake.mutations)
+        rows = self.run_lan(self.lan_user(), sec)
+        self.assertEqual(self.states(rows)['lan'], 'ready')
+        self.assertEqual(len(self.fake.mutations), before)
+        rows = self.run_lan(self.user(), sec)
+        self.assertEqual(self.states(rows)['lan'], 'ready')
+        self.assertTrue(any(m[0] == 'sys' and m[1].startswith('systemctl disable --now ra-lan') for m in self.fake.mutations))
+        self.assertNotIn('/active/lan', self.fake.boxes['eva']['files'])
+
+    def test_lan_pc_mode_and_missing_secret(self):
+        rows = self.run_lan(self.lan_user(mode='pc'), SECRETS)
+        self.assertEqual(self.states(rows)['lan'], 'ready')
+        rows = self.run_lan(self.lan_user(), SECRETS)
+        self.assertEqual(self.states(rows)['lan'], 'waiting')
+        self.assertEqual(self.states(rows)['projects'], 'ready')  # остальное контейнера не затронуто
+
+    def test_lan_bad_profile_is_error_row_only(self):
+        for bad in ('client\nremote h 1\n<ca>\nX\n</ca>\nplugin /x.so\n', 'client\n'):
+            rows = self.run_lan(self.lan_user(), {**SECRETS, 'lan-eva': bad})
+            self.assertEqual(self.states(rows)['lan'], 'error')
+            self.assertEqual(self.states(rows)['ssh'], 'ready')
+        self.assertNotIn('/etc/ra-lan/client.conf', self.fake.boxes['eva']['files'])
+
+    def test_lan_plan_changes_nothing(self):
+        self.run_user()
+        n = len(self.fake.mutations)
+        rows = self.run_lan(self.lan_user(), {**SECRETS, 'lan-eva': self.PROFILE}, apply=False)
+        self.assertEqual(self.states(rows)['lan'], 'change')
+        self.assertEqual(len(self.fake.mutations), n)
 
     def test_plan_changes_nothing(self):
         rows = self.run_user(apply=False)

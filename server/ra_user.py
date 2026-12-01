@@ -18,8 +18,10 @@ LIMIT = re.compile(r'[0-9]+(?:\.[0-9]+)?(?:[KMGT]i?B|[KMGT]B|B)?\Z')
 SECRET_REF = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
 SERVER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z')
 KIND = 'remoteagents-user'
-FIELDS = ('kind', 'schema', 'name', 'happier', 'resources', 'projects', 'hint', 'ssh')
+FIELDS = ('kind', 'schema', 'name', 'happier', 'resources', 'projects', 'hint', 'ssh', 'lan')
 SSH_KEY = re.compile(r'(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]{20,800}={0,3}(?: [^\x00-\x1f\x7f]{0,100})?\Z')
+HOSTNAME = re.compile(r'[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?\Z')
+DOMAIN = re.compile(r'(?:\*\.)?[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?\Z')
 RECOVERY = re.compile(r'(?:[A-Za-z0-9_-]{43}|[A-Z2-7]{5}(?:-[A-Z2-7]{5}){9}-[A-Z2-7]{2})\Z')
 SSH_RANGE = range(22001, 22100)
 STATE_DIR = '/var/lib/remoteagents/users'
@@ -30,6 +32,11 @@ WEB_FILES = ('happier_web.py', 'happier_web_common.py', 'happier_web_release.py'
 SSH_DEVICE = 'ra-ssh'
 IMAGE, PROFILE, DEV = 'ra-base', 'ra-user', 'ra-acc-'
 HOME = '/home/user'
+LAN_DIR = '/etc/ra-lan'
+LAN_UNIT = '/etc/systemd/system/ra-lan.service'
+LAN_SERVICE = ('[Unit]\nDescription=RemoteAgents LAN VPN (user)\nAfter=network-online.target\nWants=network-online.target\n'
+               '[Service]\nType=simple\nExecStart=/usr/sbin/openvpn --config ' + LAN_DIR + '/client.conf --cd ' + LAN_DIR + '\n'
+               'Restart=on-failure\nRestartSec=10\n[Install]\nWantedBy=multi-user.target\n')
 UNIT = '/etc/systemd/system/ra-happier.service'
 LABELS = HOME + '/.config/remoteagents/account-labels.json'
 SERVICE = ('[Unit]\nDescription=RemoteAgents Happier (user)\nAfter=network-online.target\n[Service]\nType=simple\nUser=user\n'
@@ -52,6 +59,32 @@ class Missing(Error):
 def require(ok, message):
     if not ok:
         raise Error(message)
+
+
+def validate_lan(lan):
+    """Своя ЛВС человека (по умолчанию её нет). mode: server — VPN в его контейнере; pc — через его ПК; none — выключена."""
+    require(isinstance(lan, dict) and set(lan) <= {'mode', 'hosts', 'subnets', 'domains', 'vpn'}, 'lan: mode, hosts, subnets, domains, vpn.')
+    require(lan.get('mode', 'server') in ('server', 'pc', 'none'), 'lan.mode: server, pc или none.')
+    hosts = lan.get('hosts', [])
+    require(isinstance(hosts, list) and len(hosts) <= 16, 'lan.hosts: список до 16.')
+    for h in hosts:
+        require(isinstance(h, dict) and set(h) <= {'name', 'host', 'port'} and isinstance(h.get('host'), str) and HOSTNAME.fullmatch(h['host']) is not None,
+                'lan.hosts[]: {name, host, port}.')
+        require('name' not in h or isinstance(h['name'], str) and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', h['name']) is not None, 'lan.hosts[].name: латиница, цифры, «._-».')
+        require('port' not in h or type(h['port']) is int and 1 <= h['port'] <= 65535, 'lan.hosts[].port: 1..65535.')
+    subnets = lan.get('subnets', [])
+    require(isinstance(subnets, list) and len(subnets) <= 64 and all(isinstance(x, str) for x in subnets), 'lan.subnets: список подсетей.')
+    lan_vpn = module('lan_vpn')
+    try:
+        lan_vpn.networks(subnets)  # только IPv4 RFC1918
+    except Exception as exc:
+        raise Error('lan.subnets: ' + str(exc)) from None
+    domains = lan.get('domains', [])
+    require(isinstance(domains, list) and len(domains) <= 64 and all(isinstance(x, str) and DOMAIN.fullmatch(x) for x in domains), 'lan.domains: список доменов.')
+    vpn = lan.get('vpn')
+    require(vpn is None or isinstance(vpn, dict) and set(vpn) == {'secret'} and SECRET_REF.fullmatch(str(vpn['secret'])) is not None,
+            'lan.vpn: ссылка {"secret": "<имя>"} на профиль OpenVPN в секретах мастер-конфига.')
+    return lan
 
 
 def validate(cfg):
@@ -84,6 +117,8 @@ def validate(cfg):
                 'projects[].git: https/ssh-адрес.')
         require(re.fullmatch(r'[A-Za-z0-9._/-]{1,200}', p['path']) is not None and not p['path'].startswith('/') and '..' not in p['path'].split('/'),
                 'projects[].path: относительный путь внутри домашней папки.')
+    if 'lan' in cfg:
+        validate_lan(cfg['lan'])
     return cfg
 
 
@@ -379,6 +414,63 @@ class Engine:
             self.incus('exec', self.name, '--', 'runuser', '-u', 'user', '--', 'git', 'clone', '--', url, target, check=True, change=True, timeout=900)
         return self.row('projects', 'ready', 'склонировано: %d' % len(todo))
 
+    # ---------- своя ЛВС: OpenVPN внутри контейнера ----------
+    def lan_profile(self):
+        """(клиентский конфиг OpenVPN, подсети) из секрета человека; наружу ничего не печатается."""
+        lan = self.cfg.get('lan') or {}
+        ref = lan['vpn']['secret']
+        if ref not in self.secrets:
+            raise Missing(ref)
+        raw = self.secrets[ref]
+        auth = None
+        if isinstance(raw, dict):
+            require(set(raw) <= {'profile', 'username', 'password'} and isinstance(raw.get('profile'), str), 'секрет ЛВС: строка профиля или {profile, username, password}.')
+            auth = (raw['username'], raw['password']) if 'username' in raw or 'password' in raw else None
+            raw = raw['profile']
+        require(isinstance(raw, str) and raw.strip(), 'секрет ЛВС пуст.')
+        lv = module('lan_vpn')
+        try:
+            text, nets, _ = lv.import_client('lan', None, auth=auth, text=raw)
+            subnets = lv.networks(list(nets) + list(lan.get('subnets', [])))
+        except lv.Error as exc:
+            raise Error('профиль ЛВС: ' + str(exc)) from None
+        require(subnets, 'для ЛВС нет подсетей: укажите lan.subnets или route в профиле.')
+        # Хостовые hook и журнал заменяются своими: маршруты в контейнере ставит route-up.sh, журнал — journald.
+        keep = [l for l in text.splitlines() if not l.startswith(('route-up ', 'log ', 'script-security '))]
+        keep += ['script-security 2', 'route-up "%s/route-up.sh"' % LAN_DIR]
+        script = '#!/bin/sh\n' + ''.join('ip route replace %s dev "$dev"\n' % n for n in subnets)
+        return {LAN_DIR + '/client.conf': ('\n'.join(keep) + '\n', '600'), LAN_DIR + '/route-up.sh': (script, '755'), LAN_UNIT: (LAN_SERVICE, '644')}
+
+    def lan_part(self, apply):
+        box = self.box()
+        lan = self.cfg.get('lan') or {}
+        want = lan.get('mode', 'server') == 'server' and bool(lan.get('vpn'))
+        present = box is not None and self.sh('test -e ' + LAN_UNIT).returncode == 0
+        if not want:
+            if not present:
+                return self.row('lan', 'ready', 'ЛВС в контейнере не настроена: ничего не поднято')
+            if not apply:
+                return self.row('lan', 'change', 'будет снято VPN ЛВС из контейнера')
+            self.sh('systemctl disable --now ra-lan.service; rm -rf %s %s; systemctl daemon-reload' % (LAN_DIR, LAN_UNIT), change=True)
+            return self.row('lan', 'ready', 'VPN ЛВС снято из контейнера')
+        files = self.lan_profile()
+        if box is None:
+            return self.row('lan', 'change', 'после создания контейнера: будет поднято своё VPN ЛВС')
+        has_bin = self.sh('command -v openvpn >/dev/null').returncode == 0
+        same = has_bin and all((lambda r: r.returncode == 0 and r.stdout == t)(self.sh('cat ' + d)) for d, (t, _) in files.items())
+        if same and self.sh('systemctl is-active --quiet ra-lan').returncode == 0:
+            return self.row('lan', 'ready', 'VPN ЛВС контейнера на месте')
+        if not apply:
+            return self.row('lan', 'change', 'будет поднято своё VPN ЛВС в контейнере')
+        if not has_bin:
+            self.sh('DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openvpn', check=True, change=True, timeout=600)
+        changed = [self.push(d, t, m) for d, (t, m) in files.items()]
+        self.sh('systemctl daemon-reload', check=True, change=any(changed))
+        self.sh('systemctl enable --now ra-lan.service', check=True, change=True, timeout=60)  # дальше OpenVPN/systemd сами переподключают
+        if any(changed):
+            self.sh('systemctl restart ra-lan.service', change=True, timeout=60)
+        return self.row('lan', 'ready', 'VPN ЛВС контейнера запущено (подключение к ЛВС — событиями OpenVPN/systemd)')
+
     def part(self, name, fn):
         try:
             return fn()
@@ -395,6 +487,7 @@ class Engine:
         self.part('web', lambda: self.web(apply))
         self.part('accounts', lambda: self.accounts_part(apply))
         self.part('projects', lambda: self.projects(apply))
+        self.part('lan', lambda: self.lan_part(apply))
         return self.rows
 
 

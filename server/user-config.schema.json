@@ -19,6 +19,14 @@
       "properties": { "port": { "type": "integer", "minimum": 1024, "maximum": 65535 }, "keys": { "type": "array", "maxItems": 16, "items": { "type": "string" } } }
     },
     "resources": { "type": "object", "additionalProperties": false, "properties": { "cpu": { "type": "integer", "minimum": 1, "maximum": 256 }, "memory": { "type": "string" }, "disk": { "type": "string" } } },
-    "projects": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["git", "path"], "properties": { "git": { "type": "string" }, "path": { "type": "string", "description": "Относительно домашней папки пользователя в контейнере" } } } }
+    "projects": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["git", "path"], "properties": { "git": { "type": "string" }, "path": { "type": "string", "description": "Относительно домашней папки пользователя в контейнере" } } } },
+    "lan": { "type": "object", "additionalProperties": false, "description": "Своя ЛВС человека; по умолчанию её нет. mode: server (VPN в его контейнере) | pc (через его ПК) | none.",
+      "properties": {
+        "mode": { "enum": ["server", "pc", "none"] },
+        "hosts": { "type": "array", "maxItems": 16, "items": { "type": "object", "additionalProperties": false, "required": ["host"], "properties": { "name": { "type": "string" }, "host": { "type": "string" }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 } } } },
+        "subnets": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+        "domains": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+        "vpn": { "type": "object", "additionalProperties": false, "required": ["secret"], "properties": { "secret": { "type": "string" } }, "description": "Профиль OpenVPN этого человека: ссылка на секрет мастер-конфига." }
+      } }
   }
 }

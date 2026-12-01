@@ -125,6 +125,35 @@ class IssueTests(unittest.TestCase):
         self.assertIn(['write', 'umask 077; mkdir -p /home/user/.ssh && cat > /home/user/.ssh/authorized_keys && chown -R user:user /home/user/.ssh'],
                       [m for m in self.fake.mutations if m[0] == 'write'])
 
+    def test_host_lan_is_not_given_to_people_only_their_own(self):
+        self.fake_ra_user()
+        self.write_master(master(lan=[{'name': 'clinic', 'host': '192.168.87.188', 'port': 22, 'share': {'enabled': True, 'subnets': ['192.168.87.0/24']}}]))
+        pw = ['--password-file', str(self.write_pw())]
+        sb = ri.secretbox()
+        code, out, err = self.run_issue(['ann', *pw])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['lan'], [])
+        (self.dir / 'users/user-bob.json').write_text(json.dumps({'kind': 'remoteagents-user', 'schema': 1, 'name': 'bob', 'happier': {'server': 'cloud'},
+            'lan': {'mode': 'server', 'hosts': [{'name': 'office', 'host': '10.5.0.10'}], 'subnets': ['10.5.0.0/16'], 'domains': ['office.example']}}))
+        code, out, err = self.run_issue(['bob', *pw])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['lan'], [{'name': 'office', 'host': '10.5.0.10', 'port': 22,
+                                                   'share': {'enabled': True, 'subnets': ['10.5.0.0/16'], 'domains': ['office.example']}}])
+        self.assertNotIn('192.168.87', out)
+
+    def test_pc_or_none_mode_gives_no_server_lan(self):
+        for mode in ('pc', 'none'):
+            self.assertEqual(ri.person_lan({'lan': {'mode': mode, 'hosts': [{'host': '10.5.0.10'}]}}), [])
+        self.assertEqual(ri.person_lan({}), [])
+
+    def test_user_lan_validation(self):
+        ru = ri.module('ra_user')
+        base = {'kind': 'remoteagents-user', 'schema': 1, 'name': 'bob'}
+        for bad in ({'subnets': ['8.8.8.0/24']}, {'mode': 'x'}, {'vpn': {'secret': '../x'}}, {'hosts': [{'host': 'a b'}]}, {'extra': 1}):
+            with self.assertRaises(ru.Error):
+                ru.validate({**base, 'lan': bad})
+        ru.validate({**base, 'lan': {'subnets': ['10.5.0.0/16'], 'vpn': {'secret': 'lan-bob'}}})
+
     def test_not_admin_and_bad_name_stop_before_any_change(self):
         self.fake_ra_user()
         with self.assertRaises(ri.Error):
