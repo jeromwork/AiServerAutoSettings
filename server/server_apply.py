@@ -173,6 +173,17 @@ def validate(config):
         # sing-box из нашего пакета работает от пользователя sing-box; сравнение по cgroup ломается после рестарта службы
         # (nft хранит id cgroup на момент загрузки правила), а skuid — нет.
         config['egress'].setdefault('singBoxUser', 'sing-box')
+    if isinstance(config.get('egress'), dict) and isinstance(config.get('host'), dict):
+        # Отдельный sing-box роли host (root) подключается к серверам прокси сам: замок должен это пропустить.
+        allow = config['egress'].setdefault('allow', [])
+        for item in [config.get('proxyOut') or {}] + [u['proxyOut'] for u in config['host'].get('users', []) if isinstance(u.get('proxyOut'), dict)]:
+            try:
+                ipaddress.IPv4Address(item.get('server'))
+            except (ValueError, TypeError):
+                continue
+            entry = {'ip': item['server'], 'proto': 'tcp', 'port': item.get('port'), 'user': 'root'}
+            if entry['port'] and entry not in allow:
+                allow.append(entry)
     if 'egress' in config:
         try:
             module('egress_lock').validate(config['egress'], config.get('proxyOut') or {})

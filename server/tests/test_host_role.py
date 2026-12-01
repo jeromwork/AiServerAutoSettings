@@ -84,7 +84,7 @@ class HostRoleTests(unittest.TestCase):
     def test_nft_only_tun_and_bridge_channel_and_ipv6_dropped(self):
         with tempfile.TemporaryDirectory() as root:
             text = self.engine(root)[0].nft()
-        self.assertIn('iifname "incusbr0" oifname "ra-tun" accept', text)
+        self.assertIn('iifname "incusbr0" oifname "ra-htun" accept', text)
         self.assertIn('ip daddr 203.0.113.50 tcp dport 8443 accept', text)
         self.assertIn('iifname "incusbr0" meta nfproto ipv6 drop', text)
         self.assertIn('iifname "incusbr0" drop', text)

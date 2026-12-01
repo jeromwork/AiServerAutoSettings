@@ -931,6 +931,13 @@ class InputTests(unittest.TestCase):
         self.assertEqual(cfg['egress']['tunInterface'], 'ra-tun')
         self.assertEqual(cfg['egress']['singBoxUser'], 'sing-box')
 
+    def test_egress_allows_host_role_proxy_servers(self):
+        cfg = config()
+        cfg['egress'] = {'mode': 'proxy-only', 'exitIps': ['8.8.8.8']}
+        cfg['host'] = {'users': []}
+        app.validate(cfg)
+        self.assertIn({'ip': '8.8.8.8', 'proto': 'tcp', 'port': 1080, 'user': 'root'}, cfg['egress']['allow'])
+
     def test_allowed_wrapper_resolves_symlinks_to_trusted_code(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)

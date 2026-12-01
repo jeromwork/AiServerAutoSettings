@@ -6,7 +6,7 @@
 
 Модель защиты (fail-closed): трафик из incusbr0 попадает ТОЛЬКО в tun sing-box (policy routing
 iif incusbr0 -> таблица 20000 с blackhole по умолчанию); nftables (inet ra_host, приоритет -10)
-пропускает из моста только в ra-tun и в канал моста Лаборатории, остальное, включая IPv6, DROP.
+пропускает из моста только в ra-htun и в канал моста Лаборатории, остальное, включая IPv6, DROP.
 NAT моста выключен: даже при ошибке пакет с адресом контейнера в интернет не уйдёт.
 sing-box работает отдельной службой ra-host-singbox (не трогает sing-box.service и SSH хоста).
 """
@@ -23,7 +23,7 @@ ETC = '/etc/remoteagents/host'
 LIB = '/usr/local/lib/remoteagents/host'
 STATE_FILE = '/var/lib/remoteagents/host-role/state.json'
 BRIDGE = 'incusbr0'
-TUN = 'ra-tun'
+TUN = 'ra-htun'
 TABLE = 20000
 NAME = re.compile(r'[a-z][a-z0-9-]{0,30}\Z')
 LIMIT = re.compile(r'[0-9]+(?:\.[0-9]+)?(?:[KMGT]i?B|[KMGT]B|B)?\Z')
@@ -42,10 +42,10 @@ UNITS = {
         'ExecStart=/usr/bin/sing-box run -c ' + ETC + '/sing-box.json\nRestart=always\nRestartSec=3\n'
         'LimitNOFILE=1048576\nAmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n\n'
         '[Install]\nWantedBy=multi-user.target\n'),
-    # Событие, не таймер: маршрут ставится, когда systemd увидит устройство ra-tun.
+    # Событие, не таймер: маршрут ставится, когда systemd увидит устройство ra-htun.
     'ra-host-routes.service': (
         '[Unit]\nDescription=RemoteAgents host: маршрут таблицы контейнеров в tun\n'
-        'BindsTo=sys-subsystem-net-devices-ra\\x2dtun.device\nAfter=sys-subsystem-net-devices-ra\\x2dtun.device\n'
+        'BindsTo=sys-subsystem-net-devices-ra\\x2dhtun.device\nAfter=sys-subsystem-net-devices-ra\\x2dhtun.device\n'
         'PartOf=ra-host-singbox.service\n\n'
         '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=' + LIB + '/ra-host-net.sh tun\n'),
 }
@@ -222,7 +222,7 @@ class Engine:
             'dns': {'servers': dns_servers, 'rules': dns_rules, 'final': 'dns-proxy-out', 'strategy': 'ipv4_only'},
             'inbounds': inbounds,
             'outbounds': outbounds,  # direct-выхода нет вообще
-            'route': {'rules': [{'action': 'sniff'}, {'protocol': 'dns', 'action': 'hijack-dns'},
+            'route': {'auto_detect_interface': True, 'rules': [{'action': 'sniff'}, {'protocol': 'dns', 'action': 'hijack-dns'},
                                 {'ip_is_private': True, 'action': 'reject'}, *rules],
                       'final': 'proxy-out', 'default_domain_resolver': 'dns-proxy-out'},
         }
