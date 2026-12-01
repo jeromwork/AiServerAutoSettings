@@ -136,9 +136,10 @@ def apply(engine, update=False):
         proxy = engine_module('proxy_out')
         p = engine.config['proxyOut']
         auth = (p.get('login', ''), engine.secret(p['password'], 'proxy-out-password') if p.get('password') else '')
-        probe = s.run(['curl', '--disable', '--fail', '--silent', '--max-time', '15', '-K', '-', p['checkUrl']],
-                      input=proxy.curl_config(proxy.proxy_url(p['type'], p['server'], p['port']), auth))
-        _require(probe.stdout.strip() == p['exitIp'], 'Прокси до включения TUN не дал ожидаемый exitIp.')
+        if not update:  # при обновлении входов TUN уже поднят: curl к прокси ушёл бы в TUN и зациклился (403); выход проверяет egress_check ниже
+            probe = s.run(['curl', '--disable', '--fail', '--silent', '--max-time', '15', '-K', '-', p['checkUrl']],
+                          input=proxy.curl_config(proxy.proxy_url(p['type'], p['server'], p['port']), auth))
+            _require(probe.stdout.strip() == p['exitIp'], 'Прокси до включения TUN не дал ожидаемый exitIp.')
         version = s.run(['sing-box', 'version']).stdout
         match = re.search(r'version (\d+)\.(\d+)', version)
         if match and tuple(map(int, match.groups())) >= (1, 14):
