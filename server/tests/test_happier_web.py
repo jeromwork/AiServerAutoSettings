@@ -423,6 +423,16 @@ class QuotaTests(Temp):
         s.status = 200; s.requests = []; s.retry_after = '4000'
         return s
 
+    def test_discovery_of_accounts_granted_to_person_uses_labels(self):
+        home = self.root / 'home'
+        d = home / '.config/remoteagents/granted'
+        (d / 'openai-codex').mkdir(parents=True)
+        (d / 'antigravity').mkdir(parents=True)
+        (d / 'openai-codex/main.json').write_text(json.dumps({'tokens': {'access_token': 'AT-C', 'account_id': 'acc'}}))
+        (d / 'antigravity/main.json').write_text(json.dumps({'token': {'access_token': 'AT-G'}}))
+        found = {a['provider']: a['label'] for a in quotas.discover(home, None, {'openai-codex/main': 'Codex (ChatGPT)', 'antigravity/main': 'Gemini Pro'})}
+        self.assertEqual(found, {'codex': 'Codex (ChatGPT)', 'gemini': 'Gemini Pro'})
+
     def test_discovery_dedup_oauth_usage_probe_headers_and_private_cache(self):
         self.credentials()
         accounts = quotas.discover(self.home)

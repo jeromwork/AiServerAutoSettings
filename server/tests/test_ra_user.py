@@ -17,6 +17,7 @@ ACCOUNTS = [
     {'id': 'acc2', 'service': 'claude', 'label': 'acc2 — 100$', 'assignedTo': ['eva', 'ivan']},
     {'id': 'main', 'service': 'gemini', 'label': 'Gemini', 'assignedTo': ['ivan']},
     {'id': 'adm', 'service': 'codex', 'label': 'Admin only'},
+    {'id': 'main', 'service': 'codex', 'label': 'Codex', 'assignedTo': ['eva']},
 ]
 SECRETS = {'happier-access-key-eva': 'KEY-EVA', 'happier-access-key-ivan': 'KEY-IVAN'}
 HOST = {'limits': {'cpu': 1, 'memory': '1GiB', 'disk': '10GiB'}, 'users': [{'name': 'eva', 'ip': '10.200.0.11'}]}
@@ -59,8 +60,26 @@ class FakeIncus:
             box = self.boxes[a[1]]
             if a[3] == 'sh':
                 script = a[5]
-                m = re.match(r'test -[sfe] (\S+)$', script)
-                if m:
+                m, handled = None, True
+                if script.startswith('dpkg -s libatomic1'):
+                    code = 0 if box['files'].get('/libatomic1') else 1
+                elif script.startswith('DEBIAN_FRONTEND=noninteractive apt-get update'):
+                    self.mutations.append(['apt-libatomic'])
+                    box['files']['/libatomic1'] = '1'
+                elif script.startswith('umask 077; d='):
+                    box['files'][re.search(r'd=(\S+?)/granted/(\S+?);.*cat > \$d/(\S+?) &&', script).expand(r'\1/granted/\2/\3')] = input
+                    self.mutations.append(['grant-copy'])
+                elif ' install provider ' in script:
+                    self.mutations.append(['provider', script.rsplit(' ', 1)[1]])
+                elif script.startswith('rm -'):
+                    self.mutations.append(['rm', script])
+                    box['files'].pop(script.split()[-1], None)
+                else:
+                    handled = False
+                    m = re.match(r'test -[sfe] (\S+)$', script)
+                if handled:
+                    pass
+                elif m:
                     code = 0 if m.group(1) in box['files'] else 1
                 elif script.startswith('command -v openvpn'):
                     code = 0 if '/bin/openvpn' in box['files'] else 1
@@ -94,6 +113,26 @@ class FakeIncus:
                     self.mutations.append(['write', script])
                     self.inputs.append(input)
                     box['files'][re.search(r'cat > (\S+)', script).group(1)] = input
+            elif a[3:5] == ['runuser', '-u'] and 'node' in a and '-e' in a:  # облако Happier человека: list / delete
+                action, svc, pid = a[-3:]
+                cloud = box.setdefault('cloud', {})
+                if action == 'delete':
+                    self.mutations.append(['cloud-delete', svc, pid])
+                    lst = cloud.get(svc, [])
+                    if pid in lst:
+                        lst.remove(pid)
+                    out = '{}'
+                else:
+                    out = json.dumps({'profiles': [{'profileId': p} for p in cloud.get(svc, [])]})
+            elif a[3:5] == ['runuser', '-u'] and 'python3' in a and '-c' in a:  # happier connect --import
+                self.mutations.append(['connect'] + a[-8:])
+                self.inputs.append(input)
+                svc = {'codex': 'openai-codex', 'agy': 'antigravity'}[a[a.index('connect') + 1]]
+                lst = box.setdefault('cloud', {}).setdefault(svc, [])
+                if a[a.index('--profile') + 1] not in lst:
+                    lst.append(a[a.index('--profile') + 1])
+            elif a[3:5] == ['runuser', '-u'] and a[-3:-1] == ['install', 'provider']:
+                self.mutations.append(['provider', a[-1]])
             elif a[3:5] == ['runuser', '-u']:
                 self.mutations.append(a[3:])
                 self.inputs.append(input)
@@ -117,8 +156,14 @@ class RaUserTests(unittest.TestCase):
         self.system = app.System(self.tmp.name, runner=self.fake)
         self.home = Path('/home/admin')
         base = self.system.path(self.home / '.happier/servers/cloud/daemon/connected-services/homes')
-        for svc, ident in (('claude-subscription', 'acc1'), ('claude-subscription', 'acc2'), ('gemini', 'main')):
+        for svc, ident in (('claude-subscription', 'acc1'), ('claude-subscription', 'acc2')):
             (base / svc / ident).mkdir(parents=True)
+        agy = base / 'antigravity/main/agy/antigravity-cli'
+        agy.mkdir(parents=True)
+        (agy / 'antigravity-oauth-token').write_text(json.dumps({'auth_method': 'consumer', 'token': {'access_token': 'AT-G', 'refresh_token': 'RT-G'}}))
+        codex = base / 'openai-codex/main/codex/codex-home'
+        codex.mkdir(parents=True)
+        (codex / 'auth.json').write_text(json.dumps({'refresh_token': 'RT-C-SECRET', 'tokens': {'access_token': 'AT-C', 'refresh_token': 'RT-C-SECRET', 'account_id': 'acc'}}))
 
     def user(self, name='eva', **extra):
         cfg = json.loads(json.dumps(USER))
@@ -225,6 +270,35 @@ class RaUserTests(unittest.TestCase):
         self.assertNotIn('KEY-EVA', json.dumps([m for m in self.fake.mutations if m[0] != 'write']))  # ключ не в argv
         self.assertIn('acc1', box['files'][ru.LABELS])
 
+    def test_codex_and_gemini_go_to_person_happier_owner_keeps_codex_refresh(self):
+        self.run_user()
+        connects = [m for m in self.fake.mutations if m[0] == 'connect']
+        self.assertEqual([c[3] for c in connects], ['codex'])
+        sent = json.dumps(self.fake.inputs)
+        self.assertNotIn('RT-C-SECRET', sent)  # настоящий refresh-токен Codex остаётся у админа
+        self.assertIn(ru.OWNER_REFRESH, sent)
+        self.assertEqual(self.fake.boxes['eva']['cloud'], {'openai-codex': ['main']})
+        self.assertIn(['provider', 'codex'], self.fake.mutations)
+        self.assertIn(['apt-libatomic'], self.fake.mutations)
+        self.assertTrue(any(p.endswith('/granted/openai-codex/main.json') for p in self.fake.boxes['eva']['files']))
+        # Gemini человеку ivan: Google не вращает refresh-токены — копия целиком
+        self.run_user(self.user('ivan'))
+        self.assertIn('RT-G', json.dumps(self.fake.inputs))
+        self.assertEqual(self.fake.boxes['ivan']['cloud'], {'antigravity': ['main']})
+
+    def test_cloud_account_revoke_and_restore(self):
+        self.run_user()
+        self.fake.mutations.clear()
+        self.assertTrue(all(r['state'] == 'ready' for r in self.run_user()))
+        self.assertEqual(self.fake.mutations, [])  # повтор без изменений
+        revoked = [dict(a, assignedTo=[u for u in a.get('assignedTo', []) if u != 'eva']) for a in ACCOUNTS]
+        self.run_user(accounts=revoked)
+        self.assertIn(['cloud-delete', 'openai-codex', 'main'], self.fake.mutations)
+        self.assertEqual(self.fake.boxes['eva']['cloud'], {'openai-codex': []})
+        self.assertFalse(any('/granted/' in p for p in self.fake.boxes['eva']['files']))
+        self.run_user(accounts=ACCOUNTS)
+        self.assertEqual(self.fake.boxes['eva']['cloud'], {'openai-codex': ['main']})
+
     def test_repeat_is_zero_actions(self):
         self.run_user()
         self.fake.mutations.clear()
@@ -238,7 +312,8 @@ class RaUserTests(unittest.TestCase):
         rows = self.run_user(self.user('ivan'))
         self.assertTrue(all(r['state'] == 'ready' for r in rows), rows)
         self.assertEqual(json.dumps(self.fake.boxes['eva'], sort_keys=True), before)
-        self.assertEqual(len([d for d in self.fake.boxes['ivan']['devices'] if d.startswith(ru.DEV)]), 2)  # acc2, gemini
+        self.assertEqual(len([d for d in self.fake.boxes['ivan']['devices'] if d.startswith(ru.DEV)]), 1)  # acc2 (claude — монтирование); gemini — в Happier человека
+        self.assertEqual(self.fake.boxes['ivan']['cloud'], {'antigravity': ['main']})
 
     def test_existing_container_not_recreated_or_overwritten(self):
         self.run_user()

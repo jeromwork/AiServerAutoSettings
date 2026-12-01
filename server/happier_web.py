@@ -155,6 +155,8 @@ def main():
             import time
             while True:
                 try:
+                    fresh = settings()  # метки выданных аккаунтов меняются без перезапуска веба
+                    policy.update({k: fresh[k] for k in ('claudeAccountLabels', 'accountLabels')})
                     subprocess.run(['node', str(Path(__file__).with_name('happier_web_settings.cjs'))],
                         input=json.dumps(policy), text=True, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, timeout=90, check=False)
