@@ -24,7 +24,7 @@ for _ in $(seq 1 60); do $I exec "$B" -- getent hosts archive.ubuntu.com >/dev/n
 $I exec "$B" --env HV="$HV" --env CC="$CC" --env CX="$CX" -- bash -euxc '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends openssh-server python3 curl ca-certificates syncthing sudo git nodejs npm
+apt-get install -y --no-install-recommends openssh-server openvpn python3 curl ca-certificates syncthing sudo git nodejs npm
 id user >/dev/null 2>&1 || useradd -m -s /bin/bash user
 passwd -l user; passwd -l root
 mkdir -p /home/user/.ssh && chmod 700 /home/user/.ssh && touch /home/user/.ssh/authorized_keys && chmod 600 /home/user/.ssh/authorized_keys
