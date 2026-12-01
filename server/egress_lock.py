@@ -29,7 +29,7 @@ PRIVATE4 = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '
 IFACE = re.compile(r'[A-Za-z0-9_.:-]{1,14}\*?\Z')
 USER = re.compile(r'[a-z_][a-z0-9_-]{0,31}\Z')
 MODES = ('proxy-only', 'observe')
-KEYS = ('mode', 'exitIps', 'proxyServerIps', 'dns', 'tunInterface', 'bridges', 'directCidrs', 'allow', 'singBoxUser', 'hint')
+KEYS = ('mode', 'exitIps', 'proxyServerIps', 'dns', 'resolvers', 'tunInterface', 'bridges', 'directCidrs', 'allow', 'singBoxUser', 'hint')
 
 
 class Error(Exception):
@@ -81,6 +81,8 @@ def validate(egress, proxy=None):
     require(len(set(ips)) == len(ips), 'egress.exitIps: повторы.')
     for ip in _list(egress.get('proxyServerIps', []), 'egress.proxyServerIps'):
         _ip4(ip, 'egress.proxyServerIps')
+    for ip in _list(egress.get('resolvers', []), 'egress.resolvers'):
+        _ip4(ip, 'egress.resolvers')
     for ip in _list(egress.get('dns', []), 'egress.dns'):
         _ip4(ip, 'egress.dns')
     if proxy is not None:
@@ -138,6 +140,8 @@ def nft(egress, drop_prefix='ra-egress-drop '):
             '    %s ip daddr %s accept' % (sb, _set(exits))]
     if egress.get('dns'):
         out += ['    %s ip daddr %s %s dport 53 accept' % (sb, _set(egress['dns']), proto) for proto in ('udp', 'tcp')]
+    if egress.get('resolvers'):  # системный резолвер (systemd-resolved привязан к eth0 и идёт мимо TUN): DNS-запросы любому процессу
+        out += ['    ip daddr %s %s dport 53 accept' % (_set(egress['resolvers']), proto) for proto in ('udp', 'tcp')]
     for item in egress.get('allow', []):
         who = 'meta skuid "%s" ' % item['user'] if item.get('user') else ''
         out.append('    %sip daddr %s %s dport %d accept' % (who, item['ip'], item['proto'], item['port']))
@@ -231,7 +235,7 @@ def units(egress):
             'ExecStartPost=-%s/ra-egress.sh state lock\n\n[Install]\nWantedBy=multi-user.target\n') % (TABLE, mode, SINGBOX_UNIT, ETC, LIB)
     # События systemd вместо опроса: падение sing-box -> запись в журнал и в файл состояния; перезапуск — штатный.
     dropin = ('[Unit]\nStartLimitIntervalSec=0\n\n[Service]\nRestart=always\nRestartSec=3\n'
-              'ExecStartPost=-%s/ra-egress.sh state up\nExecStopPost=-%s/ra-egress.sh state down\n') % (LIB, LIB)
+              'ExecStartPost=-+%s/ra-egress.sh state up\nExecStopPost=-+%s/ra-egress.sh state down\n') % (LIB, LIB)
     return {'/etc/systemd/system/ra-egress-lock.service': lock,
             '/etc/systemd/system/' + SINGBOX_UNIT + '.d/ra-egress.conf': dropin}
 

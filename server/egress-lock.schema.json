@@ -9,6 +9,7 @@
     "mode": { "enum": ["proxy-only", "observe"], "description": "proxy-only: всё мимо прокси — drop; observe: те же правила, но только лог ra-egress-drop и счётчик (первое включение)" },
     "exitIps": { "type": "array", "minItems": 1, "items": { "type": "string", "format": "ipv4" }, "description": "IP выхода прокси; должен включать proxyOut.exitIp" },
     "proxyServerIps": { "type": "array", "items": { "type": "string", "format": "ipv4" }, "description": "IP сервера прокси, к которым подключается sing-box; обязательно, если proxyOut.server — имя" },
+    "resolvers": { "type": "array", "items": { "type": "string", "format": "ipv4" }, "description": "DNS-серверы системного резолвера: порт 53 разрешён любому процессу (резолвер провайдера идёт мимо TUN)" },
     "dns": { "type": "array", "items": { "type": "string", "format": "ipv4" }, "description": "DNS, разрешённые только sing-box (нужно, если proxyOut.server — имя)" },
     "tunInterface": { "type": "string", "default": "tun0", "description": "Интерфейс TUN sing-box" },
     "bridges": { "type": "array", "items": { "type": "string" }, "description": "Мосты контейнеров (по умолчанию docker0, br-*, incusbr0, virbr0)" },
