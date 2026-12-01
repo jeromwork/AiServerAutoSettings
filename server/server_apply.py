@@ -30,7 +30,7 @@ MARKER = '---remoteagents-stdin---'
 HIDDEN = '<есть, скрыт>'
 OPTIONAL_PARTS = frozenset({'happierWeb'})
 SOURCE = Path(__file__).resolve().parent
-CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json',
+CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json',
                      'happier_web.py', 'happier_web_common.py', 'happier_web_release.py', 'happier_web_quotas.py', 'agy_usage_scrape.py', 'happier_web_verify.cjs', 'happier_web_settings.cjs', 'happier_web_addon.js')
 TG_GATEWAY_FILES = ('gateway.py', 'tg_gateway_keys.py', 'tg_gateway_setup.py', 'install.sh', 'README.md')
 
@@ -150,7 +150,13 @@ def validate(config):
         if type(value) is int:
             require(rule.get('minimum', value) <= value <= rule.get('maximum', value), 'Число вне диапазона.')
     config.pop('tailscale', None)  # Migration: old field is ignored, never reissued.
-    check(config, schema)
+    # `egress` — серверный ключ (замок выхода): проверяется egress_lock, не клиентской схемой.
+    check({k: v for k, v in config.items() if k != 'egress'}, schema)
+    if 'egress' in config:
+        try:
+            module('egress_lock').validate(config['egress'], config.get('proxyOut') or {})
+        except Exception as exc:
+            raise Error(str(exc)) from None
     lan_share.policy(config)
     proxy = config.get('proxyOut')
     if proxy:
@@ -837,6 +843,13 @@ class Engine:
                  ('уже так; проверка выхода каждую минуту' if same and (live or apply) else 'будет установлен сторож выхода (раз в минуту)') +
                  ('; ВНИМАНИЕ: последняя проверка выхода не удалась' if state.get('ok') is False else ''))
 
+    def egress_lock(self, apply):
+        mod = module('egress_lock')
+        try:
+            return mod.reconcile(self, apply)
+        except mod.Error as exc:
+            raise Error(str(exc)) from None
+
     def lan_part(self, item, apply):
         name, part = item['name'], 'lan:' + item['name']
         def read_state(path, default):
@@ -1133,6 +1146,8 @@ class Engine:
                  ('egressWatch', lambda: self.watch(apply))]
         if not self.config.get('proxyOut'):
             parts = []
+        if 'egress' in self.config:
+            parts.append(('egressLock', lambda: self.egress_lock(apply)))
         parts += [('lan:' + item['name'], lambda item=item: self.lan_part(item, apply)) for item in self.config.get('lan', [])]
         # Absent 'lan' = this config does not manage server LANs: keep lanShare as is.
         # Only an explicit 'lan' (even []) may change or remove the share policy.

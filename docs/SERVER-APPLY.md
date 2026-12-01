@@ -351,3 +351,15 @@ sudo server/remoteagents config --config /путь/к/публичным-нас�
 ## Разрешённые назначения канала (`lanShare`)
 
 См. [Локальные сети и VPN](VPN-LAN.md): действующая схема, настройки, помощник, диагностика и приёмка.
+
+## Замок выхода (`egress`)
+
+Ключ мастер-конфига `egress` (схема `server/egress-lock.schema.json`, пример — `server/server-apply.example.json`). Без ключа ничего не меняется.
+Цель: сервер выходит в интернет только через свой sing-box (IP из `exitIps`); sing-box не работает — наружу ничего нет (fail-closed). Переключения на другие прокси нет.
+
+- `mode`: `observe` — правила те же, но вместо drop только `log` (префикс `ra-egress-drop`) и счётчик; `proxy-only` — drop. Первое включение на живом сервере — через `observe`, смотреть `journalctl -k | grep ra-egress-drop`.
+- `exitIps` (обязательно), `proxyServerIps`/`dns` (если `proxyOut.server` — имя), `tunInterface` (по умолчанию `tun0`), `bridges` (docker0, br-*, incusbr0, virbr0), `directCidrs` (публичные сети, оставляемые direct, например шлюз провайдера /32), `singBoxUser` (иначе sing-box узнаётся по cgroup), `allow` (точечные исключения, например OpenVPN клиники: `{"ip":"5.35.14.226","proto":"udp","port":1313,"user":"root"}`).
+- nftables `inet ra_egress` (output + forward, приоритет -10): разрешены lo, tun sing-box, `tun-lan-*`, мосты контейнеров, ответы на входящее (ssh, каналы ПК), частные адреса, sing-box только к `exitIps`/`proxyServerIps`/`dns`, `allow`; остальное и весь IPv6 наружу — drop с лимитом лога.
+- sing-box (`/etc/sing-box/config.json`): исходящие порты 22/3389/37091 и публичные direct-CIDR (кроме `directCidrs`) больше не идут напрямую; `source_port` (ответы sshd/каналов) и частные сети остаются. direct-правило по домену/геобазе или без ограничения назначения — отказ с просьбой разобрать вручную.
+- Сторож (события, без таймеров): drop-in `sing-box.service.d/ra-egress.conf` (`Restart=always`, `RestartSec=3`, без лимита перезапусков) и `ExecStartPost/ExecStopPost` пишут `/run/ra-egress/state` (`singBox` up|down, `lock`, `mode`, `result`, `at`) и строку `daemon.crit` в журнал при падении. Лаборатория ПК читает этот файл.
+- Применение: `plan` показывает изменения; `apply` проверяет выход, делает копии, ставит таймер отката 120 с (`ra-egress-rollback`), включает замок, перезапускает sing-box и проверяет: через прокси `curl checkUrl` даёт IP из `exitIps`, а напрямую из-под `nobody` (`--interface` внешний) не проходит. Не прошло — немедленный откат. Прошло — часть `egressLock` в состоянии `pending`; подтверждение — новый SSH и `apply --confirm-ssh-checked` в течение 120 с, иначе откат (файлы возвращаются, таблица удаляется). Повторный apply идемпотентен. OpenVPN клиники (таблица `remoteagents_lan`, ip rule 2000) не затрагивается.

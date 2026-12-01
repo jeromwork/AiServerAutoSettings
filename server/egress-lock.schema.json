@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "egress (замок выхода сервера)",
+  "description": "Ключ egress мастер-конфига remoteagents-config. Нет ключа — поведение сервера не меняется. Проверяется в egress_lock.validate; требует раздел proxyOut.",
+  "type": "object",
+  "required": ["mode", "exitIps"],
+  "additionalProperties": false,
+  "properties": {
+    "mode": { "enum": ["proxy-only", "observe"], "description": "proxy-only: всё мимо прокси — drop; observe: те же правила, но только лог ra-egress-drop и счётчик (первое включение)" },
+    "exitIps": { "type": "array", "minItems": 1, "items": { "type": "string", "format": "ipv4" }, "description": "IP выхода прокси; должен включать proxyOut.exitIp" },
+    "proxyServerIps": { "type": "array", "items": { "type": "string", "format": "ipv4" }, "description": "IP сервера прокси, к которым подключается sing-box; обязательно, если proxyOut.server — имя" },
+    "dns": { "type": "array", "items": { "type": "string", "format": "ipv4" }, "description": "DNS, разрешённые только sing-box (нужно, если proxyOut.server — имя)" },
+    "tunInterface": { "type": "string", "default": "tun0", "description": "Интерфейс TUN sing-box" },
+    "bridges": { "type": "array", "items": { "type": "string" }, "description": "Мосты контейнеров (по умолчанию docker0, br-*, incusbr0, virbr0)" },
+    "directCidrs": { "type": "array", "items": { "type": "string" }, "description": "Публичные сети, оставляемые direct (например шлюз провайдера /32)" },
+    "singBoxUser": { "type": "string", "description": "Пользователь службы sing-box; без него sing-box узнаётся по cgroup system.slice/sing-box.service" },
+    "allow": {
+      "type": "array", "maxItems": 16,
+      "items": { "type": "object", "required": ["ip", "proto", "port"], "additionalProperties": false,
+        "properties": { "ip": { "type": "string" }, "proto": { "enum": ["tcp", "udp"] }, "port": { "type": "integer" }, "user": { "type": "string" }, "hint": { "type": "string" } } },
+      "description": "Точечные исключения, например OpenVPN клиники: root -> IP клиники udp/1313"
+    },
+    "hint": { "type": "string" }
+  }
+}
