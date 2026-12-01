@@ -102,6 +102,21 @@ def _proxy(value, where, base=False):
             or not base and url is None, where + '.checkUrl: обязателен в общем proxyOut (https://…), у пользователя не задаётся.')
 
 
+HOST_KEYS = ('incus', 'limits', 'proxyOut', 'bridge', 'users')
+PROXY_KEYS = ('type', 'server', 'port', 'login', 'password', 'exitIp', 'checkUrl')
+
+
+def from_master(section, master_proxy=None):
+    """Раздел `host` мастер-конфига -> конфиг роли (формат host.json без kind). proxyOut по умолчанию общий мастера."""
+    require(isinstance(section, dict), 'host: нужен объект.')
+    _only(section, HOST_KEYS, 'host')
+    config = json.loads(json.dumps(section))
+    if 'proxyOut' not in config and master_proxy:
+        config['proxyOut'] = {k: v for k, v in master_proxy.items() if k in PROXY_KEYS}
+    config.update(kind='remoteagents-host', schema=1)
+    return validate(config)
+
+
 def validate(config):
     require(isinstance(config, dict) and config.get('kind') == 'remoteagents-host' and
             type(config.get('schema')) is int and config['schema'] == 1, 'Нужен конфиг remoteagents-host, schema=1.')
@@ -346,6 +361,7 @@ class Engine:
         digest = _sha([net, profile])
         have_net = self.s.run(['incus', 'network', 'show', BRIDGE], check=False).returncode == 0
         have_profile = self.s.run(['incus', 'profile', 'show', 'ra-user'], check=False).returncode == 0
+        self.check_conflict(state, have_net)
         if have_net and have_profile and state.get('incus') == digest:
             return self.row('incus', 'ready', 'мост %s и профиль ra-user на месте' % BRIDGE)
         if not apply:
@@ -367,6 +383,46 @@ class Engine:
         s.run(['incus', 'profile', 'edit', 'ra-user'], input=json.dumps(profile), change=True)
         s.write(STATE_FILE, json.dumps({**state, 'incus': digest}, sort_keys=True) + '\n')
         return self.row('incus', 'ready', 'мост %s и профиль ra-user настроены' % BRIDGE)
+
+    def check_conflict(self, state, have_net=None):
+        """Чужой мост incusbr0 с другим адресом — стоп: не переписываем сеть, в которой уже живут чужие контейнеры."""
+        if have_net is None:
+            have_net = self.s.run(['incus', 'network', 'show', BRIDGE], check=False).returncode == 0
+        if not have_net or state.get('incus'):
+            return
+        want = self.incus_desired()[0]['ipv4.address']
+        have = self.s.run(['incus', 'network', 'get', BRIDGE, 'ipv4.address'], check=False).stdout.strip()
+        require(have in ('', want), 'Конфликт: мост %s уже существует с адресом %s, а в конфиге %s. Ничего не изменено; '
+                'выровняйте subnet в разделе incus под существующий мост (или переименуйте его) и повторите.' % (BRIDGE, have, want))
+
+    def containers(self):
+        """Только чтение: описанные в users[] сверяем, остальные не трогаем (строка в плане). Ничего не создаём и не пересоздаём."""
+        out = self.s.run(['incus', 'list', '--format', 'json'], check=False)
+        try:
+            found = {c['name']: c for c in json.loads(out.stdout or '[]')} if out.returncode == 0 else {}
+        except (ValueError, KeyError, TypeError):
+            found = {}
+        wanted = {u['name']: u for u in self.config.get('users', [])}
+        notes, diff = [], []
+        for name, user in wanted.items():
+            box = found.get(name)
+            if box is None:
+                notes.append('нет контейнера «%s» (создаётся отдельным шагом, здесь не создаётся)' % name)
+                continue
+            addrs = [a.get('address') for net in ((box.get('state') or {}).get('network') or {}).values()
+                     for a in net.get('addresses', []) if a.get('family') == 'inet']
+            fixed = (box.get('expanded_devices') or {}).get('eth0', {}).get('ipv4.address')
+            if addrs and user['ip'] not in addrs or not addrs and fixed and fixed != user['ip']:
+                diff.append('«%s»: в конфиге %s, у контейнера %s (не меняется)' % (name, user['ip'], ', '.join(addrs) or fixed))
+        foreign = sorted(set(found) - set(wanted))
+        text = 'контейнеры Incus: описано %d, найдено %d' % (len(wanted), len(found))
+        if foreign:
+            text += '; не описаны в конфиге и не тронуты: ' + ', '.join(foreign)
+        if diff:
+            text += '; отличия: ' + '; '.join(diff)
+        if notes:
+            text += '; ' + '; '.join(notes)
+        return self.row('containers', 'ready', text)
 
     def egress(self, apply):
         files = self.files()
@@ -423,9 +479,14 @@ class Engine:
         except Exception:
             return self.row(name, 'error', 'не выполнено; диагностический вывод скрыт.')
 
-    def run(self, command):
+    def run(self, command, prefix=''):
         self.command = command
         apply = command == 'apply'
+        try:
+            self.check_conflict(self.s.read(STATE_FILE, {}))
+        except Error as exc:
+            self.row('incus', 'error', str(exc))
+            return self.result(command)
         ok = self.part('packages', lambda: self.packages(apply))
         if apply and not ok:
             self.row('incus', 'blocked', 'не настраивается: пакеты не установлены')
@@ -437,6 +498,11 @@ class Engine:
                 self.row('incus', 'blocked', 'не настраивается: выход не подтверждён')
             else:
                 self.part('incus', lambda: self.incus(apply))
+                if self.s.run(['incus', 'version'], check=False).returncode == 0:
+                    self.part('containers', self.containers)
+        if prefix:
+            for r in self.rows:
+                r['part'] = prefix + r['part']
         return self.result(command)
 
     def result(self, command):
