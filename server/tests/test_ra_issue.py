@@ -93,6 +93,10 @@ class IssueTests(unittest.TestCase):
         self.assertTrue(cfg['server']['key'].startswith('enc1:') and cfg['paths']['secrets']['happier-access-key-ann'].startswith('enc1:'))
         self.assertEqual(cfg['happier']['key'], {'secret': 'happier-access-key-ann'})
         self.assertEqual(cfg['vpn']['exitIPs'], ['203.0.113.20'])
+        # Диск и VS Code: серверный Диск в контейнере (папок по умолчанию нет), проброс sshd контейнера на порт ПК + запись ssh config.
+        self.assertEqual(cfg['disk'], {'enabled': True, 'folders': []})
+        self.assertEqual(cfg['forwards'], [{'listen': ri.SSH_LOCAL_PORT, 'to': '127.0.0.1:22'}])
+        self.assertEqual(cfg['serverSsh'], {'alias': 'ra-ann', 'port': ri.SSH_LOCAL_PORT, 'user': 'user'})
         self.assertNotIn(HAPPIER, out)
         self.assertNotIn('ADMIN-PRIVATE-KEY', out + err)
         self.assertEqual(calls, ['ann'])

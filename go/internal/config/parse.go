@@ -22,15 +22,17 @@ const (
 )
 
 var (
-	nameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
-	enc1Re = regexp.MustCompile(`^enc1:[A-Za-z0-9+/]{64,}={0,2}$`)
-	chanRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	toRe   = regexp.MustCompile(`^[^\s:]+:[0-9]{1,5}$`)
-	digits = regexp.MustCompile(`^[0-9]{1,5}$`)
+	nameRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
+	enc1Re     = regexp.MustCompile(`^enc1:[A-Za-z0-9+/]{64,}={0,2}$`)
+	chanRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	sshAliasRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	sshUserRe  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	toRe       = regexp.MustCompile(`^[^\s:]+:[0-9]{1,5}$`)
+	digits     = regexp.MustCompile(`^[0-9]{1,5}$`)
 
 	entryKinds = []string{"hy2", "hy2obfs", "tuic", "trojan", "reality", "shadowtls", "ws-direct", "ws-cdn"}
 	known      = map[string]bool{"format": true, "name": true, "server": true, "paths": true, "vpn": true, "control": true,
-		"controlRunAs": true, "autostart": true, "lan": true, "tun": true, "happier": true, "forwards": true, "lanProxy": true,
+		"controlRunAs": true, "autostart": true, "lan": true, "tun": true, "happier": true, "forwards": true, "serverSsh": true, "lanProxy": true,
 		"disk": true, "syncPort": true, "update": true, "kdf": true, "check": true}
 
 	// ruDomains: vpn.direct.domains default (v2 vpn.py RU_DOMAINS).
@@ -509,6 +511,22 @@ func (c *checker) validateRest(root obj) {
 			}
 		}
 	}
+	if v, ok := root["serverSsh"]; ok {
+		if m, ok := c.object(v, "serverSsh"); ok {
+			if a, _ := m["alias"].(string); !sshAliasRe.MatchString(a) {
+				c.schema("serverSsh.alias", "alias: a-z, 0-9, «-», до 32 символов, с буквы")
+			}
+			c.optPort(m, "port", "serverSsh.port")
+			if _, ok := m["port"]; !ok {
+				c.schema("serverSsh.port", "port обязателен")
+			}
+			if u, ok := m["user"]; ok {
+				if us, _ := u.(string); !sshUserRe.MatchString(us) {
+					c.schema("serverSsh.user", "user: имя пользователя")
+				}
+			}
+		}
+	}
 	if v, ok := root["lanProxy"]; ok {
 		if m, ok := c.object(v, "lanProxy"); ok {
 			c.optPort(m, "port", "lanProxy.port")
@@ -731,6 +749,21 @@ func normalize(root obj, data []byte) *api.Config {
 		i := strings.LastIndexByte(to, ':')
 		p, _ := listenPort(to[i+1:])
 		c.Forwards = append(c.Forwards, api.ForwardCfg{Listen: l, ToHost: to[:i], ToPort: p})
+	}
+	if m, ok := root["serverSsh"].(obj); ok {
+		port, _ := listenPort(m["port"])
+		ss := &api.ServerSshCfg{Alias: strOf(m["alias"]), Port: port, User: strOf(m["user"])}
+		if ss.User == "" && len(c.Servers) > 0 {
+			ss.User = c.Servers[0].User
+		}
+		c.ServerSsh = ss
+		have := false
+		for _, f := range c.Forwards {
+			have = have || f.Listen == port
+		}
+		if !have { // serverSsh сам задаёт проброс до sshd сервера
+			c.Forwards = append(c.Forwards, api.ForwardCfg{Listen: port, ToHost: "127.0.0.1", ToPort: 22})
+		}
 	}
 	if lp, ok := root["lanProxy"].(obj); ok {
 		c.LanProxy = &api.LanProxyCfg{Port: intOf(lp["port"], 0)}

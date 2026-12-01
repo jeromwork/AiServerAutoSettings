@@ -74,7 +74,7 @@
         "properties": { "secret": { "type": "string", "pattern": "^(?!.*[A-Z])[a-z0-9\\u0080-\\uFFFF][a-z0-9._\\u0080-\\uFFFF-]{0,63}$" } } },
       "localWeb": { "type": "object", "properties": {
         "enabled": { "type": "boolean" }, "port": { "$ref": "#/$defs/port" }, "serverPort": { "$ref": "#/$defs/port" } } } } },
-    "forwards": { "type": "array", "maxItems": 16, "items": { "type": "object", "required": ["listen", "to"], "properties": {
+    "serverSsh": {"type": "object", "required": ["alias", "port"], "properties": {"alias": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "port": {"$ref": "#/$defs/port"}, "user": {"type": "string"}}, "description": "Запись ssh config (Host <alias> → 127.0.0.1:<port>) для VS Code Remote-SSH; сам задаёт проброс порта до sshd сервера"}, "forwards": { "type": "array", "maxItems": 16, "items": { "type": "object", "required": ["listen", "to"], "properties": {
       "listen": { "anyOf": [ { "$ref": "#/$defs/port" }, { "type": "string", "pattern": "^[0-9]{1,5}$" } ] },
       "to": { "type": "string", "pattern": "^[^\\s:]+:[0-9]{1,5}$" } } } },
     "lanProxy": { "type": "object", "properties": { "port": { "$ref": "#/$defs/port" } } },

@@ -27,7 +27,7 @@ LOGIN = re.compile(r'[a-z_][a-z0-9_-]{0,31}\Z')
 PATH_KEYS = ('entries', 'relays', 'hops', 'cdn', 'wsEntries')
 REMOTE = '/usr/local/lib/remoteagents/server/ra-issue.sh'
 MASTERS = ('/root/master-config.json', '/etc/remoteagents/server-apply/master.json')
-HOME_DISK = '%LOCALAPPDATA%\\RemoteDisk'
+SSH_LOCAL_PORT = 22222  # порт на ПК: проброс до sshd контейнера (VS Code Remote-SSH)
 
 
 class Error(Exception):
@@ -298,7 +298,12 @@ def build_config(master, secrets, info, priv, pc, password, generated=None, ucfg
            'paths': {**paths, 'secrets': {key_name: key}},
            'happier': {'key': {'secret': key_name}, 'localWeb': {'enabled': True, 'port': info['happier']['webPort'], 'serverPort': info['happier']['webPort']}},
            'control': True, 'autostart': True, 'vpn': {'mode': 'auto', 'bridges': [], 'exitIPs': exit_ips, 'direct': {'domains': []}},
-           'lan': lan, 'tun': {'enabled': True}, 'disk': {'home': HOME_DISK}}
+           'lan': lan, 'tun': {'enabled': True},
+           # Диск: каталог по умолчанию у программы своё для каждой ОС; серверный Диск в контейнере (~/Disk), порт синхронизации программа берёт по ssh-каналу.
+           'disk': {'enabled': True, 'folders': list((ucfg.get('disk') or {}).get('folders', []))},
+           # VS Code Remote-SSH: проброс до sshd контейнера на локальный порт ПК + запись ssh config (ключ тот же, что у канала).
+           'forwards': [{'listen': SSH_LOCAL_PORT, 'to': '127.0.0.1:22'}],
+           'serverSsh': {'alias': 'ra-' + info['name'], 'port': SSH_LOCAL_PORT, 'user': info['login']}}
     if chan:
         cfg['paths']['channel'] = chan
     cfg['kdf'] = sb.new_kdf()
