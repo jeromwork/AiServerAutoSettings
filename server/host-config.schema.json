@@ -34,7 +34,11 @@
         "properties": {
           "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,30}$" },
           "ip": { "type": "string", "description": "Адрес контейнера в подсети моста; по нему выбирается личный выход" },
-          "proxyOut": { "$ref": "#/$defs/proxy", "description": "Переопределяет общий; checkUrl берётся из общего" }
+          "proxyOut": { "$ref": "#/$defs/proxy", "description": "Переопределяет общий; checkUrl берётся из общего" },
+          "cpu": { "type": "integer", "minimum": 1 },
+          "memory": { "type": "string" },
+          "disk": { "type": "string" },
+          "file": { "type": "string", "description": "Абсолютный путь к user-<имя>.json: apply создаёт контейнер пользователя (ra-user)" }
         }
       }
     }

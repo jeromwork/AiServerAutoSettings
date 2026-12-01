@@ -142,7 +142,8 @@ def validate(config):
         require(type(bridge.get('port')) is int and 1 <= bridge['port'] <= 65535, 'bridge.port вне диапазона.')
     seen, ips = set(), set()
     for user in config.get('users', []):
-        _only(user, ('name', 'ip', 'proxyOut', 'cpu', 'memory', 'disk'), 'users[]')
+        _only(user, ('name', 'ip', 'proxyOut', 'cpu', 'memory', 'disk', 'file'), 'users[]')
+        require('file' not in user or isinstance(user['file'], str) and user['file'].startswith('/'), 'users[].file: абсолютный путь к user-<имя>.json.')
         require(NAME.fullmatch(str(user.get('name', ''))) is not None, 'users[].name: a-z, 0-9, «-», до 31 символа.')
         require(user['name'] not in seen, 'Имена users повторяются.')
         seen.add(user['name'])

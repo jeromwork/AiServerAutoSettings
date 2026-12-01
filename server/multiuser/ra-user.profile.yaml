@@ -1,7 +1,8 @@
-# Профиль Incus ra-user (применяет ra-user profile). Без raw.idmap и без disk-монтирований хоста:
+# Профиль Incus ra-user (создаёт роль host). Без raw.idmap и без общих disk-монтирований хоста
+# (только читаемые профили выданных аккаунтов добавляет ra-user на контейнер отдельными устройствами ra-acc-*):
 # uid контейнера мапится в субординатный диапазон root (по умолчанию incus), не на uid хоста.
 # Выход в интернет: мост incusbr0 БЕЗ NAT; трафик контейнера уходит только в tun sing-box хоста (роль host в server-apply), иначе DROP.
-# Лимиты здесь только по умолчанию; на пользователя их ставит `ra-user add --cpu --mem --disk`.
+# Лимиты здесь только по умолчанию; на пользователя их ставит ra-user из resources/host.
 description: RemoteAgents user container (no host mounts, no idmap)
 config:
   limits.cpu: "2"

@@ -1,0 +1,9 @@
+{
+  "kind": "remoteagents-user",
+  "schema": 1,
+  "hint": "Публичный пример пользователя (контейнер Incus). Ключ аккаунта Happier — в секретах мастер-конфига под мастер-паролем.",
+  "name": "eva",
+  "happier": { "server": "cloud", "accessKey": { "secret": "happier-access-key-eva" } },
+  "resources": { "cpu": 2, "memory": "4GiB", "disk": "30GiB" },
+  "projects": [ { "git": "https://github.com/example/project.git", "path": "Disk/project" } ]
+}
