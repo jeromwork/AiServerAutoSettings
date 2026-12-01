@@ -104,3 +104,15 @@ def client_paths(reg_person_uuid, cfg_inbounds, entries, address, read_text):
         else:
             channel = {'outbounds': [o]}
     return (json.dumps(channel, separators=(',', ':')) if channel else None), ws
+
+
+def dump(data):
+    """Единый вид файла sing-box (как пишет base_network): иначе сверка восстановления гоняла бы службу по кругу."""
+    return json.dumps(data) + '\n'
+
+
+def render(text, reg):
+    """Снимок конфига для восстановления + люди из реестра. Нет людей — текст не меняется ни на байт."""
+    if not reg['inbounds'] and not reg['people']:
+        return text
+    return dump(sync_config(json.loads(text), reg))

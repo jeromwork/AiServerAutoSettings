@@ -205,13 +205,13 @@ def ensure_entries(system, master, name, port, revoke_old):
     if new != live:
         cand = '/etc/remoteagents/sing-box.candidate.json'
         mode = system.path(SINGBOX).stat().st_mode & 0o777
-        system.write(cand, json.dumps(new, indent=2), 0o600)
+        system.write(cand, pe.dump(new), 0o600)
         try:
             system.run(['sing-box', 'check', '-c', cand], timeout=30)
         finally:
             system.path(cand).unlink(missing_ok=True)
         old_text = system.path(SINGBOX).read_bytes()
-        system.write(SINGBOX, json.dumps(new, indent=2), mode)
+        system.write(SINGBOX, pe.dump(new), mode)
         r = system.run(['systemctl', 'reload-or-restart', 'sing-box'], check=False, change=True, timeout=60)
         if r.returncode != 0 or not system.active('sing-box'):
             system.write(SINGBOX, old_text, mode)

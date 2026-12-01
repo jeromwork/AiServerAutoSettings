@@ -201,7 +201,8 @@ def reconcile(app, system=None):
         if engine.config.get('proxyOut'):
             engine.network_guard()
         if data.get('singbox'):
-            desired = data['singbox']
+            pe = app.module('people_entries') if hasattr(app, 'module') else None
+            desired = pe.render(data['singbox'], pe.load(s)) if pe else data['singbox']  # входы людей (ra-issue) не откатываются снимком
             target = s.path('/etc/sing-box/config.json')
             old = target.read_bytes() if target.exists() else None
             changed = old != desired.encode()

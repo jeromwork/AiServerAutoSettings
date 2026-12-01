@@ -235,6 +235,14 @@ class IssueTests(unittest.TestCase):
         with self.assertRaises(ri.Error):
             ri.check_config('{}', 'pw', '/nonexistent/remoteagents')
 
+    def test_recovery_snapshot_keeps_people(self):
+        pe = ri.module('people_entries')
+        text = pe.dump({'inbounds': [{'tag': 'vless-in', 'type': 'vless'}], 'route': {'rules': []}})
+        self.assertEqual(pe.render(text, {'inbounds': [], 'people': {}}), text)
+        out = json.loads(pe.render(text, {'inbounds': ['vless-in'], 'people': {'ann': {'uuid': 'U', 'port': 22001}}}))
+        self.assertEqual(out['inbounds'][0]['users'], [{'name': 'p-ann', 'uuid': 'U'}])
+        self.assertEqual(out['route']['rules'][0]['override_port'], 22001)
+
 
 if __name__ == '__main__':
     unittest.main()
