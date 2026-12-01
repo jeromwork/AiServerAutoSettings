@@ -234,6 +234,7 @@ class Engine:
                 self.push(LIB + '/user_account.mjs', src)
                 self.incus('exec', self.name, '--', 'runuser', '-u', 'user', '--', 'env', 'HOME=' + HOME, 'node', LIB + '/user_account.mjs',
                            input=json.dumps({'key': key.strip()}), check=True, change=True, timeout=120)
+                self.sh('chown -R user:user %s/.happier' % HOME, check=True, change=True)
             else:  # прежний формат: в секрете лежит готовое содержимое access.key
                 d = self.key_path.rsplit('/', 1)[0]
                 self.sh('umask 077; mkdir -p %s && cat > %s && chown -R user:user %s/.happier' % (d, self.key_path, HOME), input=key, check=True, change=True)

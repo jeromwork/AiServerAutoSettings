@@ -64,7 +64,7 @@ class FakeIncus:
                     code = 0 if m.group(1) in box['files'] else 1
                 elif script.startswith('systemctl is-active'):
                     code = 0 if 'ssh' in script and box.get('ssh_active', True) or box['files'].get('/active/web') else 1
-                elif script.startswith('systemctl') or script.startswith('curl'):
+                elif script.startswith(('systemctl', 'curl', 'chown')):
                     self.mutations.append(['sys', script])
                     if 'enable --now ra-happier-web' in script:
                         box['files']['/active/web'] = '1'

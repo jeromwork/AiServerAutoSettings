@@ -37,8 +37,8 @@ async function main() {
     const signing = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
     const pub = crypto.createPublicKey(signing).export({ format: 'der', type: 'spki' }).subarray(-32);
     process.env.HAPPIER_HOME_DIR = path.join(home, '.happier');
-    process.env.HAPPIER_SERVER_URL = endpoint.origin;
-    process.env.HAPPIER_WEBAPP_URL = web.origin;
+    // HAPPIER_SERVER_URL не задаём: иначе учётные данные уйдут в отдельный профиль env_*, а служба ra-happier читает профиль cloud.
+    delete process.env.HAPPIER_SERVER_URL; delete process.env.HAPPIER_WEBAPP_URL;
     const root = path.dirname(fs.realpathSync(path.join(home, '.local/bin/happier')));
     const { protocol, persistence } = await loadVendor(root);
     const api = async (route, body, token) => {
