@@ -223,6 +223,10 @@ def issue_local(name, master_path, system, password='', pc=None, revoke_old=Fals
     engine = ru.Engine(ucfg, system, master.get('agentAccounts', []), home, secrets, master.get('host', {}))
     rows = engine.run(True)
     bad = [r for r in rows if r['state'] != 'ready']
+    if bad:  # свежий контейнер: Happier-веб может не успеть подняться к первой проверке — add идемпотентен, повторяем один раз
+        log('ra-user add: повтор (%s)' % '; '.join(r['summary'] for r in bad))
+        rows = ru.Engine(ucfg, system, master.get('agentAccounts', []), home, secrets, master.get('host', {})).run(True)
+        bad = [r for r in rows if r['state'] != 'ready']
     require(not bad, 'ra-user add не завершён: ' + '; '.join('%s — %s' % (r['part'], r['summary']) for r in bad))
     if revoke_old:
         revoke_in_container(system, name, ucfg['ssh']['keys'], ru)
@@ -230,7 +234,7 @@ def issue_local(name, master_path, system, password='', pc=None, revoke_old=Fals
     info = ru.show(system, name, address, True)
     text = build_config(master, secrets, info, priv, pc, password)
     summary = 'ГОТОВО %s (ПК %s): контейнер %s:%s, %s; конфиг %d байт%s' % (
-        name, pc, address, info['port'], 'создан' if created else 'уже был (тот же контейнер и аккаунт)', len(text.encode()),
+        name, pc, address, info['port'], 'создан' if created else 'повтор: тот же контейнер и аккаунт', len(text.encode()),
         '' if password else ', без пароля')
     return text, summary
 
@@ -244,7 +248,7 @@ def issue_remote(srv, name, master, secrets, password, pc, revoke_old, runner=su
     with tempfile.TemporaryDirectory(prefix='ra-issue-ssh-') as d:  # ключ живёт только на время вызова, в каталоге 0700
         os.chmod(d, 0o700)
         write_private(d + '/id', key.rstrip('\n') + '\n')
-        write_private(d + '/known', '[%s]:%d %s\n' % (srv['address'], port, srv['hostKey']))
+        write_private(d + '/known', '%s %s\n' % (srv['address'] if port == 22 else '[%s]:%d' % (srv['address'], port), srv['hostKey']))
         cmd = ['ssh', '-i', d + '/id', '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                '-o', 'UserKnownHostsFile=' + d + '/known', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'ConnectTimeout=15',
                '-p', str(port), '%s@%s' % (srv.get('user', 'root'), srv['address']), REMOTE, name, '--password-stdin', '--out', '-']
