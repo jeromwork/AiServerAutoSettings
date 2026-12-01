@@ -489,5 +489,5 @@ ra-issue <сервер> <имя> ...      # сервер из реестра: ss
   правило sing-box `auth_user` -> `127.0.0.1:<порт его контейнера>` (назначение подменяется, в чужой контейнер по этому UUID не попасть).
   Реестр `/etc/remoteagents/people-entries.json`; server-apply подмешивает его во входы, повторный apply пользователей не стирает.
   `kind: vless` -> `paths.channel` (vless-direct), `kind: ws` -> `paths.wsEntries`; `direct` остаётся последним запасным.
-  `--revoke-old` заменяет UUID (старые конфиги теряют пути). Повтор — «входы сервера: без изменений».
+  `--revoke-old` заменяет UUID (старые конфиги теряют пути). Повтор — «входы сервера: без изменений». После `ra-user remove` — `ra-issue <имя> --forget` убирает его UUID из входов.
 - Готовность Happier-веба в контейнере — событие systemd (`ExecStartPost` ждёт health), повторов `ra-user add` нет.

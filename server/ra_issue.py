@@ -175,6 +175,43 @@ def entries_of(master):
     return out
 
 
+def apply_singbox(system, live, reg):
+    """Приводит живой sing-box к реестру: check кандидата, запись, reload; сбой — возврат прежнего. -> (новый конфиг, менялся ли)."""
+    pe = module('people_entries')
+    new = pe.sync_config(json.loads(json.dumps(live)), reg)
+    if new == live:
+        return new, False
+    cand = '/etc/remoteagents/sing-box.candidate.json'
+    mode = system.path(SINGBOX).stat().st_mode & 0o777
+    system.write(cand, pe.dump(new), 0o600)
+    try:
+        system.run(['sing-box', 'check', '-c', cand], timeout=30)
+    finally:
+        system.path(cand).unlink(missing_ok=True)
+    old_text = system.path(SINGBOX).read_bytes()
+    system.write(SINGBOX, pe.dump(new), mode)
+    r = system.run(['systemctl', 'reload-or-restart', 'sing-box'], check=False, change=True, timeout=60)
+    if r.returncode != 0 or not system.active('sing-box'):
+        system.write(SINGBOX, old_text, mode)
+        system.run(['systemctl', 'restart', 'sing-box'], check=False, change=True, timeout=60)
+        raise Error('sing-box не принял входы людей: конфиг возвращён, службу перезапустили.')
+    return new, True
+
+
+def forget_entries(system, name):
+    """Убрать человека из входов сервера (после ra-user remove): UUID перестаёт работать."""
+    pe = module('people_entries')
+    reg = pe.load(system)
+    if name not in reg['people']:
+        return 'входов у «%s» не было' % name
+    del reg['people'][name]
+    live = system.read(SINGBOX)
+    require(isinstance(live, dict), 'Нет %s.' % SINGBOX)
+    apply_singbox(system, live, reg)
+    system.write(pe.REG, json.dumps(reg, indent=2), 0o600)
+    return 'входы «%s» убраны' % name
+
+
 def ensure_entries(system, master, name, port, revoke_old):
     """Свой UUID человека во входах сервера + правило «только к его контейнеру». Идемпотентно.
     -> (канал JSON-текст | None, wsEntries, строка о состоянии) либо None, если входы не заданы в мастер-конфиге."""
@@ -201,22 +238,8 @@ def ensure_entries(system, master, name, port, revoke_old):
     person['port'] = port
     if reg['people'].get(name) != person:
         reg['people'][name] = person
-    new = pe.sync_config(json.loads(json.dumps(live)), reg)
-    if new != live:
-        cand = '/etc/remoteagents/sing-box.candidate.json'
-        mode = system.path(SINGBOX).stat().st_mode & 0o777
-        system.write(cand, pe.dump(new), 0o600)
-        try:
-            system.run(['sing-box', 'check', '-c', cand], timeout=30)
-        finally:
-            system.path(cand).unlink(missing_ok=True)
-        old_text = system.path(SINGBOX).read_bytes()
-        system.write(SINGBOX, pe.dump(new), mode)
-        r = system.run(['systemctl', 'reload-or-restart', 'sing-box'], check=False, change=True, timeout=60)
-        if r.returncode != 0 or not system.active('sing-box'):
-            system.write(SINGBOX, old_text, mode)
-            system.run(['systemctl', 'restart', 'sing-box'], check=False, change=True, timeout=60)
-            raise Error('sing-box не принял входы людей: конфиг возвращён, службу перезапустили.')
+    new, changed = apply_singbox(system, live, reg)
+    if changed:
         state = state if state != 'без изменений' else 'правила входов обновлены'
     system.write(pe.REG, json.dumps(reg, indent=2), 0o600)
     address = (master.get('server') or {}).get('address', '')
@@ -362,11 +385,18 @@ def main(argv=None, system=None, euid=None, runner=subprocess.run):
     p.add_argument('--password-stdin', action='store_true', help='пароль конфига — первой строкой stdin')
     p.add_argument('--password-file')
     p.add_argument('--pc', help='имя ПК в конфиге (по умолчанию = имя человека)')
+    p.add_argument('--forget', action='store_true', help='убрать входы сервера человека (после ra-user remove); конфиг не выдаётся')
     p.add_argument('--revoke-old', action='store_true', help='отозвать прежние ключи ПК этого человека')
     p.add_argument('--master', default='', help='мастер-конфиг (иначе RA_MASTER_CONFIG, /root/master-config.json)')
     p.add_argument('--secrets-stdin', action='store_true', help='секреты мастер-конфига со stdin (как у ra-user)')
     p.add_argument('--check-bin', default=os.environ.get('RA_REMOTEAGENTS_BIN', CHECK_BIN), help='бинарник remoteagents для Go-проверки')
     args = p.parse_args(argv)
+    if args.forget:
+        require(len(args.target) == 1 and NAME.fullmatch(args.target[0]), '--forget: ra-issue <имя> --forget.')
+        require((os.geteuid() if euid is None else euid) == 0, 'Выдавать конфиги может только админ (root/sudo).')
+        import server_apply as app0
+        print(forget_entries(system or app0.System(), args.target[0]))
+        return 0
     require(len(args.target) <= 2, 'Нужно: ra-issue <имя> или ra-issue <сервер> <имя>.')
     require(not (args.password_stdin and args.secrets_stdin), '--password-stdin и --secrets-stdin вместе нельзя.')
     require((os.geteuid() if euid is None else euid) == 0, 'Выдавать конфиги может только админ (root/sudo).')
