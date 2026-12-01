@@ -275,8 +275,9 @@ class Engine:
         if self.shared:
             return ('#!/bin/bash\n# Генерируется server-apply (роль host, общий TUN). Не редактировать.\nset -eu\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin\n'
                     'case "${1:-}" in\nbase)\n  sysctl -qw net.ipv4.ip_forward=1\n  nft -f %s/nft.conf\n'
+                    '  ip -4 rule del priority 110 2>/dev/null || true\n  ip -4 route flush table %d 2>/dev/null || true\n'  # хвосты старого режима со своим sing-box
                     '  ip -6 rule del priority 110 2>/dev/null || true\n  ip -6 rule add priority 110 iif %s prohibit ;;\n'
-                    '*) echo "usage: $0 base" >&2; exit 2 ;;\nesac\n') % (ETC, BRIDGE)
+                    '*) echo "usage: $0 base" >&2; exit 2 ;;\nesac\n') % (ETC, TABLE, BRIDGE)
         bridge = self.config.get('bridge')
         keep = ''
         if bridge and bridge['address'] != self.gateway:
