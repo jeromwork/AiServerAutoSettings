@@ -507,7 +507,7 @@ class Engine:
             require(ok, reason)
         except Exception as exc:
             self.rollback(before, was_running)
-            reason = str(exc) if isinstance(exc, Error) else 'проверка выхода не прошла'
+            reason = str(exc) if isinstance(exc, Error) else 'проверка выхода не прошла (%s)' % type(exc).__name__
             return self.row('egress', 'blocked', 'откат: ' + reason)
         return self.row('egress', 'ready', reason)
 
