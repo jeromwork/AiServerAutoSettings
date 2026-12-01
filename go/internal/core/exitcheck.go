@@ -149,14 +149,24 @@ func (g *tunGuard) checkExit(ctx context.Context, reason string) {
 	c := g.c
 	res := exitResult{Expected: expectedExitIPs(c.cfg), At: time.Now().Format(time.RFC3339), Reason: reason}
 	res.Known = len(res.Expected) > 0
-	px := g.probeProxy() // адрес выхода — через vpn-out нашего VPN, а не напрямую из процесса программы (он мимо туннеля)
+	px := g.probeProxy()  // адрес выхода — через vpn-out нашего VPN, а не напрямую из процесса программы (он мимо туннеля)
+	gen0, _ := g.vpnGen() // поколение процесса VPN на момент взятия адреса прокси
 	ip, rem, err := fetchExitFault(ctx, px)
 	if err != nil && px != nil && ctx.Err() == nil {
 		// Первый запрос после подъёма мог попасть на ещё прогревающийся мост: один повтор сразу (по событию «ответа нет», не по таймеру)
 		// при том же процессе VPN; адрес входа перечитывается — перезапуск VPN поменял бы порт.
 		if px2 := g.probeProxy(); px2 != nil {
 			px = px2
+			gen0, _ = g.vpnGen()
 			ip, rem, err = fetchExitFault(ctx, px)
+		}
+	}
+	if err != nil {
+		if gen1, _ := g.vpnGen(); gen1 != gen0 {
+			// Процесс VPN перезапущен за время проверки: ошибка относится к прежнему экземпляру (старый порт прокси) — результат устарел.
+			// Проверка нового экземпляра придёт по событию «up».
+			g.c.log.Info("vpn.exit-stale", "reason", reason, "err", sanitize(err.Error()))
+			return
 		}
 	}
 	if err != nil {
