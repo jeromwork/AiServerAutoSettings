@@ -5,8 +5,10 @@
 Аккаунты агентов — каталоги профилей админа монтируются в контейнер только для чтения (Incus disk, readonly);
 учётные данные не читаются. Секреты идут только через stdin, не через argv.
 """
+import base64
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -16,7 +18,16 @@ LIMIT = re.compile(r'[0-9]+(?:\.[0-9]+)?(?:[KMGT]i?B|[KMGT]B|B)?\Z')
 SECRET_REF = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
 SERVER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z')
 KIND = 'remoteagents-user'
-FIELDS = ('kind', 'schema', 'name', 'happier', 'resources', 'projects', 'hint')
+FIELDS = ('kind', 'schema', 'name', 'happier', 'resources', 'projects', 'hint', 'ssh')
+SSH_KEY = re.compile(r'(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]{20,800}={0,3}(?: [^\x00-\x1f\x7f]{0,100})?\Z')
+RECOVERY = re.compile(r'(?:[A-Za-z0-9_-]{43}|[A-Z2-7]{5}(?:-[A-Z2-7]{5}){9}-[A-Z2-7]{2})\Z')
+SSH_RANGE = range(22001, 22100)
+STATE_DIR = '/var/lib/remoteagents/users'
+LIB = '/usr/local/lib/remoteagents'
+WEB_PORT = 47831
+WEB_FILES = ('happier_web.py', 'happier_web_common.py', 'happier_web_release.py', 'happier_web_quotas.py',
+             'happier_web_verify.cjs', 'happier_web_settings.cjs', 'happier_web_addon.js')
+SSH_DEVICE = 'ra-ssh'
 IMAGE, PROFILE, DEV = 'ra-base', 'ra-user', 'ra-acc-'
 HOME = '/home/user'
 UNIT = '/etc/systemd/system/ra-happier.service'
@@ -48,12 +59,18 @@ def validate(cfg):
             'Нужен конфиг remoteagents-user, schema=1.')
     require(set(cfg) <= set(FIELDS), 'Неизвестное поле в конфиге пользователя.')
     require(NAME.fullmatch(str(cfg.get('name', ''))) is not None, 'name: a-z, 0-9, «-», до 31 символа.')
-    h = cfg.get('happier')
-    require(isinstance(h, dict) and set(h) <= {'server', 'accessKey'}, 'happier: нужен объект {server, accessKey}.')
+    h = cfg.get('happier', {})
+    require(isinstance(h, dict) and set(h) <= {'server', 'accessKey'}, 'happier: объект {server, accessKey}.')
     require(SERVER.fullmatch(str(h.get('server', 'cloud'))) is not None, 'happier.server: имя сервера Happier.')
-    key = h.get('accessKey')
-    require(isinstance(key, dict) and set(key) == {'secret'} and SECRET_REF.fullmatch(str(key['secret'])) is not None,
+    key = h.get('accessKey')  # нет ключа в конфиге — аккаунт создаётся на сервере при `ra-user add`
+    require(key is None or isinstance(key, dict) and set(key) == {'secret'} and SECRET_REF.fullmatch(str(key['secret'])) is not None,
             'happier.accessKey: ссылка {"secret": "<имя>"}.')
+    ssh = cfg.get('ssh', {})
+    require(isinstance(ssh, dict) and set(ssh) <= {'port', 'keys'}, 'ssh: port, keys.')
+    require('port' not in ssh or type(ssh['port']) is int and 1024 <= ssh['port'] <= 65535, 'ssh.port: 1024..65535.')
+    keys = ssh.get('keys', [])
+    require(isinstance(keys, list) and len(keys) <= 16 and all(isinstance(k, str) and SSH_KEY.fullmatch(k.strip()) for k in keys),
+            'ssh.keys: публичные ключи вида «ssh-ed25519 AAAA… комментарий», без опций.')
     res = cfg.get('resources', {})
     require(isinstance(res, dict) and set(res) <= {'cpu', 'memory', 'disk'}, 'resources: cpu, memory, disk.')
     require('cpu' not in res or type(res['cpu']) is int and 1 <= res['cpu'] <= 256, 'resources.cpu: 1..256.')
@@ -84,7 +101,7 @@ class Engine:
         self.accounts, self.admin_home, self.secrets = list(accounts), Path(admin_home), dict(secrets or {})
         self.host = host or {}
         self.rows = []
-        self.server = self.cfg['happier'].get('server', 'cloud')
+        self.server = self.cfg.get('happier', {}).get('server', 'cloud')
         self.key_path = '%s/.happier/servers/%s/access.key' % (HOME, self.server)
 
     # ---------- общее ----------
@@ -161,25 +178,151 @@ class Engine:
         self.incus('exec', self.name, '--', 'systemctl', 'is-system-running', '--wait', check=False, timeout=180)
         return self.row('container', 'ready', 'контейнер создан и запущен')
 
+    # ---------- состояние на хосте (0600, у root): порт ssh и откуда ключ Happier ----------
+    def state_file(self, name=None):
+        return '%s/%s/state.json' % (STATE_DIR, name or self.name)
+
+    def state(self, name=None):
+        return self.s.read(self.state_file(name), {}) or {}
+
+    def save_state(self, **fields):
+        data = {**self.state(), **fields}
+        self.s.path(STATE_DIR + '/' + self.name).mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.s.write(self.state_file(), json.dumps(data, sort_keys=True) + '\n', 0o600)
+
+    def generated_key(self):
+        """Ключ нового аккаунта: создаётся один раз на сервере, лежит у root 0600; повтор отдаёт тот же."""
+        path = '%s/%s/happier.key' % (STATE_DIR, self.name)
+        real = self.s.path(path)
+        if real.is_file() and not real.is_symlink():
+            return real.read_text().strip()
+        raw = os.urandom(32)
+        text = '-'.join(re.findall(r'.{1,5}', base64.b32encode(raw).decode().rstrip('=')))  # как показывает приложение Happier
+        real.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.s.write(path, text + '\n', 0o600)
+        return text
+
+    def push(self, dest, text, mode='644'):
+        """Файл в контейнер через stdin; True, если содержимое поменялось."""
+        cur = self.sh('cat ' + dest)
+        if cur.returncode == 0 and cur.stdout == text:
+            return False
+        self.sh('umask 022; mkdir -p %s && cat > %s && chmod %s %s' % (dest.rsplit('/', 1)[0], dest, mode, dest), input=text, check=True, change=True)
+        return True
+
     def happier(self, apply):
         box = self.box()
-        ref = self.cfg['happier']['accessKey']
-        key = self.secrets.get(ref['secret'])
+        ref = self.cfg.get('happier', {}).get('accessKey')
         have_key = box is not None and self.sh('test -s ' + self.key_path).returncode == 0
         have_unit = box is not None and self.sh('test -f ' + UNIT).returncode == 0
         if have_key and have_unit:
-            return self.row('happier', 'ready', 'ключ аккаунта Happier и служба на месте; не перезаписываются')
+            return self.row('happier', 'ready', 'аккаунт Happier и служба на месте; не перезаписываются')
         if not apply or box is None:
-            return self.row('happier', 'change', 'будет записан ключ аккаунта Happier и включена служба ra-happier')
+            return self.row('happier', 'change', 'будет ' + ('записан ключ аккаунта Happier' if ref else 'создан аккаунт Happier') + ' и включена служба ra-happier')
         if not have_key:
-            if not key:
-                raise Missing(ref['secret'])
-            d = self.key_path.rsplit('/', 1)[0]
-            # Ключ — только через stdin; создаётся и под umask 077, и с chown на пользователя.
-            self.sh('umask 077; mkdir -p %s && cat > %s && chown -R user:user %s/.happier' % (d, self.key_path, HOME), input=key, check=True, change=True)
+            if ref:
+                key = self.secrets.get(ref['secret'])
+                if not key:
+                    raise Missing(ref['secret'])
+                self.save_state(happier=dict(source='config', secret=ref['secret']))
+            else:
+                key = self.generated_key()
+                self.save_state(happier=dict(source='generated', secret='happier-access-key-' + self.name))
+            if RECOVERY.fullmatch(key.strip()):
+                # Вход ключом восстановления (создаёт аккаунт, если его ещё нет); ключ — только через stdin.
+                src = (Path(__file__).resolve().parent / 'user_account.mjs').read_text()
+                self.push(LIB + '/user_account.mjs', src)
+                self.incus('exec', self.name, '--', 'runuser', '-u', 'user', '--', 'env', 'HOME=' + HOME, 'node', LIB + '/user_account.mjs',
+                           input=json.dumps({'key': key.strip()}), check=True, change=True, timeout=120)
+            else:  # прежний формат: в секрете лежит готовое содержимое access.key
+                d = self.key_path.rsplit('/', 1)[0]
+                self.sh('umask 077; mkdir -p %s && cat > %s && chown -R user:user %s/.happier' % (d, self.key_path, HOME), input=key, check=True, change=True)
         if not have_unit:
             self.sh('cat > %s && systemctl daemon-reload && systemctl enable --now ra-happier.service' % UNIT, input=SERVICE, check=True, change=True)
-        return self.row('happier', 'ready', 'ключ аккаунта Happier и служба ra-happier настроены')
+        return self.row('happier', 'ready', 'аккаунт Happier и служба ra-happier настроены')
+
+    def ssh_port(self):
+        want = self.cfg.get('ssh', {}).get('port')
+        if want:
+            return want
+        have = self.state().get('ssh', {}).get('port')
+        if have:
+            return have
+        busy = set()
+        base = self.s.path(STATE_DIR)
+        for f in base.glob('*/state.json') if base.is_dir() else []:
+            try:
+                busy.add(json.loads(f.read_text()).get('ssh', {}).get('port'))
+            except (OSError, ValueError, AttributeError):
+                pass
+        out = self.s.run(['ss', '-Hltn'], check=False).stdout or ''
+        busy.update(int(m) for m in re.findall(r':(\d+)\s', out))
+        for port in SSH_RANGE:
+            if port not in busy:
+                return port
+        raise Error('нет свободного порта ssh в диапазоне %d..%d' % (SSH_RANGE[0], SSH_RANGE[-1]))
+
+    def ssh(self, apply):
+        """sshd контейнера + порт хоста (Incus proxy на 22 контейнера) + ключи ПК в authorized_keys КОНТЕЙНЕРА."""
+        box = self.box()
+        keys = [k.strip() for k in self.cfg.get('ssh', {}).get('keys', [])]
+        dev = ((box or {}).get('devices') or {}).get(SSH_DEVICE, {})
+        port = self.ssh_port() if apply or dev or self.state().get('ssh') or self.cfg.get('ssh', {}).get('port') else None
+        listen = 'tcp:0.0.0.0:%s' % port
+        proxy_ok = box is not None and dev.get('listen') == listen and dev.get('connect') == 'tcp:127.0.0.1:22'
+        cur = self.sh('cat %s/.ssh/authorized_keys' % HOME) if box is not None else None
+        have = [x.strip() for x in (cur.stdout if cur is not None and cur.returncode == 0 else '').splitlines()]
+        missing = [k for k in keys if k not in have]
+        sshd_ok = box is not None and self.sh('systemctl is-active --quiet ssh').returncode == 0
+        if proxy_ok and not missing and sshd_ok:
+            return self.row('ssh', 'ready', 'вход по ssh: порт %s, ключей добавлено 0' % port)
+        if not apply or box is None:
+            return self.row('ssh', 'change', 'будет включён вход по ssh в контейнер (порт хоста %s)' % (port or 'из диапазона'))
+        if not sshd_ok:
+            self.sh('systemctl enable --now ssh', check=True, change=True)
+        if missing:
+            text = '\n'.join([x for x in have if x] + missing) + '\n'
+            self.sh('umask 077; mkdir -p %s/.ssh && cat > %s/.ssh/authorized_keys && chown -R user:user %s/.ssh' % (HOME, HOME, HOME), input=text, check=True, change=True)
+        if not proxy_ok:
+            verb = 'set' if dev else 'add'
+            args = ['listen=' + listen, 'connect=tcp:127.0.0.1:22'] if dev else ['proxy', 'listen=' + listen, 'connect=tcp:127.0.0.1:22']
+            self.incus('config', 'device', verb, self.name, SSH_DEVICE, *args, check=True, change=True)
+        self.save_state(ssh=dict(port=port))
+        return self.row('ssh', 'ready', 'вход по ssh: порт %s, ключей добавлено %d' % (port, len(missing)))
+
+    def web(self, apply):
+        """Свой Happier-веб в контейнере: 127.0.0.1:47831 контейнера (ПК пробрасывает его через ssh)."""
+        box = self.box()
+        src = Path(__file__).resolve().parent
+        entry = LIB + '/server/happier_web.py'
+        unit = ('[Unit]\nDescription=RemoteAgents Happier Web (user)\nAfter=network-online.target\n[Service]\nType=simple\nUser=user\n'
+                'Environment=HOME=' + HOME + '\nExecStart=/usr/bin/python3 -I ' + entry + ' serve\nRestart=on-failure\nRestartSec=3\nUMask=0077\n'
+                '[Install]\nWantedBy=multi-user.target\n')
+        upd = ('[Unit]\nDescription=Update signed Happier Web UI (user)\n[Service]\nType=oneshot\nUser=user\nEnvironment=HOME=' + HOME + '\n'
+               'ExecStart=/usr/bin/python3 -I ' + entry + ' update\nTimeoutStartSec=15min\nUMask=0077\n')
+        timer = '[Unit]\nDescription=Update Happier Web UI\n[Timer]\nOnBootSec=10m\nOnUnitInactiveSec=6h\nRandomizedDelaySec=5m\n[Install]\nWantedBy=timers.target\n'
+        files = {LIB + '/server/' + n: (src / n).read_text() for n in WEB_FILES}
+        files.update({'/etc/systemd/system/ra-happier-web.service': unit, '/etc/systemd/system/ra-happier-web-update.service': upd,
+                      '/etc/systemd/system/ra-happier-web-update.timer': timer})
+        if box is not None:
+            same = all((lambda r: r.returncode == 0 and r.stdout == t)(self.sh('cat ' + d)) for d, t in files.items())
+            installed = self.sh('runuser -u user -- env HOME=%s python3 -I %s installed' % (HOME, entry)).returncode == 0
+            active = self.sh('systemctl is-active --quiet ra-happier-web').returncode == 0
+            if same and installed and active:
+                return self.row('web', 'ready', 'Happier-веб контейнера на месте (127.0.0.1:%d)' % WEB_PORT)
+        if not apply or box is None:
+            return self.row('web', 'change', 'будет установлен свой Happier-веб на 127.0.0.1:%d контейнера' % WEB_PORT)
+        changed = [self.push(d, t) for d, t in files.items()]
+        self.sh('systemctl daemon-reload', check=True, change=any(changed))
+        if self.sh('runuser -u user -- env HOME=%s python3 -I %s installed' % (HOME, entry)).returncode != 0:
+            self.sh('runuser -u user -- env HOME=%s python3 -I %s update' % (HOME, entry), check=True, change=True, timeout=900)
+        self.sh('systemctl enable --now ra-happier-web.service ra-happier-web-update.timer', check=True, change=True)
+        if any(changed[:len(WEB_FILES)]) or changed[len(WEB_FILES)]:
+            self.sh('systemctl restart ra-happier-web.service', change=True)
+        # Событие, а не опрос: systemd уже вернул управление; один запрос с тайм-аутом.
+        ok = self.sh('curl -fsS -m 15 --noproxy "*" http://127.0.0.1:%d/_remoteagents/health >/dev/null' % WEB_PORT, timeout=40).returncode == 0
+        require(ok, 'Happier-веб контейнера не ответил на health.')
+        return self.row('web', 'ready', 'Happier-веб контейнера установлен (127.0.0.1:%d)' % WEB_PORT)
 
     def accounts_part(self, apply):
         box = self.box()
@@ -243,6 +386,8 @@ class Engine:
         if not self.part('image', self.image) or not self.part('container', lambda: self.container(apply)):
             return self.rows
         self.part('happier', lambda: self.happier(apply))
+        self.part('ssh', lambda: self.ssh(apply))
+        self.part('web', lambda: self.web(apply))
         self.part('accounts', lambda: self.accounts_part(apply))
         self.part('projects', lambda: self.projects(apply))
         return self.rows
@@ -287,6 +432,25 @@ def remove(system, name, confirm):
     return alias
 
 
+def show(system, name, address='', with_secrets=False):
+    """Всё для конфига ПК: адрес, порт, host key контейнера, логин, ссылка на секрет Happier (значение — только with_secrets)."""
+    require(NAME.fullmatch(name) is not None, 'Неверное имя.')
+    require(name in dict(list_users(system)), 'Контейнер «%s» не найден среди пользовательских.' % name)
+    state = system.read('%s/%s/state.json' % (STATE_DIR, name), {}) or {}
+    port = state.get('ssh', {}).get('port')
+    require(port, 'У «%s» ещё нет порта ssh: сначала ra-user add.' % name)
+    pub = system.run(['incus', 'exec', name, '--', 'cat', '/etc/ssh/ssh_host_ed25519_key.pub'], check=False)
+    host_key = ' '.join((pub.stdout or '').split()[:2]) if pub.returncode == 0 else ''
+    require(host_key.startswith('ssh-ed25519 '), 'У контейнера нет host key (sshd не поднимался).')
+    h = state.get('happier', {})
+    key = {'secret': h.get('secret', 'happier-access-key-' + name), 'source': h.get('source', '?')}
+    if with_secrets:
+        f = system.path('%s/%s/happier.key' % (STATE_DIR, name))
+        key['value'] = f.read_text().strip() if f.is_file() and not f.is_symlink() else None  # ключ из конфига — в секретах мастер-конфига
+    return {'name': name, 'address': address, 'port': port, 'login': 'user', 'hostKey': host_key,
+            'happier': {'key': key, 'webPort': WEB_PORT}}
+
+
 def main(argv=None, system=None):
     import argparse
     import os
@@ -301,6 +465,12 @@ def main(argv=None, system=None):
         a.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''), help='мастер-конфиг (agentAccounts, host)')
         a.add_argument('--secrets-stdin', action='store_true')
     sub.add_parser('list')
+    sh = sub.add_parser('show')
+    sh.add_argument('name')
+    sh.add_argument('--json', action='store_true')
+    sh.add_argument('--with-secrets', action='store_true', help='только для скрипта выдачи конфига: печатает ключ Happier')
+    sh.add_argument('--address', default='', help='адрес сервера (иначе server.address из --master)')
+    sh.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
     r = sub.add_parser('remove')
     r.add_argument('name')
     r.add_argument('--confirm', default='')
@@ -309,6 +479,13 @@ def main(argv=None, system=None):
     if args.command == 'list':
         for name, status in list_users(system):
             print(name, status)
+        return 0
+    if args.command == 'show':
+        address = args.address
+        if not address and args.master:
+            address = json.loads(Path(args.master).read_text(encoding='utf-8-sig')).get('server', {}).get('address', '')
+        info = show(system, args.name, address, args.with_secrets)
+        print(json.dumps(info, ensure_ascii=False, indent=None if args.json else 2, sort_keys=True))
         return 0
     if args.command == 'remove':
         alias = remove(system, args.name, args.confirm)
