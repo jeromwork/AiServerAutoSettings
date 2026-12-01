@@ -133,6 +133,13 @@ class Engine:
         if box is not None:
             ours = PROFILE in (box.get('profiles') or []) or (box.get('config') or {}).get('user.ra-user') == 'true'
             require(ours, 'контейнер «%s» уже есть и создан не нами (нет профиля %s): не трогаю, выберите другое имя.' % (self.name, PROFILE))
+            nic = (box.get('expanded_devices') or {}).get('eth0', {})
+            if nic and nic.get('security.port_isolation') != 'true':  # контейнеры не должны видеть друг друга на мосту
+                if not apply:
+                    return self.row('container', 'change', 'контейнер есть; будет включена изоляция порта (контейнеры друг друга не видят)')
+                local = 'eth0' in (box.get('devices') or {})
+                self.incus('config', 'device', 'set' if local else 'override', self.name, 'eth0', 'security.port_isolation=true', change=True)
+                return self.row('container', 'ready', 'контейнер уже есть; включена изоляция порта, остальное не менялось')
             return self.row('container', 'ready', 'контейнер уже есть; не пересоздаётся и не меняется')
         if not apply:
             return self.row('container', 'change', 'будет создан из %s с профилем %s' % (IMAGE, PROFILE))
@@ -146,8 +153,8 @@ class Engine:
         if 'disk' in res:
             self.incus('config', 'device', 'override', self.name, 'root', 'size=' + str(res['disk']), change=True)
         ip = {u['name']: u.get('ip') for u in self.host.get('users', [])}.get(self.name)
-        if ip:
-            self.incus('config', 'device', 'override', self.name, 'eth0', 'ipv4.address=' + ip, change=True)
+        self.incus('config', 'device', 'override', self.name, 'eth0', 'security.port_isolation=true',
+                   *(['ipv4.address=' + ip] if ip else []), change=True)
         self.incus('config', 'set', self.name, 'user.ra-user', 'true', change=True)
         self.incus('start', self.name, change=True)
         # Событие, не опрос: systemd сам возвращает управление, когда загрузка закончена.
