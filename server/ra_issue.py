@@ -78,7 +78,8 @@ def validate_master(cfg):
         require(s['name'] not in seen, 'servers: имя «%s» повторяется.' % s['name'])
         seen.add(s['name'])
     issue = cfg.get('issue', {})
-    require(isinstance(issue, dict) and set(issue) <= {'adminKey', 'paths', 'self', 'usersDir'}, 'issue: adminKey, paths, self, usersDir.')
+    require(isinstance(issue, dict) and set(issue) <= {'adminKey', 'paths', 'self', 'usersDir', 'entries'}, 'issue: adminKey, paths, self, usersDir, entries.')
+    entries_of(cfg)
     if 'adminKey' in issue:
         k = issue['adminKey']
         require(isinstance(k, dict) and set(k) == {'secret'} and SECRET_REF.fullmatch(str(k['secret'])), 'issue.adminKey: {"secret": "<имя>"}.')
@@ -158,7 +159,76 @@ def revoke_in_container(system, name, keys, ru):
                input=text, check=True, change=True)
 
 
-def build_config(master, secrets, info, priv, pc, password):
+SINGBOX = '/etc/sing-box/config.json'
+CHECK_BIN = '/usr/local/bin/remoteagents'
+ENTRY_KINDS = ('vless', 'ws')
+
+
+def entries_of(master):
+    """issue.entries: [{inbound: тег входа sing-box, kind: vless|ws, name?, host?, flow?, reality?:{publicKey}}]."""
+    out = []
+    for e in (master.get('issue') or {}).get('entries', []) or []:
+        require(isinstance(e, dict) and e.get('kind') in ENTRY_KINDS and isinstance(e.get('inbound'), str) and e['inbound'],
+                'issue.entries: нужны объекты {inbound, kind: vless|ws}.')
+        require(re.fullmatch(r'[A-Za-z0-9_-]{1,32}', e.get('name') or 'x'), 'issue.entries[].name: буквы, цифры, _ и -.')
+        out.append(e)
+    return out
+
+
+def ensure_entries(system, master, name, port, revoke_old):
+    """Свой UUID человека во входах сервера + правило «только к его контейнеру». Идемпотентно.
+    -> (канал JSON-текст | None, wsEntries, строка о состоянии) либо None, если входы не заданы в мастер-конфиге."""
+    import uuid as uuidlib
+    entries = entries_of(master)
+    if not entries:
+        return None
+    pe = module('people_entries')
+    live = system.read(SINGBOX)
+    require(isinstance(live, dict), 'Нет %s: сначала примените serverNetwork (server-apply), входы создаёт он.' % SINGBOX)
+    tags = {i.get('tag') for i in live.get('inbounds', [])}
+    for e in entries:
+        require(e['inbound'] in tags, 'В sing-box нет входа «%s» (issue.entries): добавьте его в serverNetwork.inbounds и примените server-apply.' % e['inbound'])
+    reg = pe.load(system)
+    reg['inbounds'] = sorted({e['inbound'] for e in entries})
+    flows = {e['inbound']: e.get('flow') for e in entries if e.get('flow')}
+    person = reg['people'].get(name)
+    state = 'без изменений'
+    if person is None or revoke_old:
+        state = 'UUID создан' if person is None else 'UUID заменён (старый отозван)'
+        person = {'uuid': str(uuidlib.uuid4())}
+    if flows:
+        person['flow'] = sorted(set(flows.values()))[0]
+    person['port'] = port
+    if reg['people'].get(name) != person:
+        reg['people'][name] = person
+    new = pe.sync_config(json.loads(json.dumps(live)), reg)
+    if new != live:
+        cand = '/etc/remoteagents/sing-box.candidate.json'
+        mode = system.path(SINGBOX).stat().st_mode & 0o777
+        system.write(cand, json.dumps(new, indent=2), 0o600)
+        try:
+            system.run(['sing-box', 'check', '-c', cand], timeout=30)
+        finally:
+            system.path(cand).unlink(missing_ok=True)
+        old_text = system.path(SINGBOX).read_bytes()
+        system.write(SINGBOX, json.dumps(new, indent=2), mode)
+        r = system.run(['systemctl', 'reload-or-restart', 'sing-box'], check=False, change=True, timeout=60)
+        if r.returncode != 0 or not system.active('sing-box'):
+            system.write(SINGBOX, old_text, mode)
+            system.run(['systemctl', 'restart', 'sing-box'], check=False, change=True, timeout=60)
+            raise Error('sing-box не принял входы людей: конфиг возвращён, службу перезапустили.')
+        state = state if state != 'без изменений' else 'правила входов обновлены'
+    system.write(pe.REG, json.dumps(reg, indent=2), 0o600)
+    address = (master.get('server') or {}).get('address', '')
+    try:
+        channel, ws = pe.client_paths(person['uuid'], new['inbounds'], entries, address,
+                                      lambda f: system.path(f).read_text())
+    except (ValueError, KeyError, OSError) as exc:
+        raise Error('Входы людей: ' + str(exc))
+    return channel, ws, state
+
+
+def build_config(master, secrets, info, priv, pc, password, generated=None):
     sb = secretbox()
     issue = master.get('issue', {})
     address = info.get('address') or ''
@@ -173,7 +243,12 @@ def build_config(master, secrets, info, priv, pc, password):
     if p.get('channel'):
         chan = secrets.get(p['channel']['secret'])
         require(chan, 'issue.paths.channel ждёт секрет «%s».' % p['channel']['secret'])
-    if not any(paths.get(k) for k in PATH_KEYS) and not chan:
+    if generated:  # входы сервера: канал и WS с UUID этого человека; прямой SSH — последним запасным
+        g_channel, g_ws, _state = generated
+        chan = g_channel or chan
+        paths['wsEntries'] = list(paths.get('wsEntries', [])) + g_ws
+        paths['relays'] = list(paths.get('relays', [])) + [{'name': 'direct', 'host': address, 'port': info['port'], 'enabled': True}]
+    elif not any(paths.get(k) for k in PATH_KEYS) and not chan:
         # Своих внешних входов у сервера в мастер-конфиге нет: единственный путь — прямой SSH в контейнер.
         paths['relays'] = [{'name': 'direct', 'host': address, 'port': info['port'], 'enabled': True}]
     exit_ips = list((master.get('egress') or {}).get('exitIps') or [])
@@ -221,21 +296,20 @@ def issue_local(name, master_path, system, password='', pc=None, revoke_old=Fals
     log('%s: %s' % (path, 'создан из шаблона' if created else 'ключ ПК добавлен'))
     home = app.Engine(master, secrets, system).worker()[2]
     engine = ru.Engine(ucfg, system, master.get('agentAccounts', []), home, secrets, master.get('host', {}))
-    rows = engine.run(True)
+    rows = engine.run(True)  # готовность веба ждёт сама служба (ExecStartPost), повтора нет
     bad = [r for r in rows if r['state'] != 'ready']
-    if bad:  # свежий контейнер: Happier-веб может не успеть подняться к первой проверке — add идемпотентен, повторяем один раз
-        log('ra-user add: повтор (%s)' % '; '.join(r['summary'] for r in bad))
-        rows = ru.Engine(ucfg, system, master.get('agentAccounts', []), home, secrets, master.get('host', {})).run(True)
-        bad = [r for r in rows if r['state'] != 'ready']
     require(not bad, 'ra-user add не завершён: ' + '; '.join('%s — %s' % (r['part'], r['summary']) for r in bad))
     if revoke_old:
         revoke_in_container(system, name, ucfg['ssh']['keys'], ru)
     address = (master.get('server') or {}).get('address', '')
     info = ru.show(system, name, address, True)
-    text = build_config(master, secrets, info, priv, pc, password)
+    generated = ensure_entries(system, master, name, info['port'], revoke_old)
+    text = build_config(master, secrets, info, priv, pc, password, generated)
     summary = 'ГОТОВО %s (ПК %s): контейнер %s:%s, %s; конфиг %d байт%s' % (
         name, pc, address, info['port'], 'создан' if created else 'повтор: тот же контейнер и аккаунт', len(text.encode()),
         '' if password else ', без пароля')
+    if generated:
+        summary += '; входы сервера: %s' % generated[2]
     return text, summary
 
 
@@ -271,9 +345,8 @@ def mask(text, *secrets):
 
 
 def check_config(text, password, binary):
-    """Go-парсер: `remoteagents config check --password-file F -`. Нет бинарника — пропуск (на сервере Go нет)."""
-    if not binary:
-        return None
+    """Go-парсер: `remoteagents config check --password-file F -`. Проверка обязательна: нет бинарника — стоп."""
+    require(binary and os.access(binary, os.X_OK), 'Нет бинарника проверки конфига remoteagents (%s): его ставит install.sh.' % (binary or CHECK_BIN))
     with tempfile.TemporaryDirectory(prefix='ra-issue-chk-') as d:
         os.chmod(d, 0o700)
         write_private(d + '/pw', password)
@@ -292,7 +365,7 @@ def main(argv=None, system=None, euid=None, runner=subprocess.run):
     p.add_argument('--revoke-old', action='store_true', help='отозвать прежние ключи ПК этого человека')
     p.add_argument('--master', default='', help='мастер-конфиг (иначе RA_MASTER_CONFIG, /root/master-config.json)')
     p.add_argument('--secrets-stdin', action='store_true', help='секреты мастер-конфига со stdin (как у ra-user)')
-    p.add_argument('--check-bin', default=os.environ.get('RA_REMOTEAGENTS_BIN', ''), help='бинарник remoteagents для Go-проверки')
+    p.add_argument('--check-bin', default=os.environ.get('RA_REMOTEAGENTS_BIN', CHECK_BIN), help='бинарник remoteagents для Go-проверки')
     args = p.parse_args(argv)
     require(len(args.target) <= 2, 'Нужно: ra-issue <имя> или ra-issue <сервер> <имя>.')
     require(not (args.password_stdin and args.secrets_stdin), '--password-stdin и --secrets-stdin вместе нельзя.')

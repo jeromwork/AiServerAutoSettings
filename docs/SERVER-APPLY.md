@@ -482,4 +482,12 @@ ra-issue <сервер> <имя> ...      # сервер из реестра: ss
 - Мастер-конфиг (опционально, проверяется при чтении): `servers: [{name, address, sshPort, user, hostKey}]`,
   `issue: {adminKey: {secret}, self, usersDir, paths}`. Ключ админа — секрет мастер-конфига, лежит только у админа, не в
   контейнерах людей; `hostKey` сервера фиксируется (StrictHostKeyChecking). Свой сервер: `issue.self` или адрес = `server.address`.
-- Проверка Go-парсером: `RA_REMOTEAGENTS_BIN=/путь/remoteagents` (или `--check-bin`) — запускает `remoteagents config check`.
+- Проверка конфига обязательна: штатный `remoteagents` (Go v3, релиз v3-latest, хэш по checksums.txt) ставит `install.sh`
+  в `/usr/local/bin`; `ra-issue` без него стоп. Путь: `--check-bin` / `RA_REMOTEAGENTS_BIN`. `install.sh` кладёт `ra-issue` и `ra-user` в `/usr/local/bin`.
+- Пути через входы сервера (ТСПУ режет прямой ssh): `issue.entries: [{inbound: <тег входа в serverNetwork.inbounds>, kind: vless|ws,
+  name?, host?, flow?, reality?: {publicKey}}]`. `ra-issue` добавляет человеку свой UUID (пользователь входа `p-<имя>`) и
+  правило sing-box `auth_user` -> `127.0.0.1:<порт его контейнера>` (назначение подменяется, в чужой контейнер по этому UUID не попасть).
+  Реестр `/etc/remoteagents/people-entries.json`; server-apply подмешивает его во входы, повторный apply пользователей не стирает.
+  `kind: vless` -> `paths.channel` (vless-direct), `kind: ws` -> `paths.wsEntries`; `direct` остаётся последним запасным.
+  `--revoke-old` заменяет UUID (старые конфиги теряют пути). Повтор — «входы сервера: без изменений».
+- Готовность Happier-веба в контейнере — событие systemd (`ExecStartPost` ждёт health), повторов `ra-user add` нет.
