@@ -40,14 +40,15 @@ def candidate(engine):
     new = proxy.outbound(*proxy.endpoint(p['type'], p['server'], p['port']),
                          *proxy.credentials(p.get('login'), password))
     extra = inbounds(engine)
-    return {'log': {'level': 'warn'},
+    return engine_module('people_entries').sync_config({'log': {'level': 'warn'},
             'inbounds': [{'type': 'tun', 'tag': 'system-tun', 'interface_name': n.get('tunName', 'ra-tun'),
                           'address': [str(address)], 'auto_route': True, 'auto_redirect': False,
                           'iproute2_rule_index': 9000, 'iproute2_table_index': 2022},
                          {'type': 'mixed', 'tag': 'local-proxy', 'listen': '127.0.0.1', 'listen_port': 1080}, *extra],
             'outbounds': [new, {'type': 'direct', 'tag': 'direct-out'}],
             'route': {'auto_detect_interface': True, 'final': 'proxy-out',
-                      'rules': [{'ip_is_private': True, 'outbound': 'direct-out'}]}}
+                      'rules': [{'ip_is_private': True, 'outbound': 'direct-out'}]}},
+        engine_module('people_entries').load(s))
 
 
 def inbounds(engine):
@@ -56,7 +57,8 @@ def inbounds(engine):
     _require(isinstance(extra, list) and all(isinstance(i, dict) and i.get('type') != 'tun' and
              i.get('tag') not in ('system-tun', 'local-proxy') for i in extra),
              'serverNetwork.inbounds: нужен JSON-массив входов без TUN и зарезервированных тегов.')
-    return extra
+    # Пользователи-люди (ra-issue) живут в реестре, а не в секрете: повторный apply их не стирает.
+    return engine_module('people_entries').merge_users(extra, engine_module('people_entries').load(engine.s))
 
 
 def inbound_change(engine):
@@ -123,6 +125,7 @@ def apply(engine, update=False):
         _require(engine.receipts.get('base-network', {}).get('managed'), 'Чужой sing-box не присваивается.')
         data = json.loads(old['text'])
         data['inbounds'] = [i for i in data['inbounds'] if i.get('tag') in ('system-tun', 'local-proxy')] + inbounds(engine)
+        engine_module('people_entries').sync_config(data, engine_module('people_entries').load(s))
     else:
         data = candidate(engine)  # Resolve secrets/conflicts before installing anything.
     was_active = s.active('sing-box')
@@ -133,9 +136,10 @@ def apply(engine, update=False):
         proxy = engine_module('proxy_out')
         p = engine.config['proxyOut']
         auth = (p.get('login', ''), engine.secret(p['password'], 'proxy-out-password') if p.get('password') else '')
-        probe = s.run(['curl', '--disable', '--fail', '--silent', '--max-time', '15', '-K', '-', p['checkUrl']],
-                      input=proxy.curl_config(proxy.proxy_url(p['type'], p['server'], p['port']), auth))
-        _require(probe.stdout.strip() == p['exitIp'], 'Прокси до включения TUN не дал ожидаемый exitIp.')
+        if not update:  # при обновлении входов TUN уже поднят: curl к прокси ушёл бы в TUN и зациклился (403); выход проверяет egress_check ниже
+            probe = s.run(['curl', '--disable', '--fail', '--silent', '--max-time', '15', '-K', '-', p['checkUrl']],
+                          input=proxy.curl_config(proxy.proxy_url(p['type'], p['server'], p['port']), auth))
+            _require(probe.stdout.strip() == p['exitIp'], 'Прокси до включения TUN не дал ожидаемый exitIp.')
         version = s.run(['sing-box', 'version']).stdout
         match = re.search(r'version (\d+)\.(\d+)', version)
         if match and tuple(map(int, match.groups())) >= (1, 14):

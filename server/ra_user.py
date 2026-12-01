@@ -299,7 +299,9 @@ class Engine:
         src = Path(__file__).resolve().parent
         entry = LIB + '/server/happier_web.py'
         unit = ('[Unit]\nDescription=RemoteAgents Happier Web (user)\nAfter=network-online.target\n[Service]\nType=simple\nUser=user\n'
-                'Environment=HOME=' + HOME + '\nExecStart=/usr/bin/python3 -I ' + entry + ' serve\nRestart=on-failure\nRestartSec=3\nUMask=0077\n'
+                'Environment=HOME=' + HOME + '\nExecStart=/usr/bin/python3 -I ' + entry + ' serve\n'
+                # Готовность — событие systemd: start возвращается, когда веб ответил на health (curl ждёт открытия порта; потолок TimeoutStartSec).
+                'ExecStartPost=/usr/bin/curl -fsS -m 5 --retry-connrefused --retry-all-errors --retry 60 --retry-delay 1 --noproxy "*" -o /dev/null http://127.0.0.1:' + str(WEB_PORT) + '/_remoteagents/health\nTimeoutStartSec=90\nRestart=on-failure\nRestartSec=3\nUMask=0077\n'
                 '[Install]\nWantedBy=multi-user.target\n')
         upd = ('[Unit]\nDescription=Update signed Happier Web UI (user)\n[Service]\nType=oneshot\nUser=user\nEnvironment=HOME=' + HOME + '\n'
                'ExecStart=/usr/bin/python3 -I ' + entry + ' update\nTimeoutStartSec=15min\nUMask=0077\n')
@@ -319,9 +321,9 @@ class Engine:
         self.sh('systemctl daemon-reload', check=True, change=any(changed))
         if self.sh('runuser -u user -- env HOME=%s python3 -I %s installed' % (HOME, entry)).returncode != 0:
             self.sh('runuser -u user -- env HOME=%s python3 -I %s update' % (HOME, entry), check=True, change=True, timeout=900)
-        self.sh('systemctl enable --now ra-happier-web.service ra-happier-web-update.timer', check=True, change=True)
+        self.sh('systemctl enable --now ra-happier-web.service ra-happier-web-update.timer', check=True, change=True, timeout=120)
         if any(changed[:len(WEB_FILES)]) or changed[len(WEB_FILES)]:
-            self.sh('systemctl restart ra-happier-web.service', change=True)
+            self.sh('systemctl restart ra-happier-web.service', change=True, timeout=120)
         # Событие, а не опрос: systemd уже вернул управление; один запрос с тайм-аутом.
         ok = self.sh('curl -fsS -m 15 --noproxy "*" http://127.0.0.1:%d/_remoteagents/health >/dev/null' % WEB_PORT, timeout=40).returncode == 0
         require(ok, 'Happier-веб контейнера не ответил на health.')

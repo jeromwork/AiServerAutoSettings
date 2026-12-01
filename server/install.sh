@@ -33,6 +33,7 @@ done
 need=()
 command -v git >/dev/null 2>&1 || need+=(git)
 command -v python3 >/dev/null 2>&1 || need+=(python3)
+command -v curl >/dev/null 2>&1 || need+=(curl)
 if [ "${#need[@]}" -gt 0 ]; then
   command -v apt-get >/dev/null 2>&1 || die "нужны ${need[*]}, но apt-get нет (поддерживаются Debian/Ubuntu)."
   echo "Ставлю: ${need[*]}"
@@ -61,6 +62,35 @@ if [ "$login" = remoteagents ] && ! id remoteagents >/dev/null 2>&1; then
   [ "$PLAN_ONLY" = 1 ] || bash "$SRC/server-agent-user-v1.sh" >/dev/null || die "не удалось создать пользователя remoteagents."
 fi
 [ -x "$APPLY" ] || die "не найден $APPLY."
+
+# 2б. Команды в PATH и штатный `remoteagents` (Go v3, тот же, что на ПК): им ra-issue проверяет выдаваемый конфиг.
+#     Бинарник — из релиза v3-latest, хэш сверяется с checksums.txt; ставится только если версии нет или она другая.
+if [ "$PLAN_ONLY" = 0 ]; then
+  ln -sfn "$SRC/server/ra-issue.sh" /usr/local/bin/ra-issue
+  ln -sfn "$SRC/server/ra-user.sh" /usr/local/bin/ra-user
+  case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) arch= ;; esac
+  rel=${RA_RELEASE_URL:-https://github.com/jeromwork/AiServerAutoSettings/releases/download/v3-latest}
+  if [ -n "$arch" ]; then
+    want=$(curl -fsSL -m 30 "$rel/version.txt" 2>/dev/null | tr -d '[:space:]' || true)
+    have=$(cat /usr/local/lib/remoteagents/remoteagents.version 2>/dev/null || true)
+    if [ -x /usr/local/bin/remoteagents ] && [ -n "$want" ] && [ "$want" = "$have" ]; then
+      echo "remoteagents $have уже установлен."
+    elif [ -n "$want" ]; then
+      tmpd=$(mktemp -d); bin="remoteagents-linux-$arch"
+      if curl -fsSL -m 300 -o "$tmpd/$bin" "$rel/$bin" && curl -fsSL -m 30 -o "$tmpd/checksums.txt" "$rel/checksums.txt" &&
+         [ "$(sha256sum "$tmpd/$bin" | cut -d' ' -f1)" = "$(awk -v f="$bin" '$2==f||$2=="*"f{print $1}' "$tmpd/checksums.txt")" ]; then
+        install -m 0755 "$tmpd/$bin" /usr/local/bin/remoteagents
+        mkdir -p /usr/local/lib/remoteagents; printf '%s' "$want" > /usr/local/lib/remoteagents/remoteagents.version
+        echo "Поставлен remoteagents $want."
+      else
+        echo "Предупреждение: remoteagents не скачан или хэш не сошёлся; ra-issue без него откажет (проверка конфига обязательна)." >&2
+      fi
+      rm -rf "$tmpd"
+    else
+      echo "Предупреждение: версия релиза недоступна; remoteagents не обновлён." >&2
+    fi
+  fi
+fi
 
 # 3. Секреты: если конфиг защищён мастер-паролем, отдаём его штатным способом server-apply
 #    (маркер в stdin, не в argv и не в окружении). Пароль читаем с терминала.

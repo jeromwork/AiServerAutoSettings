@@ -58,7 +58,7 @@ class IssueTests(unittest.TestCase):
         old = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = out, err
         try:
-            code = ri.main([*args, '--master', str(self.master)], system=self.system, euid=kw.pop('euid', 0), **kw)
+            code = ri.main([*args, '--master', str(self.master), '--check-bin', '/bin/true'], system=self.system, euid=kw.pop('euid', 0), **kw)
         finally:
             sys.stdout, sys.stderr = old
         return code, out.getvalue(), err.getvalue()
@@ -186,6 +186,62 @@ class IssueTests(unittest.TestCase):
 
     def test_server_apply_accepts_registry(self):
         app.validate(json.loads(json.dumps(master())))
+
+
+    def test_entries_give_person_own_uuid_and_isolating_rule(self):
+        self.fake_ra_user()
+        sb = {'inbounds': [{'type': 'tun', 'tag': 'system-tun'},
+                           {'type': 'vless', 'tag': 'vless-in', 'listen': '::', 'listen_port': 443, 'users': [{'name': 'admin', 'uuid': 'A'}],
+                            'tls': {'enabled': True, 'server_name': 'h.example', 'certificate': ['-----BEGIN CERTIFICATE-----', 'X']}},
+                           {'type': 'vless', 'tag': 'ws-in', 'listen': '::', 'listen_port': 2053, 'users': [],
+                            'tls': {'enabled': True, 'server_name': 'h.example', 'certificate': ['C']}, 'transport': {'type': 'ws', 'path': '/p'}}],
+              'route': {'final': 'proxy-out', 'rules': [{'ip_is_private': True, 'outbound': 'direct-out'}]}}
+        f = self.system.path('/etc/sing-box/config.json')
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps(sb))
+        m = master()
+        m['issue']['entries'] = [{'inbound': 'vless-in', 'kind': 'vless'}, {'inbound': 'ws-in', 'kind': 'ws', 'name': 'sslip'}]
+        self.write_master(m)
+        ru_run = self.system.run
+        self.system.run = lambda args, **kw: (subprocess.CompletedProcess(args, 0, '', '') if args[0] in ('sing-box', 'systemctl') else ru_run(args, **kw))
+        self.system.active = lambda unit: True
+        pw = ['--password-file', str(self.write_pw())]
+        code, out, err = self.run_issue(['ann', *pw])
+        self.assertEqual(code, 0, err)
+        cfg = json.loads(out)
+        sbk = ri.secretbox()
+        k = sbk.derive('pw', cfg['kdf'])
+        chan = json.loads(sbk.decrypt(cfg['paths']['channel'], k))
+        live = json.loads(f.read_text())
+        users = {u['name']: u['uuid'] for i in live['inbounds'] if i.get('tag') in ('vless-in', 'ws-in') for u in i['users']}
+        self.assertEqual(users['p-ann'], chan['outbounds'][0]['uuid'])
+        self.assertEqual(users['admin'], 'A')
+        rule = live['route']['rules'][0]
+        self.assertEqual((rule['auth_user'], rule['override_address'], rule['override_port']), (['p-ann'], '127.0.0.1', 22001))
+        self.assertEqual(live['route']['rules'][-1], {'ip_is_private': True, 'outbound': 'direct-out'})
+        self.assertEqual((cfg['paths']['wsEntries'][0]['name'], cfg['paths']['wsEntries'][0]['path']), ('sslip', '/p'))
+        self.assertEqual(cfg['paths']['relays'][-1]['name'], 'direct')
+        self.assertIn('UUID создан', err)
+        before = f.read_text()
+        code, out, err = self.run_issue(['ann', *pw])
+        self.assertEqual(f.read_text(), before)
+        self.assertIn('без изменений', err)
+        self.run_issue(['ann', '--revoke-old', *pw])
+        self.assertNotEqual(f.read_text(), before)
+        self.system.run = ru_run
+
+    def test_missing_check_binary_stops(self):
+        self.fake_ra_user()
+        with self.assertRaises(ri.Error):
+            ri.check_config('{}', 'pw', '/nonexistent/remoteagents')
+
+    def test_recovery_snapshot_keeps_people(self):
+        pe = ri.module('people_entries')
+        text = pe.dump({'inbounds': [{'tag': 'vless-in', 'type': 'vless'}], 'route': {'rules': []}})
+        self.assertEqual(pe.render(text, {'inbounds': [], 'people': {}}), text)
+        out = json.loads(pe.render(text, {'inbounds': ['vless-in'], 'people': {'ann': {'uuid': 'U', 'port': 22001}}}))
+        self.assertEqual(out['inbounds'][0]['users'], [{'name': 'p-ann', 'uuid': 'U'}])
+        self.assertEqual(out['route']['rules'][0]['override_port'], 22001)
 
 
 if __name__ == '__main__':
