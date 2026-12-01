@@ -251,7 +251,22 @@ def ensure_entries(system, master, name, port, revoke_old):
     return channel, ws, state
 
 
-def build_config(master, secrets, info, priv, pc, password, generated=None):
+def person_lan(ucfg):
+    """ЛВС ПК человека — только из его записи (lan.mode=server и hosts); общая ЛВС хоста людям не выдаётся."""
+    lan = (ucfg or {}).get('lan') or {}
+    if lan.get('mode', 'server') != 'server':
+        return []
+    share = {k: lan[k] for k in ('subnets', 'domains') if lan.get(k)}
+    out = []
+    for h in lan.get('hosts', []):
+        item = {'name': h.get('name', h['host']), 'host': h['host'], 'port': h.get('port', 22)}
+        if share:
+            item['share'] = {'enabled': True, **share}
+        out.append(item)
+    return out
+
+
+def build_config(master, secrets, info, priv, pc, password, generated=None, ucfg=None):
     sb = secretbox()
     issue = master.get('issue', {})
     address = info.get('address') or ''
@@ -277,14 +292,7 @@ def build_config(master, secrets, info, priv, pc, password, generated=None):
     exit_ips = list((master.get('egress') or {}).get('exitIps') or [])
     if not exit_ips and (master.get('proxyOut') or {}).get('exitIp'):
         exit_ips = [master['proxyOut']['exitIp']]
-    lan = []
-    for x in master.get('lan', []) or []:
-        host = x.get('host')
-        if host:
-            item = {'name': x.get('name', host), 'host': host, 'port': x.get('port', 22)}
-            if isinstance(x.get('share'), dict):
-                item['share'] = {k: v for k, v in x['share'].items() if k in ('enabled', 'subnets', 'domains')}
-            lan.append(item)
+    lan = person_lan(ucfg)
     cfg = {'format': 'remoteagents-2', 'name': pc,
            'server': {'host': address, 'port': info['port'], 'user': info['login'], 'hostKey': info['hostKey'], 'key': priv},
            'paths': {**paths, 'secrets': {key_name: key}},
@@ -327,7 +335,7 @@ def issue_local(name, master_path, system, password='', pc=None, revoke_old=Fals
     address = (master.get('server') or {}).get('address', '')
     info = ru.show(system, name, address, True)
     generated = ensure_entries(system, master, name, info['port'], revoke_old)
-    text = build_config(master, secrets, info, priv, pc, password, generated)
+    text = build_config(master, secrets, info, priv, pc, password, generated, ucfg)
     summary = 'ГОТОВО %s (ПК %s): контейнер %s:%s, %s; конфиг %d байт%s' % (
         name, pc, address, info['port'], 'создан' if created else 'повтор: тот же контейнер и аккаунт', len(text.encode()),
         '' if password else ', без пароля')

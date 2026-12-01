@@ -18,8 +18,10 @@ LIMIT = re.compile(r'[0-9]+(?:\.[0-9]+)?(?:[KMGT]i?B|[KMGT]B|B)?\Z')
 SECRET_REF = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
 SERVER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\Z')
 KIND = 'remoteagents-user'
-FIELDS = ('kind', 'schema', 'name', 'happier', 'resources', 'projects', 'hint', 'ssh')
+FIELDS = ('kind', 'schema', 'name', 'happier', 'resources', 'projects', 'hint', 'ssh', 'lan')
 SSH_KEY = re.compile(r'(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/]{20,800}={0,3}(?: [^\x00-\x1f\x7f]{0,100})?\Z')
+HOSTNAME = re.compile(r'[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?\Z')
+DOMAIN = re.compile(r'(?:\*\.)?[a-z0-9]([a-z0-9._-]{0,251}[a-z0-9])?\Z')
 RECOVERY = re.compile(r'(?:[A-Za-z0-9_-]{43}|[A-Z2-7]{5}(?:-[A-Z2-7]{5}){9}-[A-Z2-7]{2})\Z')
 SSH_RANGE = range(22001, 22100)
 STATE_DIR = '/var/lib/remoteagents/users'
@@ -54,6 +56,32 @@ def require(ok, message):
         raise Error(message)
 
 
+def validate_lan(lan):
+    """Своя ЛВС человека (по умолчанию её нет). mode: server — VPN в его контейнере; pc — через его ПК; none — выключена."""
+    require(isinstance(lan, dict) and set(lan) <= {'mode', 'hosts', 'subnets', 'domains', 'vpn'}, 'lan: mode, hosts, subnets, domains, vpn.')
+    require(lan.get('mode', 'server') in ('server', 'pc', 'none'), 'lan.mode: server, pc или none.')
+    hosts = lan.get('hosts', [])
+    require(isinstance(hosts, list) and len(hosts) <= 16, 'lan.hosts: список до 16.')
+    for h in hosts:
+        require(isinstance(h, dict) and set(h) <= {'name', 'host', 'port'} and isinstance(h.get('host'), str) and HOSTNAME.fullmatch(h['host']) is not None,
+                'lan.hosts[]: {name, host, port}.')
+        require('name' not in h or isinstance(h['name'], str) and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', h['name']) is not None, 'lan.hosts[].name: латиница, цифры, «._-».')
+        require('port' not in h or type(h['port']) is int and 1 <= h['port'] <= 65535, 'lan.hosts[].port: 1..65535.')
+    subnets = lan.get('subnets', [])
+    require(isinstance(subnets, list) and len(subnets) <= 64 and all(isinstance(x, str) for x in subnets), 'lan.subnets: список подсетей.')
+    lan_vpn = module('lan_vpn')
+    try:
+        lan_vpn.networks(subnets)  # только IPv4 RFC1918
+    except Exception as exc:
+        raise Error('lan.subnets: ' + str(exc)) from None
+    domains = lan.get('domains', [])
+    require(isinstance(domains, list) and len(domains) <= 64 and all(isinstance(x, str) and DOMAIN.fullmatch(x) for x in domains), 'lan.domains: список доменов.')
+    vpn = lan.get('vpn')
+    require(vpn is None or isinstance(vpn, dict) and set(vpn) == {'secret'} and SECRET_REF.fullmatch(str(vpn['secret'])) is not None,
+            'lan.vpn: ссылка {"secret": "<имя>"} на профиль OpenVPN в секретах мастер-конфига.')
+    return lan
+
+
 def validate(cfg):
     require(isinstance(cfg, dict) and cfg.get('kind') == KIND and type(cfg.get('schema')) is int and cfg['schema'] == 1,
             'Нужен конфиг remoteagents-user, schema=1.')
@@ -84,6 +112,8 @@ def validate(cfg):
                 'projects[].git: https/ssh-адрес.')
         require(re.fullmatch(r'[A-Za-z0-9._/-]{1,200}', p['path']) is not None and not p['path'].startswith('/') and '..' not in p['path'].split('/'),
                 'projects[].path: относительный путь внутри домашней папки.')
+    if 'lan' in cfg:
+        validate_lan(cfg['lan'])
     return cfg
 
 
