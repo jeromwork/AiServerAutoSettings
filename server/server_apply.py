@@ -156,12 +156,17 @@ def validate(config):
             require(rule.get('minimum', value) <= value <= rule.get('maximum', value), 'Число вне диапазона.')
     config.pop('tailscale', None)  # Migration: old field is ignored, never reissued.
     # `egress` — серверный ключ (замок выхода): проверяется egress_lock, не клиентской схемой.
-    check({k: v for k, v in config.items() if k not in ('egress', 'agentAccounts')}, schema)
+    check({k: v for k, v in config.items() if k not in ('egress', 'agentAccounts', 'host')}, schema)
     if 'agentAccounts' in config:
         try:
             module('agent_accounts').validate(config['agentAccounts'])
         except Exception as exc:
             raise Error(str(exc)) from None
+    if 'host' in config:
+        try:
+            module('host_role').from_master(config['host'], config.get('proxyOut'))
+        except Exception as exc:
+            raise Error('host: ' + str(exc)) from None
     if 'egress' in config:
         try:
             module('egress_lock').validate(config['egress'], config.get('proxyOut') or {})
@@ -1136,6 +1141,14 @@ class Engine:
             raise
         return self.row('sshd', 'ready', 'SSH: LoginGraceTime 30, MaxStartups 30:30:150; конфиг проверен и перечитан')
 
+    def host_part(self, apply):
+        """Incus-роль внутри мастер-конфига: тот же движок, что у kind=remoteagents-host; строки host:*."""
+        role = module('host_role')
+        engine = role.Engine(role.from_master(self.config['host'], self.config.get('proxyOut')), self.secrets, self.s)
+        result = engine.run('apply' if apply else 'plan', prefix='host:')
+        self.rows.extend(result['parts'])
+        return all(r['state'] == 'ready' for r in result['parts'])
+
     def part(self, name, fn):
         try:
             return fn()
@@ -1176,6 +1189,8 @@ class Engine:
             parts = []
         if 'egress' in self.config:
             parts.append(('egressLock', lambda: self.egress_lock(apply)))
+        if 'host' in self.config:
+            parts.append(('host', lambda: self.host_part(apply)))
         parts += [('lan:' + item['name'], lambda item=item: self.lan_part(item, apply)) for item in self.config.get('lan', [])]
         # Absent 'lan' = this config does not manage server LANs: keep lanShare as is.
         # Only an explicit 'lan' (even []) may change or remove the share policy.
