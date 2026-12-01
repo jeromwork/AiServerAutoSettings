@@ -1,0 +1,192 @@
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_ra_user import FakeIncus, app, ru  # noqa: E402
+
+SERVER = Path(__file__).resolve().parents[1]
+ri = app.module('ra_issue')
+PUB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH65/Mgb5HGi1M8ln13KGrnZaZGTc8pgi5JK+XM5sfrK'
+HOSTKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherServerHostKeyXXXXXXXXXXXXXXXXXXXXXXXXXXXX'
+HAPPIER = 'ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-ABCDE-AA'
+
+
+def master(**extra):
+    m = {'kind': 'remoteagents-config', 'schema': 1, 'server': {'address': '203.0.113.5', 'login': 'remoteagents'},
+         'proxyOut': {'type': 'http', 'server': '203.0.113.20', 'port': 6837, 'login': 'l', 'password': {'secret': 'proxy-out-password'}, 'exitIp': '203.0.113.20',
+                      'checkUrl': 'https://example.org/ip'},
+         'egress': {'mode': 'observe', 'exitIps': ['203.0.113.20'], 'proxyServerIps': ['203.0.113.20'], 'dns': ['1.1.1.1']},
+         'servers': [{'name': 'here', 'address': '203.0.113.5', 'sshPort': 22, 'user': 'root', 'hostKey': HOSTKEY},
+                     {'name': 'there', 'address': '203.0.113.9', 'sshPort': 2222, 'user': 'root', 'hostKey': HOSTKEY}],
+         'issue': {'adminKey': {'secret': 'admin-ssh-key'}},
+         'secrets': {'admin-ssh-key': 'ADMIN-PRIVATE-KEY', 'proxy-out-password': 'p', 'happier-access-key-ann': HAPPIER}}
+    m.update(extra)
+    return m
+
+
+class IssueTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fake = FakeIncus()
+        self.system = app.System(self.tmp.name, runner=self.fake)
+        self.dir = Path(self.tmp.name)
+        self.master = self.dir / 'master.json'
+        (self.dir / 'users').mkdir()
+        self.write_master(master())
+        pw = self.system.path('/etc/passwd')
+        pw.parent.mkdir(parents=True)
+        pw.write_text('remoteagents:x:1000:1000::/home/remoteagents:/bin/bash\n')
+        base = self.system.path('/root/.happier/servers/cloud/daemon/connected-services/homes')
+        base.mkdir(parents=True)
+
+    def write_master(self, m):
+        m['issue'] = {**m.get('issue', {}), 'usersDir': str(self.dir / 'users')}
+        self.master.write_text(json.dumps(m))
+
+    def hook(self, name='ann'):
+        """Контейнер из FakeIncus не имеет sshd/host key/state: создаём как это сделал бы ra-user add."""
+        box = self.fake.boxes.get(name)
+        box['files']['/etc/ssh/ssh_host_ed25519_key.pub'] = HOSTKEY + ' root@x'
+
+    def run_issue(self, args, **kw):
+        out, err = io.StringIO(), io.StringIO()
+        old = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = out, err
+        try:
+            code = ri.main([*args, '--master', str(self.master)], system=self.system, euid=kw.pop('euid', 0), **kw)
+        finally:
+            sys.stdout, sys.stderr = old
+        return code, out.getvalue(), err.getvalue()
+
+    def fake_ra_user(self):
+        """ra-user add нужен реальный Incus; здесь подменяем лишь Engine.run, сохраняя state как у него."""
+        calls = []
+        ru = ri.module('ra_user')
+
+        def run(engine, apply):
+            calls.append(engine.name)
+            self.fake.boxes.setdefault(engine.name, {'profiles': ['ra-user'], 'config': {'user.ra-user': 'true'}, 'devices': {}, 'files': {}})
+            self.hook(engine.name)
+            st = self.system.path('%s/%s/state.json' % (ru.STATE_DIR, engine.name))
+            st.parent.mkdir(parents=True, exist_ok=True)
+            st.write_text(json.dumps({'ssh': {'port': 22001}, 'happier': {'secret': 'happier-access-key-' + engine.name, 'source': 'generated'}}))
+            (st.parent / 'happier.key').write_text(HAPPIER)
+            (st.parent / 'keys.seen').write_text(json.dumps(engine.cfg['ssh']['keys']))
+            return [{'part': 'user:%s:x' % engine.name, 'state': 'ready', 'summary': 'ok'}]
+        ru_run = ru.Engine.run
+        ru.Engine.run = run
+        self.addCleanup(setattr, ru.Engine, 'run', ru_run)
+        return calls
+
+    def test_new_person_gets_user_file_key_and_config(self):
+        calls = self.fake_ra_user()
+        code, out, err = self.run_issue(['ann', '--password-file', str(self.write_pw())])
+        self.assertEqual(code, 0, err)
+        cfg = json.loads(out)
+        self.assertEqual((cfg['format'], cfg['name']), ('remoteagents-2', 'ann'))
+        self.assertEqual((cfg['server']['host'], cfg['server']['port'], cfg['server']['user']), ('203.0.113.5', 22001, 'user'))
+        self.assertTrue(cfg['server']['key'].startswith('enc1:') and cfg['paths']['secrets']['happier-access-key-ann'].startswith('enc1:'))
+        self.assertEqual(cfg['happier']['key'], {'secret': 'happier-access-key-ann'})
+        self.assertEqual(cfg['vpn']['exitIPs'], ['203.0.113.20'])
+        self.assertNotIn(HAPPIER, out)
+        self.assertNotIn('ADMIN-PRIVATE-KEY', out + err)
+        self.assertEqual(calls, ['ann'])
+        uf = json.loads((self.dir / 'users/user-ann.json').read_text())
+        self.assertEqual(len(uf['ssh']['keys']), 1)
+        self.assertEqual((self.dir / 'users/user-ann.json').stat().st_mode & 0o777, 0o600)
+        self.assertIn('ra-pc:ann', uf['ssh']['keys'][0])
+        sb = ri.secretbox()
+        k = sb.derive('pw', cfg['kdf'])
+        self.assertEqual(sb.decrypt(cfg['paths']['secrets']['happier-access-key-ann'], k), HAPPIER)
+        self.assertIn('PRIVATE KEY', sb.decrypt(cfg['server']['key'], k))
+
+    def write_pw(self):
+        p = self.dir / 'pw'
+        p.write_text('pw\n')
+        return p
+
+    def test_repeat_same_container_new_key_added_old_kept_then_revoked(self):
+        self.fake_ra_user()
+        pw = ['--password-file', str(self.write_pw())]
+        self.run_issue(['ann', *pw])
+        code, out, err = self.run_issue(['ann', *pw])
+        self.assertEqual(code, 0, err)
+        keys = json.loads((self.dir / 'users/user-ann.json').read_text())['ssh']['keys']
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(list(self.fake.boxes).count('ann'), 1)
+        self.assertIn('ГОТОВО', err)
+        self.run_issue(['ann', '--revoke-old', *pw])
+        self.assertEqual(len(json.loads((self.dir / 'users/user-ann.json').read_text())['ssh']['keys']), 1)
+        self.assertIn(['write', 'umask 077; mkdir -p /home/user/.ssh && cat > /home/user/.ssh/authorized_keys && chown -R user:user /home/user/.ssh'],
+                      [m for m in self.fake.mutations if m[0] == 'write'])
+
+    def test_not_admin_and_bad_name_stop_before_any_change(self):
+        self.fake_ra_user()
+        with self.assertRaises(ri.Error):
+            self.run_issue(['ann'], euid=1000)
+        with self.assertRaises(ri.Error):
+            self.run_issue(['Bad Name'])
+        self.assertEqual(self.fake.mutations, [])
+        self.assertFalse((self.dir / 'users/user-ann.json').exists())
+
+    def test_unknown_server_in_registry(self):
+        with self.assertRaises(ri.Error) as c:
+            self.run_issue(['nowhere', 'ann'])
+        self.assertIn('нет в реестре', str(c.exception))
+        self.assertIn('there', str(c.exception))
+
+    def test_other_server_goes_over_ssh_with_pinned_host_key_and_returns_stdout(self):
+        seen = {}
+
+        def runner(cmd, input=None, **kw):
+            seen['cmd'], seen['input'] = cmd, input
+            known = Path([c for c in cmd if c.startswith('UserKnownHostsFile=')][0].split('=', 1)[1]).read_text()
+            seen['known'] = known
+            seen['key'] = Path(cmd[cmd.index('-i') + 1]).read_text()
+            return subprocess.CompletedProcess(cmd, 0, '{"format":"remoteagents-2","name":"bob"}\n', 'remote summary')
+        code, out, err = self.run_issue(['there', 'bob', '--password-file', str(self.write_pw())], runner=runner)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['name'], 'bob')
+        self.assertIn('root@203.0.113.9', seen['cmd'])
+        self.assertEqual(seen['cmd'][seen['cmd'].index('-p') + 1], '2222')
+        self.assertEqual(seen['cmd'][-4:], ['bob', '--password-stdin', '--out', '-'])
+        self.assertEqual(seen['input'], 'pw\n')
+        self.assertIn('[203.0.113.9]:2222 ' + HOSTKEY, seen['known'])
+        self.assertIn('ADMIN-PRIVATE-KEY', seen['key'])
+        self.assertNotIn('ADMIN-PRIVATE-KEY', ' '.join(seen['cmd']) + out + err)
+        self.assertFalse(Path(seen['cmd'][seen['cmd'].index('-i') + 1]).exists())  # ключ админа удалён после вызова
+        self.assertEqual(self.fake.mutations, [])  # локально ничего не создавалось
+
+    def test_remote_failure_masks_admin_key(self):
+        def runner(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 255, '', 'Permission denied ADMIN-PRIVATE-KEY')
+        with self.assertRaises(ri.Error) as c:
+            self.run_issue(['there', 'bob'], runner=runner)
+        self.assertNotIn('ADMIN-PRIVATE-KEY', str(c.exception))
+
+    def test_own_name_in_registry_is_local(self):
+        self.fake_ra_user()
+        code, out, err = self.run_issue(['here', 'ann'])
+        self.assertEqual(code, 0, err)
+        self.assertIn('ann', self.fake.boxes)
+
+    def test_registry_validation(self):
+        for bad in ({'servers': [{'name': 'x', 'address': 'a', 'hostKey': 'nope'}]},
+                    {'servers': [{'name': 'x', 'address': 'a', 'hostKey': HOSTKEY, 'extra': 1}]},
+                    {'issue': {'adminKey': 'inline-secret'}},
+                    {'issue': {'self': 'ghost'}}):
+            with self.assertRaises(ri.Error):
+                ri.validate_master({**master(), **bad})
+        ri.validate_master(master())
+
+    def test_server_apply_accepts_registry(self):
+        app.validate(json.loads(json.dumps(master())))
+
+
+if __name__ == '__main__':
+    unittest.main()

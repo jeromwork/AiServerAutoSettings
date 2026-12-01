@@ -31,7 +31,7 @@ MARKER = '---remoteagents-stdin---'
 HIDDEN = '<есть, скрыт>'
 OPTIONAL_PARTS = frozenset({'happierWeb'})
 SOURCE = Path(__file__).resolve().parent
-CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json', 'agent_accounts.py', 'ra_user.py', 'ra-user.sh', 'user_account.mjs', 'user-config.schema.json',
+CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json', 'agent_accounts.py', 'ra_user.py', 'ra-user.sh', 'ra_issue.py', 'ra-issue.sh', 'user_account.mjs', 'user-config.schema.json',
                      'happier_web.py', 'happier_web_common.py', 'happier_web_release.py', 'happier_web_quotas.py', 'agy_usage_scrape.py', 'happier_web_verify.cjs', 'happier_web_settings.cjs', 'happier_web_addon.js')
 TG_GATEWAY_FILES = ('gateway.py', 'tg_gateway_keys.py', 'tg_gateway_setup.py', 'install.sh', 'README.md')
 
@@ -156,10 +156,15 @@ def validate(config):
             require(rule.get('minimum', value) <= value <= rule.get('maximum', value), 'Число вне диапазона.')
     config.pop('tailscale', None)  # Migration: old field is ignored, never reissued.
     # `egress` — серверный ключ (замок выхода): проверяется egress_lock, не клиентской схемой.
-    check({k: v for k, v in config.items() if k not in ('egress', 'agentAccounts', 'host')}, schema)
+    check({k: v for k, v in config.items() if k not in ('egress', 'agentAccounts', 'host', 'servers', 'issue')}, schema)
     if 'agentAccounts' in config:
         try:
             module('agent_accounts').validate(config['agentAccounts'])
+        except Exception as exc:
+            raise Error(str(exc)) from None
+    if 'servers' in config or 'issue' in config:
+        try:
+            module('ra_issue').validate_master(config)
         except Exception as exc:
             raise Error(str(exc)) from None
     if 'host' in config:
@@ -822,6 +827,8 @@ class Engine:
         if not schema.exists():
             schema = self.s.source.parent / 'app/launcher/config.paste.schema.json'
         files[target + 'config.paste.schema.json'] = (read(schema), 0o644)
+        box = self.s.source / 'secretbox.py'  # шифрование конфига ПК (ra-issue): в репозитории — lab/ralab
+        files[target + 'secretbox.py'] = (read(box if box.exists() else self.s.source.parent / 'lab/ralab/secretbox.py'), 0o644)
         for name in TG_GATEWAY_FILES:
             files[target + 'tg-gateway/' + name] = (read(self.s.source / 'tg-gateway' / name), 0o755 if name.endswith('.sh') else 0o644)
         for name, path in components.assets(self.s.source):

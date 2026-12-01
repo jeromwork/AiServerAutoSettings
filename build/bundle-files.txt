@@ -97,6 +97,9 @@ server/happier-web.schema.json
 server/agent_accounts.py
 server/ra_user.py
 server/ra-user.sh
+server/ra_issue.py
+server/ra-issue.sh
+lab/ralab/secretbox.py => server/secretbox.py
 server/user-config.schema.json
 server/user_account.mjs
 server/happier_web.py
