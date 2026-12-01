@@ -364,25 +364,40 @@ class Engine:
         self.check_conflict(state, have_net)
         if have_net and have_profile and state.get('incus') == digest:
             return self.row('incus', 'ready', 'мост %s и профиль ra-user на месте' % BRIDGE)
-        if not apply:
-            return self.row('incus', 'change', 'будут настроены мост %s (без NAT), хранилище dir и профиль ra-user' % BRIDGE)
+        ours = bool(state.get('incus'))
+        foreign = (have_net or have_profile) and not ours
         s = self.s
+        diffs = []
+        if foreign and have_net:
+            diffs = [k for k, v in net.items() if s.run(['incus', 'network', 'get', BRIDGE, k], check=False).stdout.strip() != v]
+            require(s.run(['incus', 'network', 'get', BRIDGE, 'ipv4.nat'], check=False).stdout.strip() != 'true',
+                    'Конфликт: у существующего моста %s включён NAT — это обходит принудительный выход контейнеров. Ничего не изменено.' % BRIDGE)
+        if foreign and have_net and have_profile:
+            note = 'мост %s и профиль ra-user уже были — не меняю' % BRIDGE
+            return self.row('incus', 'ready', note + ('; отличия моста: ' + ', '.join(diffs) if diffs else ''))
+        if not apply:
+            return self.row('incus', 'change', ('будут созданы только отсутствующие части (чужое/уже было — не меняю): ' if foreign else 'будут настроены ')
+                            + 'мост %s (без NAT), хранилище dir и профиль ra-user' % BRIDGE)
         have_pool = s.run(['incus', 'storage', 'show', 'default'], check=False).returncode == 0
         if not have_net or not have_pool:
             preseed = {'storage_pools': [] if have_pool else [{'name': 'default', 'driver': 'dir'}],
                        'networks': [] if have_net else [{'name': BRIDGE, 'type': 'bridge', 'config': net}],
-                       'profiles': [{'name': 'default', 'devices': {
+                       'profiles': [] if have_pool and foreign else [{'name': 'default', 'devices': {
                            'root': {'path': '/', 'pool': 'default', 'type': 'disk'},
                            'eth0': {'name': 'eth0', 'network': BRIDGE, 'type': 'nic'}}}]}
             s.run(['incus', 'admin', 'init', '--preseed'], input=json.dumps(preseed), change=True, timeout=300)
-        for key, value in net.items():
-            if s.run(['incus', 'network', 'get', BRIDGE, key], check=False).stdout.strip() != value:
-                s.run(['incus', 'network', 'set', BRIDGE, key, value], change=True)
+        if not foreign or not have_net:
+            for key, value in net.items():
+                if s.run(['incus', 'network', 'get', BRIDGE, key], check=False).stdout.strip() != value:
+                    s.run(['incus', 'network', 'set', BRIDGE, key, value], change=True)
         if not have_profile:
             s.run(['incus', 'profile', 'create', 'ra-user'], change=True)
-        s.run(['incus', 'profile', 'edit', 'ra-user'], input=json.dumps(profile), change=True)
-        s.write(STATE_FILE, json.dumps({**state, 'incus': digest}, sort_keys=True) + '\n')
-        return self.row('incus', 'ready', 'мост %s и профиль ra-user настроены' % BRIDGE)
+            s.run(['incus', 'profile', 'edit', 'ra-user'], input=json.dumps(profile), change=True)
+        elif ours:
+            s.run(['incus', 'profile', 'edit', 'ra-user'], input=json.dumps(profile), change=True)
+        if not foreign:
+            s.write(STATE_FILE, json.dumps({**state, 'incus': digest}, sort_keys=True) + '\n')
+        return self.row('incus', 'ready', 'мост %s и профиль ra-user настроены' % BRIDGE + ('; существовавшее не менялось' if foreign else ''))
 
     def check_conflict(self, state, have_net=None):
         """Чужой мост incusbr0 с другим адресом — стоп: не переписываем сеть, в которой уже живут чужие контейнеры."""
@@ -390,6 +405,8 @@ class Engine:
             have_net = self.s.run(['incus', 'network', 'show', BRIDGE], check=False).returncode == 0
         if not have_net or state.get('incus'):
             return
+        require(self.s.run(['incus', 'network', 'get', BRIDGE, 'ipv4.nat'], check=False).stdout.strip() != 'true',
+                'Конфликт: у существующего моста %s включён NAT — это обходит принудительный выход контейнеров. Ничего не изменено.' % BRIDGE)
         want = self.incus_desired()[0]['ipv4.address']
         have = self.s.run(['incus', 'network', 'get', BRIDGE, 'ipv4.address'], check=False).stdout.strip()
         require(have in ('', want), 'Конфликт: мост %s уже существует с адресом %s, а в конфиге %s. Ничего не изменено; '

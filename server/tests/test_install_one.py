@@ -135,6 +135,30 @@ class HostSectionTests(unittest.TestCase):
             self.assertIn('Конфликт', engine.rows[0]['summary'])
             self.assertFalse(Path(root, 'etc/remoteagents/host').exists())
 
+    def test_foreign_bridge_and_profile_not_aligned(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner = Incus(bridge={'ipv4.address': '10.200.0.1/24', 'dns.mode': 'managed', 'ipv4.dhcp': 'false'})
+            runner.profile = runner.pool = True
+            engine, ok = self.run_part(root, runner, False)
+            self.assertIn('не меняю', next(r for r in engine.rows if r['part'] == 'host:incus')['summary'])
+            engine, ok = self.run_part(root, runner, True)
+            self.assertTrue(ok, engine.rows)
+            self.assertEqual(runner.net['dns.mode'], 'managed')
+            self.assertFalse([c for c in runner.calls if c[1:3] in (['network', 'set'], ['profile', 'edit'], ['admin', 'init'])])
+            self.assertIn('dns.mode', next(r for r in engine.rows if r['part'] == 'host:incus')['summary'])
+            again, ok = self.run_part(root, runner, True)
+            self.assertEqual(again.s.actions, [])
+
+    def test_foreign_bridge_with_nat_stops(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner = Incus(bridge={'ipv4.address': '10.200.0.1/24', 'ipv4.nat': 'true'})
+            runner.profile = True
+            engine, ok = self.run_part(root, runner, True)
+            self.assertFalse(ok)
+            self.assertEqual(runner.net['ipv4.nat'], 'true')
+            self.assertEqual(engine.s.actions, [])
+            self.assertFalse([c for c in runner.calls if c[1:3] in (['network', 'set'], ['profile', 'edit'])])
+
     def test_old_kind_still_works(self):
         with tempfile.TemporaryDirectory() as root:
             result = host.Engine(EXAMPLE, SECRETS, app.System(root, runner=Incus())).run('plan')
