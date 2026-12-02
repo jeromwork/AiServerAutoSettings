@@ -1189,7 +1189,7 @@ class Engine:
                 try:
                     cfg = ra_user.load(u['file'])
                     require(cfg['name'] == u['name'], 'users[].file: имя в файле не совпадает с users[].name.')
-                    rows = ra_user.Engine(cfg, self.s, self.config.get('agentAccounts', []), home, self.secrets, self.config['host']).run(apply)
+                    rows = ra_user.Engine(cfg, self.s, self.config.get('agentAccounts', []), home, self.secrets, self.config['host'], getattr(self, 'master_path', '')).run(apply)
                 except (ra_user.Error, Error, OSError) as exc:
                     rows = [dict(part='host:user:' + u['name'], state='error', summary=str(exc))]
                 self.rows.extend(rows)
@@ -1378,6 +1378,7 @@ def main(argv=None, system=None):
         require(not restricted, 'Роль host запускается только под root.')
     engine_class = module('host_role').Engine if config.get('kind') == 'remoteagents-host' else Engine
     engine = engine_class(config, secrets, system, ssh_checked=getattr(args, 'confirm_ssh_checked', False), public_only=getattr(args, 'public_only', False))
+    engine.master_path = str(Path(args.config).resolve())  # нужен ra-user: systemd-события (обновление токенов) вызывают sync-accounts с этим конфигом
     if args.command in ('_egress-watch', '_network-guard', '_reconcile'):
         require(config.get('kind') != 'remoteagents-host', 'Служебные команды роли host не используются.')
         with engine.s.network_lock():
