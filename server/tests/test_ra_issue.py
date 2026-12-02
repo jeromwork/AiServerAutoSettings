@@ -301,7 +301,7 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(rr[rej[0]]['auth_user'], ['p-ann'])
         self.assertEqual(live['route']['rules'][-1], {'ip_is_private': True, 'outbound': 'direct-out'})
         self.assertEqual((cfg['paths']['wsEntries'][0]['name'], cfg['paths']['wsEntries'][0]['path']), ('sslip', '/p'))
-        self.assertEqual(cfg['paths']['relays'][-1]['name'], 'direct')
+        self.assertNotIn('direct', [r.get('name') for r in cfg['paths'].get('relays', [])])  # relay = VLESS-узел, не прямой SSH
         self.assertIn('UUID создан', err)
         before = f.read_text()
         code, out, err = self.run_issue(['ann', *pw])
