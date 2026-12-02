@@ -109,6 +109,47 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(json.loads(sb.decrypt(cfg['paths']['secrets']['happier-access-key-ann'], k)), HAPPIER)
         self.assertIn('PRIVATE KEY', sb.decrypt(cfg['server']['key'], k))
 
+    def test_container_folders_from_config_xml_error_and_explicit(self):
+        class R:
+            def __init__(s, code, out='', err=''):
+                s.returncode, s.stdout, s.stderr = code, out, err
+
+        class Sys:
+            def __init__(s, r):
+                s.r, s.calls = r, []
+
+            def run(s, args, **kw):
+                s.calls.append(args)
+                if isinstance(s.r, Exception):
+                    raise s.r
+                return s.r
+        ru = ri.module('ra_user')
+        xml = '<configuration><folder id="docs" label="d" path="/h"></folder><folder  path="/x" id="photo_1"/><folder id="bad id"/></configuration>'
+        warns = []
+        self.assertEqual(ri.container_folders(Sys(R(0, xml)), 'ann', ru, warns.append), ['docs', 'photo_1'])
+        self.assertEqual(len(warns), 1)
+        warns.clear()
+        self.assertEqual(ri.container_folders(Sys(R(1, '', 'boom')), 'ann', ru, warns.append), [])
+        self.assertIn('boom', warns[0])
+        self.assertEqual(ri.container_folders(Sys(OSError('x')), 'ann', ru, warns.append), [])
+        self.assertEqual(len(warns), 2)
+
+    def test_issue_fills_empty_folders_but_keeps_explicit(self):
+        self.fake_ra_user()
+        orig = ri.container_folders
+        ri.container_folders = lambda system, name, ru, warn=None: ['f1', 'f2']
+        self.addCleanup(setattr, ri, 'container_folders', orig)
+        code, out, err = self.run_issue(['ann', '--password-file', str(self.write_pw())])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['disk']['folders'], ['f1', 'f2'])
+        uf = self.dir / 'users/user-ann.json'
+        u = json.loads(uf.read_text())
+        u['disk'] = {'folders': ['mine']}
+        uf.write_text(json.dumps(u))
+        code, out, err = self.run_issue(['ann', '--password-file', str(self.write_pw())])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['disk']['folders'], ['mine'])
+
     def write_pw(self):
         p = self.dir / 'pw'
         p.write_text('pw\n')
