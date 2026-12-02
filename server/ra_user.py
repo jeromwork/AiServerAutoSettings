@@ -877,6 +877,11 @@ def main(argv=None, system=None):
         return collect_agy_usage(system, master, app.Engine(master, secrets, system).worker()[2])
     if args.command == 'sync-accounts':
         require(args.master, 'Нужен --master <мастер-конфиг>.')
+        import fcntl
+        lockdir = system.path('/run/remoteagents-server-apply')
+        lockdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = (lockdir / 'apply.lock').open('a')
+        fcntl.flock(lock, fcntl.LOCK_EX)  # с apply и между собой: события (токен, остаток Gemini) могут прийти пачкой; одновременные выдачи затирают state
         master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
         home = app.Engine(master, secrets, system).worker()[2]
         bad = 0
