@@ -231,6 +231,7 @@ func (c *core) ConfigApply(ctx context.Context, data []byte, password string) er
 	}
 	c.log.Info("core: config-applied", "gen", gen)
 	c.markHappierOpen()
+	c.publishRaw("config", map[string]any{"gen": gen}) // значок перечитывает конфиг (Happier, Диск) без перезапуска
 	c.publishApply("restarting", "Конфиг записан, перезапускаю программу и проверяю связь с сервером...")
 	c.publishTrial()
 	c.requestQuit(api.ExitRestart, nil)

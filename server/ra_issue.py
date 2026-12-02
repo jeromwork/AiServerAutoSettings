@@ -159,6 +159,25 @@ def revoke_in_container(system, name, keys, ru):
                input=text, check=True, change=True)
 
 
+def container_folders(system, name, ru, warn=None):
+    """ID папок Диска контейнера из config.xml его Syncthing (команды списка в server-disk.sh нет). Ошибка — [] и предупреждение."""
+    warn = warn or (lambda m: print(m, file=sys.stderr))
+    try:
+        r = system.run(['incus', 'exec', name, '--', 'sh', '-c', 'cat %s/.local/share/remote-disk/config.xml' % ru.HOME], check=False)
+    except Exception as e:  # выдачу не роняем, причину показываем
+        warn('ra-issue: список папок Диска контейнера «%s» не получен: %s' % (name, e))
+        return []
+    if r.returncode != 0:
+        warn('ra-issue: список папок Диска контейнера «%s» не получен (код %s): %s' % (name, r.returncode, (r.stderr or '').strip()[-200:]))
+        return []
+    xml = re.sub(r'<defaults>.*?</defaults>', '', r.stdout or '', flags=re.S)  # шаблон новых папок, не папки
+    ids = list(dict.fromkeys(i for i in re.findall(r'<folder\s[^>]*?\bid="([^"]*)"', xml) if i))
+    ok = [i for i in ids if re.fullmatch(r'[A-Za-z0-9._-]{1,100}', i) and i not in ('.', '..')]
+    if len(ok) != len(ids):
+        warn('ra-issue: часть ID папок Диска контейнера «%s» пропущена (недопустимые символы)' % name)
+    return ok[:256]
+
+
 SINGBOX = '/etc/sing-box/config.json'
 CHECK_BIN = '/usr/local/bin/remoteagents'
 ENTRY_KINDS = ('vless', 'ws')
@@ -227,6 +246,7 @@ def ensure_entries(system, master, name, port, revoke_old):
         require(e['inbound'] in tags, 'В sing-box нет входа «%s» (issue.entries): добавьте его в serverNetwork.inbounds и примените server-apply.' % e['inbound'])
     reg = pe.load(system)
     reg['inbounds'] = sorted({e['inbound'] for e in entries})
+    reg['host'] = str((master.get('server') or {}).get('address') or '').strip()  # назначение канала ПК: сузить правило до <host>:<порт>
     flows = {e['inbound']: e.get('flow') for e in entries if e.get('flow')}
     person = reg['people'].get(name)
     state = 'без изменений'
@@ -340,6 +360,8 @@ def issue_local(name, master_path, system, password='', pc=None, revoke_old=Fals
     address = (master.get('server') or {}).get('address', '')
     info = ru.show(system, name, address, True)
     generated = ensure_entries(system, master, name, info['port'], revoke_old)
+    if not (ucfg.get('disk') or {}).get('folders'):
+        ucfg = {**ucfg, 'disk': {**(ucfg.get('disk') or {}), 'folders': container_folders(system, name, ru)}}
     text = build_config(master, secrets, info, priv, pc, password, generated, ucfg)
     summary = 'ГОТОВО %s (ПК %s): контейнер %s:%s, %s; конфиг %d байт%s' % (
         name, pc, address, info['port'], 'создан' if created else 'повтор: тот же контейнер и аккаунт', len(text.encode()),

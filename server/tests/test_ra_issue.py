@@ -109,6 +109,47 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(json.loads(sb.decrypt(cfg['paths']['secrets']['happier-access-key-ann'], k)), HAPPIER)
         self.assertIn('PRIVATE KEY', sb.decrypt(cfg['server']['key'], k))
 
+    def test_container_folders_from_config_xml_error_and_explicit(self):
+        class R:
+            def __init__(s, code, out='', err=''):
+                s.returncode, s.stdout, s.stderr = code, out, err
+
+        class Sys:
+            def __init__(s, r):
+                s.r, s.calls = r, []
+
+            def run(s, args, **kw):
+                s.calls.append(args)
+                if isinstance(s.r, Exception):
+                    raise s.r
+                return s.r
+        ru = ri.module('ra_user')
+        xml = '<configuration><folder id="docs" label="d" path="/h"></folder><folder  path="/x" id="photo_1"/><folder id="bad id"/><defaults><folder id="" path="~"/></defaults></configuration>'
+        warns = []
+        self.assertEqual(ri.container_folders(Sys(R(0, xml)), 'ann', ru, warns.append), ['docs', 'photo_1'])
+        self.assertEqual(len(warns), 1)
+        warns.clear()
+        self.assertEqual(ri.container_folders(Sys(R(1, '', 'boom')), 'ann', ru, warns.append), [])
+        self.assertIn('boom', warns[0])
+        self.assertEqual(ri.container_folders(Sys(OSError('x')), 'ann', ru, warns.append), [])
+        self.assertEqual(len(warns), 2)
+
+    def test_issue_fills_empty_folders_but_keeps_explicit(self):
+        self.fake_ra_user()
+        orig = ri.container_folders
+        ri.container_folders = lambda system, name, ru, warn=None: ['f1', 'f2']
+        self.addCleanup(setattr, ri, 'container_folders', orig)
+        code, out, err = self.run_issue(['ann', '--password-file', str(self.write_pw())])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['disk']['folders'], ['f1', 'f2'])
+        uf = self.dir / 'users/user-ann.json'
+        u = json.loads(uf.read_text())
+        u['disk'] = {'folders': ['mine']}
+        uf.write_text(json.dumps(u))
+        code, out, err = self.run_issue(['ann', '--password-file', str(self.write_pw())])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['disk']['folders'], ['mine'])
+
     def write_pw(self):
         p = self.dir / 'pw'
         p.write_text('pw\n')
@@ -251,6 +292,13 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(users['admin'], 'A')
         rule = live['route']['rules'][0]
         self.assertEqual((rule['auth_user'], rule['override_address'], rule['override_port']), (['p-ann'], '127.0.0.1', 22001))
+        self.assertEqual((rule['ip_cidr'], rule['port']), (['203.0.113.5/32'], [22001]))
+        rr = live['route']['rules']
+        rej = [i for i, r in enumerate(rr) if r.get('action') == 'reject']
+        self.assertEqual(len(rej), 2)
+        self.assertTrue(rr[rej[0]]['ip_is_private'] and rr[rej[1]]['ip_cidr'] == ['203.0.113.5/32'])
+        self.assertLess(max(rej), len(rr) - 1)  # раньше общего ip_is_private
+        self.assertEqual(rr[rej[0]]['auth_user'], ['p-ann'])
         self.assertEqual(live['route']['rules'][-1], {'ip_is_private': True, 'outbound': 'direct-out'})
         self.assertEqual((cfg['paths']['wsEntries'][0]['name'], cfg['paths']['wsEntries'][0]['path']), ('sslip', '/p'))
         self.assertEqual(cfg['paths']['relays'][-1]['name'], 'direct')
@@ -275,6 +323,19 @@ class IssueTests(unittest.TestCase):
         out = json.loads(pe.render(text, {'inbounds': ['vless-in'], 'people': {'ann': {'uuid': 'U', 'port': 22001}}}))
         self.assertEqual(out['inbounds'][0]['users'], [{'name': 'p-ann', 'uuid': 'U'}])
         self.assertEqual(out['route']['rules'][0]['override_port'], 22001)
+
+    def test_people_rules_narrow_and_isolate(self):
+        pe = ri.module('people_entries')
+        reg = {'inbounds': ['vless-in'], 'host': 'srv.example.org', 'people': {'a': {'uuid': 'U', 'port': 22001}, 'b': {'uuid': 'V', 'port': 22002}}}
+        r = pe.rules(reg)
+        self.assertEqual([(x['auth_user'], x.get('domain'), x.get('port')) for x in r[:2]],
+                         [(['p-a'], ['srv.example.org'], [22001]), (['p-b'], ['srv.example.org'], [22002])])
+        self.assertEqual([x['action'] for x in r[2:]], ['reject', 'reject'])
+        self.assertEqual(r[2]['auth_user'], ['p-a', 'p-b'])
+        del reg['host']  # старый реестр: прежнее правило, без reject
+        old = pe.rules(reg)
+        self.assertEqual(len(old), 2)
+        self.assertNotIn('ip_cidr', old[0])
 
 
 if __name__ == '__main__':

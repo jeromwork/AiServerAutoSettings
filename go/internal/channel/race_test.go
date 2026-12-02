@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,9 +117,9 @@ func TestRaceOrderRelayOnEqualTerms(t *testing.T) {
 	}
 }
 
-// Все пути стартуют в первом батче (батч не меньше числа путей).
+// Первый батч гонки = K рукопожатий (шквала неаутентифицированных TCP нет).
 func TestRaceBatchCoversAllPaths(t *testing.T) {
-	if raceFirstBatch < 20 || raceMaxInflight < raceFirstBatch {
+	if raceFirstBatch != raceHandshakeK || raceMaxInflight < raceFirstBatch {
 		t.Fatalf("батч %d / inflight %d мал", raceFirstBatch, raceMaxInflight)
 	}
 }
@@ -173,9 +174,15 @@ func TestLiveRTTUpdatesMetric(t *testing.T) {
 type raceSB struct {
 	selectorSB
 	paddr map[string]string
+	calls int32 // число обращений к PathAddr (попытки dial)
 }
 
-func (s *raceSB) PathAddr(n string) string { s.mu.Lock(); defer s.mu.Unlock(); return s.paddr[n] }
+func (s *raceSB) PathAddr(n string) string {
+	atomic.AddInt32(&s.calls, 1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.paddr[n]
+}
 
 // hangListener принимает TCP и молчит (SSH-баннера нет); closed получает сигнал, когда клиент оборвал соединение.
 func hangListener(t *testing.T) (addr string, closed chan struct{}) {

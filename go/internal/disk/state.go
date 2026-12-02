@@ -78,7 +78,15 @@ func port(v any) int {
 
 // needJoin — нужна ли регистрация ПК на сервере: join.json в стадии identity/server, либо Диска ещё нет совсем.
 // Диск старой Программы (config.xml без join.json) не присваиваем.
-func needJoin(home string) bool {
+func needJoin(home string) bool { return needJoinSID(home, "") }
+
+// needJoinSID — как needJoin; при непустом sid Диск считается подключённым только если server.json записан для этого сервера.
+func needJoinSID(home, sid string) bool {
+	if sid != "" {
+		if s, _ := readJSON(filepath.Join(home, "server.json"))["sid"].(string); s != sid {
+			return true
+		}
+	}
 	if p := readJSON(filepath.Join(home, "join.json")); p != nil {
 		st, _ := p["stage"].(string)
 		return st == "identity" || st == "server"

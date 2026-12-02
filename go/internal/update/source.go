@@ -90,7 +90,7 @@ func (u *updater) getVia(ctx context.Context, src *source, address string, from 
 	// Дедлайн простоя (не общий таймаут): нет ни одного байта idle — запрос обрывается, большой файл на медленной сети идёт.
 	idle := orDur(u.o.IdleTimeout, 30*time.Second)
 	rctx, cancel := context.WithCancelCause(ctx)
-	timer := time.AfterFunc(idle, func() { cancel(errIdle) }) // timer-ok: дедлайн простоя запроса
+	timer := time.AfterFunc(idle, func() { cancel(errIdle) }) // timer-ok: A дедлайн простоя запроса
 	idleErr := func() error {
 		return fail("http", fmt.Sprintf("нет данных от %s в течение %.0f с", parsed.Host, idle.Seconds()))
 	}

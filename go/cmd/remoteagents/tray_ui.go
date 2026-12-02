@@ -47,6 +47,7 @@ type tray struct {
 	vpnMode     string       // режим VPN из ядра (off|auto|only); "" — неизвестен
 	connected   bool         // поток событий ядра подключён
 	lw          *api.LocalWeb
+	cfgErr      string // почему конфиг не читается ("" — читается или его нет)
 	notif       alertNotifier
 }
 
@@ -167,7 +168,8 @@ func (t *tray) loadHappier() {
 	if err == nil && cfg != nil {
 		lw = cfg.Happier.LocalWeb
 	}
-	t.update(func() { t.lw = lw })
+	msg := configProblem(err)
+	t.update(func() { t.lw, t.cfgErr = lw, msg })
 }
 
 // toggleVPN — галочка «VPN»: включён → выключить (всегда срабатывает), выключен → режим auto.
@@ -330,6 +332,8 @@ func (t *tray) event(kind string, data []byte) {
 				go t.openHappier(true) // после применения конфига — один раз открыть Happier (ядро решает, нужно ли)
 			}
 		}
+	case "config":
+		go t.loadHappier() // конфиг применён: «Открыть Happier» и «Диск» без перезапуска значка
 	case "disk":
 		var m struct{ State, Text, Why string }
 		if json.Unmarshal(data, &m) == nil {
@@ -376,7 +380,7 @@ func (t *tray) update(f func()) {
 	t.mu.Lock()
 	f()
 	paused, state, path, alerts := t.paused, t.state, t.path, t.alerts
-	v := buildMenuView(t.connected, happierConfigured(t.lw), t.disk, t.vpnMode)
+	v := buildMenuView(t.connected, happierConfigured(t.lw), t.disk, t.vpnMode, t.cfgErr)
 	t.mu.Unlock()
 	if t.pause == nil || t.vpnItem == nil {
 		return

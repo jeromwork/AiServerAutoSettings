@@ -181,6 +181,10 @@ def patch_singbox(config, egress):
         if rule.get('outbound') not in direct:
             rules.append(rule)
             continue
+        if str(rule.get('override_address', '')).startswith('127.') and 'override_port' in rule:
+            # Вход ПК (p-<имя>): ip_cidr/domain/port здесь СУЖАЮТ правило до <адрес сервера>:<порт контейнера>; снимать их нельзя.
+            rules.append(rule)
+            continue
         require(rule.get('type') != 'logical' and not rule.get('invert'), 'sing-box: логическое/инвертированное direct-правило требует ручной проверки.')
         require(not ('port' in rule and 'source_port' in rule), 'sing-box: правило с port и source_port вместе требует ручной проверки.')
         require(not [k for k in ('domain', 'domain_suffix', 'domain_keyword', 'domain_regex', 'geoip', 'geosite', 'rule_set') if k in rule],

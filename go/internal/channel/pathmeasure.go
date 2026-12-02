@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,30 +29,22 @@ func (c *chn) measurePaths(names []string) map[string]int {
 	if r == nil {
 		return nil
 	}
-	var mu sync.Mutex
 	out := map[string]int{}
-	var wg sync.WaitGroup
-	g := newHSGate(raceHandshakeK)
-	for i, n := range names {
-		wg.Add(1)
-		go func(i int, n string) {
-			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), measureTimeout)
-			defer cancel()
-			cl, _, err := c.dialPathG(ctx, r, n, g, i)
-			if err != nil {
-				return
+	g := c.measureGate()
+	for i, n := range names { // строго по одному пути: следующий не стартует, пока предыдущий не закончил
+		if atomic.LoadInt32(&c.racing) > 0 {
+			break // началась гонка: замер уступает
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), measureTimeout)
+		cl, _, err := c.dialPathG(ctx, r, n, g, i)
+		if err == nil {
+			if raceVerify(ctx, cl) == nil {
+				out[n] = max(int(time.Since(g.slotAt(i)).Milliseconds()), 1)
 			}
-			defer cl.Close()
-			if raceVerify(ctx, cl) != nil {
-				return
-			}
-			mu.Lock()
-			out[n] = max(int(time.Since(g.slotAt(i)).Milliseconds()), 1)
-			mu.Unlock()
-		}(i, n)
+			_ = cl.Close()
+		}
+		cancel()
 	}
-	wg.Wait()
 	return out
 }
 

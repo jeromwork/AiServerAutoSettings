@@ -26,6 +26,7 @@ import (
 type ServerInfo struct {
 	DeviceID string `json:"deviceId"`
 	SyncPort int    `json:"listen"`
+	SID      string `json:"sid,omitempty"`
 }
 
 // JoinEnv — окружение Join. SSH, Sleep и Generate подменяются в тестах.
@@ -37,6 +38,7 @@ type JoinEnv struct {
 	Log     api.Logger
 	Folders []Folder
 	Base    string
+	SID     string // идентификатор сервера конфига: пишется в server.json/join.json
 
 	DeviceName string                                           // по умолчанию имя хоста
 	Sleep      func(ctx context.Context, d time.Duration) error // по умолчанию таймер
@@ -56,9 +58,9 @@ func Join(ctx context.Context, env JoinEnv) (ServerInfo, error) {
 	if err != nil {
 		return ServerInfo{}, err
 	}
-	writeStage(env.Home, "identity", "")
+	writeStage(env.Home, "identity", "", env.SID)
 	if info, ok := loadServer(env.Home); ok {
-		writeStage(env.Home, "folders", info.DeviceID)
+		writeStage(env.Home, "folders", info.DeviceID, env.SID)
 		return info, nil
 	}
 	name := env.DeviceName
@@ -76,11 +78,12 @@ func Join(ctx context.Context, env JoinEnv) (ServerInfo, error) {
 		}
 		return ServerInfo{}, err
 	}
+	info.SID = env.SID
 	if err := saveServer(env.Home, info); err != nil {
 		return ServerInfo{}, err
 	}
-	writeStage(env.Home, "server", info.DeviceID)
-	writeStage(env.Home, "folders", info.DeviceID)
+	writeStage(env.Home, "server", info.DeviceID, env.SID)
+	writeStage(env.Home, "folders", info.DeviceID, env.SID)
 	return info, nil
 }
 
@@ -95,8 +98,8 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func writeStage(home, stage, serverID string) {
-	b, _ := json.Marshal(map[string]any{"stage": stage, "serverId": serverID, "time": time.Now().Unix()})
+func writeStage(home, stage, serverID, sid string) {
+	b, _ := json.Marshal(map[string]any{"stage": stage, "serverId": serverID, "sid": sid, "time": time.Now().Unix()})
 	_ = writeAtomic(filepath.Join(home, "join.json"), b)
 }
 

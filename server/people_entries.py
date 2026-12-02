@@ -5,6 +5,7 @@
 поэтому, что бы клиент ни запросил, он попадёт только к своему контейнеру. Модуль без побочных эффектов: чистые функции над
 JSON sing-box; запись и перезагрузку делает вызывающий (ra_issue; server-apply через base_network подмешивает тот же реестр)."""
 import copy
+import ipaddress
 import json
 
 REG = '/etc/remoteagents/people-entries.json'
@@ -37,10 +38,40 @@ def merge_users(inbounds, reg):
     return out
 
 
+def _is_ip(host):
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _dest(host):
+    """Условие «назначение = сам сервер» для правила маршрута: IP -> ip_cidr /32, имя -> domain."""
+    return {'ip_cidr': [host + ('/128' if ':' in host else '/32')]} if _is_ip(host) else {'domain': [host]}
+
+
 def rules(reg):
-    return [{'inbound': list(reg['inbounds']), 'auth_user': [PREFIX + n], 'action': 'route', 'outbound': 'direct-out',
-             'override_address': '127.0.0.1', 'override_port': p['port']}
-            for n, p in sorted(reg['people'].items()) if reg['inbounds']]
+    """Правила маршрута людей (идут в начале route.rules, раньше общего ip_is_private и final).
+    Есть reg['host'] (адрес сервера из server.address — ровно то, что канал ПК шлёт как назначение): к sshd контейнера уходит
+    только <host>:<порт контейнера>; затем reject для частных адресов и самого сервера (остальные порты, loopback, другие
+    контейнеры); всё прочее — в штатный выход (final). Без host (старый реестр) — прежнее правило «весь трафик в sshd»,
+    пока ra-issue не перевыдаст вход и не запишет host.
+    Только TCP: выход сервера — http-прокси, UDP/QUIC через него не идёт; такой UDP не маскируется, а падает в логе proxy-out."""
+    if not reg['inbounds']:
+        return []
+    host = str(reg.get('host') or '').strip()
+    people = sorted(reg['people'].items())
+    out = []
+    for n, p in people:
+        base = {'inbound': list(reg['inbounds']), 'auth_user': [PREFIX + n]}
+        route = {'action': 'route', 'outbound': 'direct-out', 'override_address': '127.0.0.1', 'override_port': p['port']}
+        out.append({**base, **(dict(_dest(host), port=[p['port']]) if host else {}), **route})
+    if host and people:
+        users = [PREFIX + n for n, _ in people]
+        out.append({'inbound': list(reg['inbounds']), 'auth_user': users, 'ip_is_private': True, 'action': 'reject'})
+        out.append({'inbound': list(reg['inbounds']), 'auth_user': users, **_dest(host), 'action': 'reject'})
+    return out
 
 
 def sync_config(data, reg):

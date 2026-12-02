@@ -144,6 +144,9 @@ func prune(p api.Paths, ptr Pointers, log api.Logger) {
 const SchemaVersion = 1
 
 // ErrNewerSchema: поколение записано более новой версией программы.
+// ErrKeyUnreadable: ключ поколения не расшифровывается (DPAPI/ключница другого пользователя ОС).
+var ErrKeyUnreadable = errors.New("config: key: cannot read key")
+
 var ErrNewerSchema = errors.New("config: newer-schema")
 
 type genMeta struct {
@@ -335,7 +338,7 @@ func loadGen(p api.Paths, gen string, log api.Logger) (*api.Config, error) {
 	}
 	key, err := readGenKey(dir)
 	if err != nil {
-		return nil, fmt.Errorf("config: key: cannot read key of %s", gen)
+		return nil, fmt.Errorf("%w of %s", ErrKeyUnreadable, gen)
 	}
 	defer clear(key)
 	c, err := OpenWithKey(data, key)
@@ -616,7 +619,7 @@ func setVPNField(p api.Paths, field string, val any, log api.Logger) (string, er
 	}
 	key, err := readGenKey(dir)
 	if err != nil {
-		return "", fmt.Errorf("config: key: cannot read key of %s", ptr.Current)
+		return "", fmt.Errorf("%w of %s", ErrKeyUnreadable, ptr.Current)
 	}
 	defer clear(key)
 	dec := json.NewDecoder(bytes.NewReader(data))

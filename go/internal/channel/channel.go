@@ -87,6 +87,9 @@ type chn struct {
 
 	measureFn   func(names []string) map[string]int // подмена замера в тестах
 	wantMeasure bool                                // следующая сессия на chan начинается с замера путей
+	mgate       *hsGate                             // общие ворота замера: один путь за раз на весь канал
+	racing      int32                               // >0: идёт гонка путей (замер не стартует)
+	measuring   int32                               // 1: замер идёт (повторные события схлопываются)
 	pendingPick string                              // путь, выбранный замером под живой сессией (для handover)
 
 	pinName string         // закреплённый ForcePath путь (действует, пока pinned)
@@ -728,11 +731,22 @@ func (c *chn) dial(ctx context.Context, addr string) (*ssh.Client, *activityConn
 	return c.dialG(ctx, addr, nil, 0)
 }
 
-// dialG — dial с воротами SSH-рукопожатий: TCP открывается сразу, а рукопожатие ждёт свободного слота (g=nil — без ворот).
+// dialG — dial с воротами: слот берётся ДО TCP (при N путях к одному sshd одновременно открыто не больше K
+// неаутентифицированных соединений), освобождается после рукопожатия или ошибки (g=nil — без ворот).
 func (c *chn) dialG(ctx context.Context, addr string, g *hsGate, idx int) (*ssh.Client, *activityConn, error) {
+	if g != nil {
+		rel, gerr := g.acquire(ctx, idx)
+		if gerr != nil {
+			return nil, nil, gerr
+		}
+		defer rel()
+	}
 	d := net.Dialer{Timeout: c.o.DialTimeout}
 	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
+		if g != nil {
+			g.unbegin() // до SSH не дошли: в «начатые рукопожатия» (признак server-busy) не входит
+		}
 		return nil, nil, &tcpError{err}
 	}
 	done := make(chan struct{})
@@ -756,12 +770,6 @@ func (c *chn) dialG(ctx context.Context, addr string, g *hsGate, idx int) (*ssh.
 		Timeout:           c.o.DialTimeout,
 	}
 	if g != nil {
-		rel, gerr := g.acquire(ctx, idx)
-		if gerr != nil {
-			_ = raw.Close()
-			return nil, nil, gerr
-		}
-		defer rel()
 		// timer-ok: A дедлайн одного рукопожатия под воротами — зависший путь не держит слот дольше
 		hold := time.AfterFunc(raceHandshakeCap, func() { _ = raw.Close() })
 		defer hold.Stop()
@@ -1414,4 +1422,30 @@ func (c *chn) resumeVerify(ctx context.Context) {
 	case c.ulEvent <- struct{}{}:
 	default:
 	}
+}
+
+// measureGate — одни ворота замера на chn (k=1): замер идёт строго по одному пути.
+func (c *chn) measureGate() *hsGate {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.mgate == nil {
+		c.mgate = newHSGate(1)
+	}
+	return c.mgate
+}
+
+// startMeasure — замер путей в фоне ПОСЛЕ подъёма канала, по событию (старт, net-changed, обрыв), один раз:
+// идёт гонка или сервер перегружен — не стартует (событие остаётся на следующий подъём); идущий замер схлопывает повтор.
+func (c *chn) startMeasure(names []string) {
+	if atomic.LoadInt32(&c.racing) > 0 || c.isBusy() {
+		c.setWantMeasure()
+		return
+	}
+	if !atomic.CompareAndSwapInt32(&c.measuring, 0, 1) {
+		return
+	}
+	go func() {
+		defer atomic.StoreInt32(&c.measuring, 0)
+		c.measureBG(names)
+	}()
 }
