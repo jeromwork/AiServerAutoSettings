@@ -24,7 +24,7 @@ for _ in $(seq 1 60); do $I exec "$B" -- getent hosts archive.ubuntu.com >/dev/n
 $I exec "$B" --env HV="$HV" --env CC="$CC" --env CX="$CX" -- bash -euxc '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends openssh-server openvpn python3 curl ca-certificates syncthing sudo git nodejs npm
+apt-get install -y --no-install-recommends openssh-server openvpn python3 curl ca-certificates syncthing sudo git nodejs npm libatomic1 tmux
 id user >/dev/null 2>&1 || useradd -m -s /bin/bash user
 passwd -l user; passwd -l root
 mkdir -p /home/user/.ssh && chmod 700 /home/user/.ssh && touch /home/user/.ssh/authorized_keys && chmod 600 /home/user/.ssh/authorized_keys
@@ -36,6 +36,10 @@ runuser -u user -- env HOME=/home/user bash -euc "curl -fsSL --proto =https http
 runuser -u user -- env HOME=/home/user bash -euc "curl -fsSL --proto =https https://claude.ai/install.sh | bash -s -- $CC"
 runuser -u user -- env HOME=/home/user bash -euc "curl -fsSL --proto =https https://antigravity.google/cli/install.sh | bash"
 npm install -g "@openai/codex@$CX"
+# провайдер-CLI, которые Happier человека запускает для выданных аккаунтов (выдача доустанавливает, только если их нет)
+runuser -u user -- env HOME=/home/user bash -euc "/home/user/.local/bin/happier install provider codex; /home/user/.local/bin/happier install provider agy"
+# Syncthing 2.1.7 для Диска — тот же архив и SHA256, что в disk/server-disk.sh (bootstrap не качает, если бинарник на месте)
+runuser -u user -- env HOME=/home/user bash -euc "d=/home/user/.local/share/remote-disk; mkdir -p \$d/bin; t=\$(mktemp); curl -fsSL --proto =https https://github.com/syncthing/syncthing/releases/download/v2.1.7/syncthing-linux-amd64-v2.1.7.tar.gz -o \$t; echo \"2edc416e7ed136b7c858ed5f3f02a3b8316589605e54c380228ceea7acbf0142  \$t\" | sha256sum -c -; tar -xzf \$t -C \$d/bin --strip-components=1 syncthing-linux-amd64-v2.1.7/syncthing; rm -f \$t; chmod 755 \$d/bin/syncthing; \$d/bin/syncthing --version | head -c 40"
 # syncthing как пользовательская служба (systemd --user)
 install -d -o user -g user /home/user/.config/systemd/user/default.target.wants
 ln -sf /usr/lib/systemd/user/syncthing.service /home/user/.config/systemd/user/default.target.wants/syncthing.service

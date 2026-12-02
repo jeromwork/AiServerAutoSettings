@@ -2,14 +2,17 @@
 """Снимает остаток квоты Gemini из `/usage` в agy (облачные методы для 3.8 Flash отдают неверные данные).
 
 Пишет ~/.cache/remoteagents/agy-usage.json; читает его happier_web_quotas.py.
-Запуск по cron раз в 10 минут: python3 agy_usage_scrape.py [--home DIR]. Токены не читает и не пишет: вход держит сам agy.
+Запуск по таймеру раз в 10 минут: python3 agy_usage_scrape.py [--home DIR] [--gemini-home DIR --out FILE]
+(--gemini-home — профиль agy, например выданный админский; --out — куда писать). Токены не читает и не пишет: вход держит сам agy.
 """
 import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -54,10 +57,20 @@ def capture():
     return tmux('capture-pane', '-t', SESSION, '-p', '-J').stdout
 
 
-def scrape():
+def scrape(gemini_home=None):
     tmux('kill-session', '-t', SESSION)
     agy = Path.home() / '.local/bin/agy'
-    tmux('new-session', '-d', '-s', SESSION, '-x', '170', '-y', '60', '-c', '/tmp', str(agy) if agy.is_file() else 'agy')
+    cmd = [str(agy) if agy.is_file() else 'agy']
+    temp = None
+    if gemini_home:
+        # профиль agy из Happier (токен Antigravity) подкладывается во временный HOME: свой вход и онбординг не нужны, токен не меняется
+        temp = tempfile.mkdtemp(prefix='agy-usage-')
+        app = Path(temp) / '.gemini/antigravity-cli'
+        (app / 'cache').mkdir(parents=True, mode=0o700)
+        shutil.copyfile(Path(gemini_home) / 'antigravity-cli/antigravity-oauth-token', app / 'antigravity-oauth-token')
+        (app / 'cache/onboarding.json').write_text('{"consumerOnboardingComplete": true, "onboardingComplete": true}')
+        cmd = ['env', 'HOME=' + temp, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1'] + cmd
+    tmux('new-session', '-d', '-s', SESSION, '-x', '170', '-y', '60', '-c', '/tmp', *cmd)
     try:
         screen = ''
         for _ in range(20):
@@ -81,19 +94,22 @@ def scrape():
         raise RuntimeError('экран /usage не распознан')
     finally:
         tmux('kill-session', '-t', SESSION)
+        if temp:
+            shutil.rmtree(temp, ignore_errors=True)
 
 
 def main():
     home = Path(sys.argv[sys.argv.index('--home') + 1]) if '--home' in sys.argv else Path.home()
-    out = home / '.cache/remoteagents/agy-usage.json'
+    arg = lambda name: sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+    out = Path(arg('--out')) if arg('--out') else home / '.cache/remoteagents/agy-usage.json'
     out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(out.parent / 'agy-usage.lock', 'w') as lock:
+    with open(out.parent / (out.stem + '.lock'), 'w') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return 0
         try:
-            data = dict(ok=True, fetchedAt=time.time(), groups=scrape())
+            data = dict(ok=True, fetchedAt=time.time(), groups=scrape(arg('--gemini-home')))
         except Exception as error:
             # Прежние проценты остаются, но помечаются устаревшими по fetchedAt.
             data = dict(json.loads(out.read_text()) if out.exists() else {}, ok=False, error=str(error)[:200])

@@ -79,16 +79,42 @@ def jwt_exp(auth_file):
         return None
 
 
-def codex_auth_files(system, master, admin_home):
+def admin_profiles(master_accounts, admin_home, servers, service):
+    """[(id, каталог профиля админа)] выданных кому-либо аккаунтов сервиса Happier (openai-codex / antigravity)."""
+    mod = module('agent_accounts')
+    return sorted({(a['id'], str(Path(admin_home) / '.happier/servers' / srv / 'daemon/connected-services/homes' / service / a['id']))
+                   for srv in servers for a in master_accounts if a.get('assignedTo') and mod.service_id(a) == service})
+
+
+def usage_file(admin_home, pid):
+    return str(Path(admin_home) / ('.cache/remoteagents/agy-usage-%s.json' % pid))
+
+
+def master_servers(master):
     servers = set()
     for u in master.get('host', {}).get('users', []):
         try:
             servers.add(load(u['file']).get('happier', {}).get('server', 'cloud') if u.get('file') else 'cloud')
         except (Error, OSError):
             servers.add('cloud')
-    mod = module('agent_accounts')
-    return sorted({str(Path(admin_home) / '.happier/servers' / srv / 'daemon/connected-services/homes/openai-codex' / a['id'] / 'codex/codex-home/auth.json')
-                   for srv in servers for a in master.get('agentAccounts', []) if a.get('assignedTo') and mod.service_id(a) == 'openai-codex'})
+    return servers or {'cloud'}
+
+
+def codex_auth_files(system, master, admin_home):
+    return [d + '/codex/codex-home/auth.json' for _, d in admin_profiles(master.get('agentAccounts', []), admin_home, master_servers(master), 'openai-codex')]
+
+
+def collect_agy_usage(system, master, admin_home):
+    """Один сбор процентов Gemini на хосте по админскому профилю (аккаунт общий) → agy-usage-<профиль>.json; людям раздаёт sync-accounts."""
+    import pwd
+    bad = 0
+    for pid, d in admin_profiles(master.get('agentAccounts', []), admin_home, master_servers(master), 'antigravity'):
+        owner = pwd.getpwuid(system.path(d).stat().st_uid)
+        res = system.run(['timeout', '110', 'runuser', '-u', owner.pw_name, '--', 'env', 'HOME=' + owner.pw_dir, 'PATH=' + owner.pw_dir + '/.local/bin:/usr/local/bin:/usr/bin:/bin',
+                          'python3', '-I', LIB + '/server/agy_usage_scrape.py', '--gemini-home', d + '/agy', '--out', usage_file(admin_home, pid)], check=False, change=True, timeout=120)
+        print('%s %s' % ('снято' if res.returncode == 0 else 'НЕ снято', pid), flush=True)
+        bad += res.returncode != 0
+    return 1 if bad else 0
 
 
 def refresh_codex_file(system, auth_file):
@@ -577,6 +603,7 @@ class Engine:
         if add:  # новый срок токена — служба обновления пересчитывает дедлайн
             self.s.run(['systemctl', 'reload', 'ra-codex-refresh.service'], check=False)
         self.sync_units()
+        self.usage_copy()
         table = {module('agent_accounts').key(a): a['label'] for a, _ in everything.values()}
         text = json.dumps(table, ensure_ascii=False, sort_keys=True) + '\n'
         cur = self.sh('cat ' + LABELS)
@@ -586,31 +613,57 @@ class Engine:
                         'выданные аккаунты: подключено/обновлено %d, снято %d' % (len(add) + len(add_mounts), len(drop) + len(old)) + waiting_text)
 
     def sync_units(self):
-        """Событие вместо таймера: при обновлении Codex-токена у админа (auth.json) systemd запускает `ra-user sync-accounts`."""
+        """События вместо таймеров: обновился токен Codex у админа или снят свежий остаток Gemini → systemd запускает `ra-user sync-accounts`.
+        Единственное, что идёт по таймеру, — снятие остатка Gemini (у провайдера нет события; как на 109), раз в 10 минут."""
         if not self.master_path:
             return False
-        files = sorted({str(self.admin_home / '.happier/servers' / self.server / 'daemon/connected-services/homes/openai-codex' / a['id'] / 'codex/codex-home/auth.json')
-                        for a, svc in self.desired_accounts().values() if svc == 'openai-codex'})
+        servers = [self.server]
+        codex = [d + '/codex/codex-home/auth.json' for _, d in admin_profiles(self.accounts, self.admin_home, servers, 'openai-codex')]
+        agy = admin_profiles(self.accounts, self.admin_home, servers, 'antigravity')
+        files = codex + [usage_file(self.admin_home, pid) for pid, _ in agy]
         if not files:
             return False
-        path = ('[Unit]\nDescription=RemoteAgents: свежий Codex-токен админа людям\n[Path]\n' + ''.join('PathChanged=%s\n' % f for f in files)
+        path = ('[Unit]\nDescription=RemoteAgents: свежий токен Codex и остаток Gemini админа людям\n[Path]\n' + ''.join('PathChanged=%s\n' % f for f in files)
                 + 'Unit=ra-accounts-sync.service\n[Install]\nWantedBy=multi-user.target\n')
         service = ('[Unit]\nDescription=RemoteAgents: выдача аккаунтов людям\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/ra-user sync-accounts --master '
                    + self.master_path + '\nTimeoutStartSec=10min\n')
-        refresh = ('[Unit]\nDescription=RemoteAgents: обновление токена Codex админа к сроку (по exp, без опроса)\nAfter=network-online.target\n'
-                   '[Service]\nType=simple\nExecStart=/usr/local/bin/ra-user codex-refresh --master ' + self.master_path
-                   + '\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n')
-        changed = False
-        for name, text in (('ra-accounts-sync.path', path), ('ra-accounts-sync.service', service)):
-            changed = bool(self.s.write('/etc/systemd/system/' + name, text, 0o644)) or changed
-        refresh_changed = bool(self.s.write('/etc/systemd/system/ra-codex-refresh.service', refresh, 0o644))
-        if changed or refresh_changed:
+        units = [('ra-accounts-sync.path', path), ('ra-accounts-sync.service', service)]
+        if codex:
+            units.append(('ra-codex-refresh.service', '[Unit]\nDescription=RemoteAgents: обновление токена Codex админа к сроку (по exp, без опроса)\nAfter=network-online.target\n'
+                          '[Service]\nType=simple\nExecStart=/usr/local/bin/ra-user codex-refresh --master ' + self.master_path
+                          + '\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n'))
+        if agy:
+            if self.s.run(['which', 'tmux'], check=False).returncode:
+                self.s.run(['apt-get', 'install', '-y', '--no-install-recommends', 'tmux'], check=True, change=True, timeout=300)
+            units += [('ra-agy-usage.service', '[Unit]\nDescription=RemoteAgents: остаток Gemini по профилю админа\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/ra-user agy-usage --master '
+                       + self.master_path + '\nTimeoutStartSec=5min\n'),
+                      ('ra-agy-usage.timer', '[Unit]\nDescription=RemoteAgents: остаток Gemini раз в 10 минут\n[Timer]\nOnBootSec=2m\nOnUnitInactiveSec=10m\n[Install]\nWantedBy=timers.target\n')]
+        changed = {name: bool(self.s.write('/etc/systemd/system/' + name, text, 0o644)) for name, text in units}
+        if any(changed.values()):
             self.s.run(['systemctl', 'daemon-reload'], check=True, change=True)
-        self.s.run(['systemctl', 'enable', '--now', 'ra-accounts-sync.path'], check=False, change=changed)
-        self.s.run(['systemctl', 'enable', '--now', 'ra-codex-refresh.service'], check=False, change=refresh_changed)
-        if refresh_changed:
+        for name in ('ra-accounts-sync.path', 'ra-codex-refresh.service', 'ra-agy-usage.timer'):
+            if name in changed:
+                self.s.run(['systemctl', 'enable', '--now', name], check=False, change=changed[name])
+        if changed.get('ra-codex-refresh.service'):
             self.s.run(['systemctl', 'restart', 'ra-codex-refresh.service'], check=False, change=True)
-        return changed or refresh_changed
+        return any(changed.values())
+
+    def usage_copy(self):
+        """Остаток Gemini: снимок хоста (ra-agy-usage) → ~/.cache/remoteagents/agy-usage.json человека; по нему полоски его веба."""
+        mine = sorted(a['id'] for a, svc in self.desired_accounts().values() if svc == 'antigravity')
+        if not mine:
+            return False
+        src = self.s.path(usage_file(self.admin_home, mine[0]))
+        try:
+            text = src.read_text()
+            json.loads(text)
+        except (OSError, ValueError):
+            return False
+        dest = HOME + '/.cache/remoteagents/agy-usage.json'
+        if self.sh('cat ' + dest).stdout == text:
+            return False
+        self.sh('umask 077; mkdir -p %s && cat > %s && chown -R user:user %s/.cache' % (dest.rsplit('/', 1)[0], dest, HOME), input=text, check=True, change=True)
+        return True
 
     def projects(self, apply):
         box = self.box()
@@ -783,6 +836,8 @@ def main(argv=None, system=None):
     cr.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
     cr.add_argument('--once', action='store_true')
     cr.add_argument('--force', action='store_true')
+    au = sub.add_parser('agy-usage', help='снять остаток Gemini по админскому профилю (запускает таймер ra-agy-usage)')
+    au.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
     sh = sub.add_parser('show')
     sh.add_argument('name')
     sh.add_argument('--json', action='store_true')
@@ -816,6 +871,10 @@ def main(argv=None, system=None):
             master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
             return master, app.Engine(master, secrets, system).worker()[2]
         return codex_refresh_loop(system, load_master, args.once, args.force)
+    if args.command == 'agy-usage':
+        require(args.master, 'Нужен --master <мастер-конфиг>.')
+        master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
+        return collect_agy_usage(system, master, app.Engine(master, secrets, system).worker()[2])
     if args.command == 'sync-accounts':
         require(args.master, 'Нужен --master <мастер-конфиг>.')
         master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
