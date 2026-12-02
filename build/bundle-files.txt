@@ -96,6 +96,10 @@ server/component_files.py
 server/happier-web.schema.json
 server/agent_accounts.py
 server/ra_user.py
+server/ra_user_lab.py
+server/ra_disk.py
+server/people_entries.py
+lab/server/ra_lab.py => server/ra_lab.py
 server/ra-user.sh
 server/ra_issue.py
 server/ra-issue.sh

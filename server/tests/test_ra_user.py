@@ -73,6 +73,8 @@ class FakeIncus:
                     self.mutations.append(['grant-copy'])
                 elif ' install provider ' in script:
                     self.mutations.append(['provider', script.rsplit(' ', 1)[1]])
+                elif script.startswith('runuser') and script.endswith('ra-lab --help >/dev/null'):
+                    self.mutations.append(['ralab-smoke', script])
                 elif script.startswith('rm -'):
                     self.mutations.append(['rm', script])
                     box['files'].pop(script.split()[-1], None)
@@ -452,6 +454,22 @@ class RaUserTests(unittest.TestCase):
         rows = self.run_user(self.generated())
         self.assertEqual(self.states(rows)['disk'], 'ready')
         self.assertEqual(len([m for m in self.fake.mutations[before:] if m[0] in ('disk', 'disk-dirs', 'write')]), 0)
+
+    def test_ralab_installed_in_container_and_idempotent(self):
+        rows = self.run_user(self.generated())
+        self.assertEqual(self.states(rows)['lab'], 'ready')
+        box = self.fake.boxes['eva']
+        self.assertIn('def cmd_session', box['files']['/home/user/.local/share/ra-lab/ra_lab.py'])
+        self.assertIn('ra_lab.py', box['files']['/home/user/.local/bin/ra-lab'])
+        self.assertEqual(len([m for m in self.fake.mutations if m[0] == 'ralab-smoke']), 1)
+        self.assertTrue(any('install -d' in str(m) and '.local/share' in str(m) for m in self.fake.mutations))
+        limits = box['files']['/etc/ssh/sshd_config.d/20-ra-limits.conf']
+        for want in ('ClientAliveInterval 15', 'ClientAliveCountMax 3', 'MaxStartups 30:50:100', 'LoginGraceTime 20'):
+            self.assertIn(want, limits)
+        before = len(self.fake.mutations)
+        rows = self.run_user(self.generated())
+        self.assertEqual(self.states(rows)['lab'], 'ready')
+        self.assertEqual([m for m in self.fake.mutations[before:] if 'ra-lab' in str(m) or '20-ra-limits' in str(m)], [])
 
     def test_disk_plan_changes_nothing_and_folders_validated(self):
         self.run_user(self.generated(), apply=False)

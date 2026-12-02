@@ -30,6 +30,9 @@ WEB_PORT = 47831
 WEB_FILES = ('happier_web.py', 'happier_web_common.py', 'happier_web_release.py', 'happier_web_quotas.py',
              'happier_web_verify.cjs', 'happier_web_settings.cjs', 'happier_web_addon.js')
 SSH_DEVICE = 'ra-ssh'
+# sshd контейнера: мёртвые сеансы ПК (канал) выгружаются за ~45 с, пробы путей с ПК не упираются в MaxStartups. Тот же файл в ra-base-build.sh.
+SSHD_LIMITS_FILE = '/etc/ssh/sshd_config.d/20-ra-limits.conf'
+SSHD_LIMITS = 'ClientAliveInterval 15\nClientAliveCountMax 3\nMaxStartups 30:50:100\nLoginGraceTime 20\n'
 IMAGE, PROFILE, DEV = 'ra-base', 'ra-user', 'ra-acc-'
 HOME = '/home/user'
 LAN_DIR = '/etc/ra-lan'
@@ -441,12 +444,17 @@ class Engine:
         have = [x.strip() for x in (cur.stdout if cur is not None and cur.returncode == 0 else '').splitlines()]
         missing = [k for k in keys if k not in have]
         sshd_ok = box is not None and self.sh('systemctl is-active --quiet ssh').returncode == 0
-        if proxy_ok and not missing and sshd_ok:
+        limits = self.sh('cat ' + SSHD_LIMITS_FILE) if box is not None else None
+        limits_ok = limits is not None and limits.returncode == 0 and limits.stdout == SSHD_LIMITS
+        if proxy_ok and not missing and sshd_ok and limits_ok:
             return self.row('ssh', 'ready', 'вход по ssh: порт %s, ключей добавлено 0' % port)
         if not apply or box is None:
             return self.row('ssh', 'change', 'будет включён вход по ssh в контейнер (порт хоста %s)' % (port or 'из диапазона'))
         if not sshd_ok:
             self.sh('systemctl enable --now ssh', check=True, change=True)
+        if not limits_ok:
+            self.push(SSHD_LIMITS_FILE, SSHD_LIMITS)
+            self.sh('systemctl reload ssh', change=True)
         if missing:
             text = '\n'.join([x for x in have if x] + missing) + '\n'
             self.sh('umask 077; mkdir -p %s/.ssh && cat > %s/.ssh/authorized_keys && chown -R user:user %s/.ssh' % (HOME, HOME, HOME), input=text, check=True, change=True)
@@ -750,6 +758,7 @@ class Engine:
             return self.rows
         self.part('happier', lambda: self.happier(apply))
         self.part('ssh', lambda: self.ssh(apply))
+        self.part('lab', lambda: module('ra_user_lab').part(self, apply))
         self.part('web', lambda: self.web(apply))
         self.part('accounts', lambda: self.accounts_part(apply))
         self.part('projects', lambda: self.projects(apply))

@@ -100,7 +100,10 @@ def start_shim(pc, st):
     """MCP-шим windows_* (mcp_shim.py рядом): только у победителя CLAIM; любая ошибка шима сессию не роняет."""
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import mcp_shim
+        try:
+            import mcp_shim
+        except ImportError:  # контейнер пользователя: шима windows_* нет (нет codex-remote), это норма
+            return None
         def ag(method, path, body=None, timeout=15):
             try:
                 return call(st, method, path, body, timeout=timeout)

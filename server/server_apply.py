@@ -31,7 +31,7 @@ MARKER = '---remoteagents-stdin---'
 HIDDEN = '<есть, скрыт>'
 OPTIONAL_PARTS = frozenset({'happierWeb'})
 SOURCE = Path(__file__).resolve().parent
-CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json', 'agent_accounts.py', 'ra_user.py', 'ra_disk.py', 'ra-user.sh', 'ra_issue.py', 'ra-issue.sh', 'people_entries.py', 'user_account.mjs', 'user-config.schema.json',
+CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json', 'agent_accounts.py', 'ra_user.py', 'ra_user_lab.py', 'ra_disk.py', 'ra-user.sh', 'ra_issue.py', 'ra-issue.sh', 'people_entries.py', 'user_account.mjs', 'user-config.schema.json',
                      'happier_web.py', 'happier_web_common.py', 'happier_web_release.py', 'happier_web_quotas.py', 'agy_usage_scrape.py', 'happier_web_verify.cjs', 'happier_web_settings.cjs', 'happier_web_addon.js')
 TG_GATEWAY_FILES = ('gateway.py', 'tg_gateway_keys.py', 'tg_gateway_setup.py', 'install.sh', 'README.md')
 
@@ -829,6 +829,8 @@ class Engine:
         files[target + 'config.paste.schema.json'] = (read(schema), 0o644)
         box = self.s.source / 'secretbox.py'  # шифрование конфига ПК (ra-issue): в репозитории — lab/ralab
         files[target + 'secretbox.py'] = (read(box if box.exists() else self.s.source.parent / 'lab/ralab/secretbox.py'), 0o644)
+        lab = self.s.source / 'ra_lab.py'  # серверная часть Лаборатории для контейнеров людей (ra_user_lab): в репозитории — lab/server
+        files[target + 'ra_lab.py'] = (read(lab if lab.exists() else self.s.source.parent / 'lab/server/ra_lab.py'), 0o644)
         for name in TG_GATEWAY_FILES:
             files[target + 'tg-gateway/' + name] = (read(self.s.source / 'tg-gateway' / name), 0o755 if name.endswith('.sh') else 0o644)
         for name, path in components.assets(self.s.source):
