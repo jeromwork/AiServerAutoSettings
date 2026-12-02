@@ -133,6 +133,17 @@ class EgressLockTests(unittest.TestCase):
         self.assertNotIn('docker0', text)
 
     # ---------- sing-box ----------
+    def test_singbox_pc_entry_loopback_override_is_kept(self):
+        live = copy.deepcopy(LIVE)
+        rule = {'inbound': ['vless-in'], 'auth_user': ['p-eva'], 'action': 'route', 'outbound': 'direct-out',
+                'override_address': '127.0.0.1', 'override_port': 22006}
+        live['route']['rules'].insert(1, dict(rule))
+        new, _ = lock.patch_singbox(live, egress())
+        self.assertIn(rule, new['route']['rules'])
+        live['route']['rules'][1]['override_address'] = '8.8.8.8'
+        with self.assertRaises(Exception):
+            lock.patch_singbox(live, egress())
+
     def test_singbox_patch(self):
         new, changes = lock.patch_singbox(LIVE, egress())
         rules = new['route']['rules']

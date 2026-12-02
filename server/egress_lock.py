@@ -187,6 +187,8 @@ def patch_singbox(config, egress):
                 'sing-box: direct-правило по домену/геобазе требует ручной проверки.')
         # Ограничивает назначение только: частные сети и source_port (ответы нашего sshd/каналов ПК).
         bounded = 'source_port' in rule or 'source_port_range' in rule or rule.get('ip_is_private') is True
+        # Вход ПК (p-<имя>, ra-issue): назначение жёстко подменено на loopback самого сервера (sshd контейнера) — наружу не ведёт.
+        bounded = bounded or str(rule.get('override_address', '')).startswith('127.')
         if 'port' in rule:
             ports = _values(rule, 'port')
             require(all(type(p) is int for p in ports), 'sing-box: неподдерживаемый формат port.')

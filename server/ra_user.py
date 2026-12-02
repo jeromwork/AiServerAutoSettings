@@ -58,6 +58,108 @@ SERVICE = ('[Unit]\nDescription=RemoteAgents Happier (user)\nAfter=network-onlin
            'ExecStart=' + HOME + '/.local/bin/happier daemon start-sync\nRestart=on-failure\nRestartSec=5\nUMask=0077\n'
            '[Install]\nWantedBy=multi-user.target\n')
 
+# Штатное обновление токена Codex: app-server (account/read, refreshToken) сам обращается к OpenAI и пишет auth.json профиля админа.
+CODEX_REFRESH = ('import json,subprocess\np=subprocess.Popen(["codex","app-server"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)\n'
+                 'def w(o):\n p.stdin.write(json.dumps(o)+"\\n");p.stdin.flush()\n'
+                 'w({"id":1,"method":"initialize","params":{"clientInfo":{"name":"ra-codex-refresh","version":"1"}}})\np.stdout.readline()\n'
+                 'w({"method":"initialized"})\nw({"id":2,"method":"account/read","params":{"refreshToken":True}})\n'
+                 'ok=False\nfor l in p.stdout:\n try:\n  o=json.loads(l)\n except ValueError:\n  continue\n'
+                 ' if o.get("id")==2:\n  ok="result" in o;break\np.kill()\nraise SystemExit(0 if ok else 1)\n')
+REFRESH_MARGIN = 86400  # обновлять за сутки до конца access-токена (токен живёт ~10 суток)
+REFRESH_RETRY = 900  # после неудачи (нет сети и т. п.) — одна повторная попытка через 15 минут
+
+
+def jwt_exp(auth_file):
+    """exp access-токена из auth.json Codex (секунды) или None."""
+    try:
+        token = json.loads(Path(auth_file).read_text())['tokens']['access_token']
+        body = token.split('.')[1]
+        return int(json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))['exp'])
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def admin_profiles(master_accounts, admin_home, servers, service):
+    """[(id, каталог профиля админа)] выданных кому-либо аккаунтов сервиса Happier (openai-codex / antigravity)."""
+    mod = module('agent_accounts')
+    return sorted({(a['id'], str(Path(admin_home) / '.happier/servers' / srv / 'daemon/connected-services/homes' / service / a['id']))
+                   for srv in servers for a in master_accounts if a.get('assignedTo') and mod.service_id(a) == service})
+
+
+def usage_file(admin_home, pid):
+    return str(Path(admin_home) / ('.cache/remoteagents/agy-usage-%s.json' % pid))
+
+
+def master_servers(master):
+    servers = set()
+    for u in master.get('host', {}).get('users', []):
+        try:
+            servers.add(load(u['file']).get('happier', {}).get('server', 'cloud') if u.get('file') else 'cloud')
+        except (Error, OSError):
+            servers.add('cloud')
+    return servers or {'cloud'}
+
+
+def codex_auth_files(system, master, admin_home):
+    return [d + '/codex/codex-home/auth.json' for _, d in admin_profiles(master.get('agentAccounts', []), admin_home, master_servers(master), 'openai-codex')]
+
+
+def collect_agy_usage(system, master, admin_home):
+    """Один сбор процентов Gemini на хосте по админскому профилю (аккаунт общий) → agy-usage-<профиль>.json; людям раздаёт sync-accounts."""
+    import pwd
+    bad = 0
+    for pid, d in admin_profiles(master.get('agentAccounts', []), admin_home, master_servers(master), 'antigravity'):
+        owner = pwd.getpwuid(system.path(d).stat().st_uid)
+        res = system.run(['timeout', '110', 'runuser', '-u', owner.pw_name, '--', 'env', 'HOME=' + owner.pw_dir, 'PATH=' + owner.pw_dir + '/.local/bin:/usr/local/bin:/usr/bin:/bin',
+                          'python3', '-I', LIB + '/server/agy_usage_scrape.py', '--gemini-home', d + '/agy', '--out', usage_file(admin_home, pid)], check=False, change=True, timeout=120)
+        print('%s %s' % ('снято' if res.returncode == 0 else 'НЕ снято', pid), flush=True)
+        bad += res.returncode != 0
+    return 1 if bad else 0
+
+
+def refresh_codex_file(system, auth_file):
+    """Обновить токен одного профиля от имени его владельца; True — exp вырос."""
+    import pwd
+    real = system.path(auth_file)
+    before = jwt_exp(real)
+    owner = pwd.getpwuid(real.stat().st_uid)
+    home_env = ['HOME=' + owner.pw_dir, 'CODEX_HOME=' + str(Path(auth_file).parent), 'PATH=/usr/local/bin:/usr/bin:/bin']
+    res = system.run(['timeout', '90', 'runuser', '-u', owner.pw_name, '--', 'env'] + home_env + ['python3', '-I', '-c', CODEX_REFRESH], check=False, change=True, timeout=100)
+    after = jwt_exp(real)
+    return res.returncode == 0 and after is not None and (before is None or after > before)
+
+
+def codex_refresh_loop(system, load_master, once=False, force=False):
+    """Служба: спит до (exp − запас) ближайшего токена, обновляет и снова считает срок. SIGHUP — пересчитать (новый аккаунт). Без опроса."""
+    import signal
+    import threading
+    import time
+    wake = threading.Event()
+    signal.signal(signal.SIGHUP, lambda *_: wake.set())
+    while True:
+        master, admin_home = load_master()
+        deadlines, bad = [], 0
+        for f in codex_auth_files(system, master, admin_home):
+            exp = jwt_exp(system.path(f))
+            if exp is None:
+                continue
+            if force or exp - REFRESH_MARGIN <= time.time():
+                ok = refresh_codex_file(system, f)
+                print('%s %s' % ('обновлён' if ok else 'НЕ обновлён', f.split('/openai-codex/')[1].split('/')[0]), flush=True)
+                bad += not ok
+                exp = jwt_exp(system.path(f)) if ok else None
+                deadlines.append(exp - REFRESH_MARGIN if exp else time.time() + REFRESH_RETRY)
+            else:
+                deadlines.append(exp - REFRESH_MARGIN)
+        if once:
+            return 1 if bad else 0
+        force = False
+        wake.clear()
+        if deadlines:
+            wake.wait(max(1, min(deadlines) - time.time()))
+        else:
+            wake.wait()  # аккаунтов нет — ждём SIGHUP от apply
+
 
 class Error(Exception):
     pass
@@ -498,7 +600,10 @@ class Engine:
             granted.pop(k, None)
         if add or drop:
             self.save_state(granted=granted)
+        if add:  # новый срок токена — служба обновления пересчитывает дедлайн
+            self.s.run(['systemctl', 'reload', 'ra-codex-refresh.service'], check=False)
         self.sync_units()
+        self.usage_copy()
         table = {module('agent_accounts').key(a): a['label'] for a, _ in everything.values()}
         text = json.dumps(table, ensure_ascii=False, sort_keys=True) + '\n'
         cur = self.sh('cat ' + LABELS)
@@ -508,24 +613,57 @@ class Engine:
                         'выданные аккаунты: подключено/обновлено %d, снято %d' % (len(add) + len(add_mounts), len(drop) + len(old)) + waiting_text)
 
     def sync_units(self):
-        """Событие вместо таймера: при обновлении Codex-токена у админа (auth.json) systemd запускает `ra-user sync-accounts`."""
+        """События вместо таймеров: обновился токен Codex у админа или снят свежий остаток Gemini → systemd запускает `ra-user sync-accounts`.
+        Единственное, что идёт по таймеру, — снятие остатка Gemini (у провайдера нет события; как на 109), раз в 10 минут."""
         if not self.master_path:
             return False
-        files = sorted({str(self.admin_home / '.happier/servers' / self.server / 'daemon/connected-services/homes/openai-codex' / a['id'] / 'codex/codex-home/auth.json')
-                        for a, svc in self.desired_accounts().values() if svc == 'openai-codex'})
+        servers = [self.server]
+        codex = [d + '/codex/codex-home/auth.json' for _, d in admin_profiles(self.accounts, self.admin_home, servers, 'openai-codex')]
+        agy = admin_profiles(self.accounts, self.admin_home, servers, 'antigravity')
+        files = codex + [usage_file(self.admin_home, pid) for pid, _ in agy]
         if not files:
             return False
-        path = ('[Unit]\nDescription=RemoteAgents: свежий Codex-токен админа людям\n[Path]\n' + ''.join('PathChanged=%s\n' % f for f in files)
+        path = ('[Unit]\nDescription=RemoteAgents: свежий токен Codex и остаток Gemini админа людям\n[Path]\n' + ''.join('PathChanged=%s\n' % f for f in files)
                 + 'Unit=ra-accounts-sync.service\n[Install]\nWantedBy=multi-user.target\n')
         service = ('[Unit]\nDescription=RemoteAgents: выдача аккаунтов людям\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/ra-user sync-accounts --master '
                    + self.master_path + '\nTimeoutStartSec=10min\n')
-        changed = False
-        for name, text in (('ra-accounts-sync.path', path), ('ra-accounts-sync.service', service)):
-            changed = bool(self.s.write('/etc/systemd/system/' + name, text, 0o644)) or changed
-        if changed:
+        units = [('ra-accounts-sync.path', path), ('ra-accounts-sync.service', service)]
+        if codex:
+            units.append(('ra-codex-refresh.service', '[Unit]\nDescription=RemoteAgents: обновление токена Codex админа к сроку (по exp, без опроса)\nAfter=network-online.target\n'
+                          '[Service]\nType=simple\nExecStart=/usr/local/bin/ra-user codex-refresh --master ' + self.master_path
+                          + '\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n'))
+        if agy:
+            if self.s.run(['which', 'tmux'], check=False).returncode:
+                self.s.run(['apt-get', 'install', '-y', '--no-install-recommends', 'tmux'], check=True, change=True, timeout=300)
+            units += [('ra-agy-usage.service', '[Unit]\nDescription=RemoteAgents: остаток Gemini по профилю админа\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/ra-user agy-usage --master '
+                       + self.master_path + '\nTimeoutStartSec=5min\n'),
+                      ('ra-agy-usage.timer', '[Unit]\nDescription=RemoteAgents: остаток Gemini раз в 10 минут\n[Timer]\nOnBootSec=2m\nOnUnitInactiveSec=10m\n[Install]\nWantedBy=timers.target\n')]
+        changed = {name: bool(self.s.write('/etc/systemd/system/' + name, text, 0o644)) for name, text in units}
+        if any(changed.values()):
             self.s.run(['systemctl', 'daemon-reload'], check=True, change=True)
-        self.s.run(['systemctl', 'enable', '--now', 'ra-accounts-sync.path'], check=False, change=changed)
-        return changed
+        for name in ('ra-accounts-sync.path', 'ra-codex-refresh.service', 'ra-agy-usage.timer'):
+            if name in changed:
+                self.s.run(['systemctl', 'enable', '--now', name], check=False, change=changed[name])
+        if changed.get('ra-codex-refresh.service'):
+            self.s.run(['systemctl', 'restart', 'ra-codex-refresh.service'], check=False, change=True)
+        return any(changed.values())
+
+    def usage_copy(self):
+        """Остаток Gemini: снимок хоста (ra-agy-usage) → ~/.cache/remoteagents/agy-usage.json человека; по нему полоски его веба."""
+        mine = sorted(a['id'] for a, svc in self.desired_accounts().values() if svc == 'antigravity')
+        if not mine:
+            return False
+        src = self.s.path(usage_file(self.admin_home, mine[0]))
+        try:
+            text = src.read_text()
+            json.loads(text)
+        except (OSError, ValueError):
+            return False
+        dest = HOME + '/.cache/remoteagents/agy-usage.json'
+        if self.sh('cat ' + dest).stdout == text:
+            return False
+        self.sh('umask 077; mkdir -p %s && cat > %s && chown -R user:user %s/.cache' % (dest.rsplit('/', 1)[0], dest, HOME), input=text, check=True, change=True)
+        return True
 
     def projects(self, apply):
         box = self.box()
@@ -694,6 +832,12 @@ def main(argv=None, system=None):
     sub.add_parser('list')
     sy = sub.add_parser('sync-accounts', help='обновить выданные аккаунты у всех людей из мастер-конфига (запускает systemd при обновлении токена админа)')
     sy.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
+    cr = sub.add_parser('codex-refresh', help='обновлять access-токен Codex админа к сроку (служба ra-codex-refresh); --once --force — принудительно один раз')
+    cr.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
+    cr.add_argument('--once', action='store_true')
+    cr.add_argument('--force', action='store_true')
+    au = sub.add_parser('agy-usage', help='снять остаток Gemini по админскому профилю (запускает таймер ra-agy-usage)')
+    au.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
     sh = sub.add_parser('show')
     sh.add_argument('name')
     sh.add_argument('--json', action='store_true')
@@ -720,8 +864,24 @@ def main(argv=None, system=None):
         alias = remove(system, args.name, args.confirm)
         print('удалён: %s; снимок сохранён как образ %s' % (args.name, alias))
         return 0
+    if args.command == 'codex-refresh':
+        require(args.master, 'Нужен --master <мастер-конфиг>.')
+
+        def load_master():
+            master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
+            return master, app.Engine(master, secrets, system).worker()[2]
+        return codex_refresh_loop(system, load_master, args.once, args.force)
+    if args.command == 'agy-usage':
+        require(args.master, 'Нужен --master <мастер-конфиг>.')
+        master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
+        return collect_agy_usage(system, master, app.Engine(master, secrets, system).worker()[2])
     if args.command == 'sync-accounts':
         require(args.master, 'Нужен --master <мастер-конфиг>.')
+        import fcntl
+        lockdir = system.path('/run/remoteagents-server-apply')
+        lockdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = (lockdir / 'apply.lock').open('a')
+        fcntl.flock(lock, fcntl.LOCK_EX)  # с apply и между собой: события (токен, остаток Gemini) могут прийти пачкой; одновременные выдачи затирают state
         master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
         home = app.Engine(master, secrets, system).worker()[2]
         bad = 0

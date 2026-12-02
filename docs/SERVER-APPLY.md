@@ -459,6 +459,13 @@ ra-user remove eva --confirm eva              # снимок -> образ ra-re
   затрагиваются). Метки — `~/.config/remoteagents/account-labels.json` в контейнере. Профиль, ещё не подключённый у админа,
   — строка `waiting`.
 - Профиль только для чтения: обновление токена делает Happier админа; в контейнере запись в профиль невозможна.
+- **Токены без админа (С7-хвост)**: служба `ra-codex-refresh` (ставит apply/ra-user) спит до `exp − 24 ч` access-токена Codex админа, затем штатно
+  обновляет его через `codex app-server` (`account/read` с `refreshToken`) и снова считает срок (SIGHUP — пересчёт при новой выдаче); путь-юнит
+  `ra-accounts-sync.path` раздаёт свежий токен людям. Принудительно: `ra-user codex-refresh --master <конфиг> --once --force`.
+- **Проценты Gemini людям**: один сбор на хосте (`ra-agy-usage.timer`, раз в 10 мин, как `remoteagents-agy-usage` на 109) по админскому профилю agy
+  (`agy_usage_scrape.py --gemini-home`, временный HOME) → `~/.cache/remoteagents/agy-usage-<профиль>.json`; тот же путь-юнит раздаёт снимок в
+  `~/.cache/remoteagents/agy-usage.json` контейнеров — по нему полоски веба человека. `sync-accounts` идёт под блокировкой apply.
+- Образ `ra-base` содержит libatomic1, tmux, провайдер-CLI Happier (codex, agy) и Syncthing 2.1.7 для Диска; выдача доустанавливает только недостающее.
 - На живом сервере `plan` безопасен; `add`/`apply` создают контейнер.
 
 
