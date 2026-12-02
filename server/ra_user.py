@@ -58,6 +58,82 @@ SERVICE = ('[Unit]\nDescription=RemoteAgents Happier (user)\nAfter=network-onlin
            'ExecStart=' + HOME + '/.local/bin/happier daemon start-sync\nRestart=on-failure\nRestartSec=5\nUMask=0077\n'
            '[Install]\nWantedBy=multi-user.target\n')
 
+# Штатное обновление токена Codex: app-server (account/read, refreshToken) сам обращается к OpenAI и пишет auth.json профиля админа.
+CODEX_REFRESH = ('import json,subprocess\np=subprocess.Popen(["codex","app-server"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)\n'
+                 'def w(o):\n p.stdin.write(json.dumps(o)+"\\n");p.stdin.flush()\n'
+                 'w({"id":1,"method":"initialize","params":{"clientInfo":{"name":"ra-codex-refresh","version":"1"}}})\np.stdout.readline()\n'
+                 'w({"method":"initialized"})\nw({"id":2,"method":"account/read","params":{"refreshToken":True}})\n'
+                 'ok=False\nfor l in p.stdout:\n try:\n  o=json.loads(l)\n except ValueError:\n  continue\n'
+                 ' if o.get("id")==2:\n  ok="result" in o;break\np.kill()\nraise SystemExit(0 if ok else 1)\n')
+REFRESH_MARGIN = 86400  # обновлять за сутки до конца access-токена (токен живёт ~10 суток)
+REFRESH_RETRY = 900  # после неудачи (нет сети и т. п.) — одна повторная попытка через 15 минут
+
+
+def jwt_exp(auth_file):
+    """exp access-токена из auth.json Codex (секунды) или None."""
+    try:
+        token = json.loads(Path(auth_file).read_text())['tokens']['access_token']
+        body = token.split('.')[1]
+        return int(json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))['exp'])
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def codex_auth_files(system, master, admin_home):
+    servers = set()
+    for u in master.get('host', {}).get('users', []):
+        try:
+            servers.add(load(u['file']).get('happier', {}).get('server', 'cloud') if u.get('file') else 'cloud')
+        except (Error, OSError):
+            servers.add('cloud')
+    mod = module('agent_accounts')
+    return sorted({str(Path(admin_home) / '.happier/servers' / srv / 'daemon/connected-services/homes/openai-codex' / a['id'] / 'codex/codex-home/auth.json')
+                   for srv in servers for a in master.get('agentAccounts', []) if a.get('assignedTo') and mod.service_id(a) == 'openai-codex'})
+
+
+def refresh_codex_file(system, auth_file):
+    """Обновить токен одного профиля от имени его владельца; True — exp вырос."""
+    import pwd
+    real = system.path(auth_file)
+    before = jwt_exp(real)
+    owner = pwd.getpwuid(real.stat().st_uid)
+    home_env = ['HOME=' + owner.pw_dir, 'CODEX_HOME=' + str(Path(auth_file).parent), 'PATH=/usr/local/bin:/usr/bin:/bin']
+    res = system.run(['timeout', '90', 'runuser', '-u', owner.pw_name, '--', 'env'] + home_env + ['python3', '-I', '-c', CODEX_REFRESH], check=False, change=True, timeout=100)
+    after = jwt_exp(real)
+    return res.returncode == 0 and after is not None and (before is None or after > before)
+
+
+def codex_refresh_loop(system, load_master, once=False, force=False):
+    """Служба: спит до (exp − запас) ближайшего токена, обновляет и снова считает срок. SIGHUP — пересчитать (новый аккаунт). Без опроса."""
+    import signal
+    import threading
+    import time
+    wake = threading.Event()
+    signal.signal(signal.SIGHUP, lambda *_: wake.set())
+    while True:
+        master, admin_home = load_master()
+        deadlines, bad = [], 0
+        for f in codex_auth_files(system, master, admin_home):
+            exp = jwt_exp(system.path(f))
+            if exp is None:
+                continue
+            if force or exp - REFRESH_MARGIN <= time.time():
+                ok = refresh_codex_file(system, f)
+                print('%s %s' % ('обновлён' if ok else 'НЕ обновлён', f.split('/openai-codex/')[1].split('/')[0]), flush=True)
+                bad += not ok
+                exp = jwt_exp(system.path(f)) if ok else None
+                deadlines.append(exp - REFRESH_MARGIN if exp else time.time() + REFRESH_RETRY)
+            else:
+                deadlines.append(exp - REFRESH_MARGIN)
+        if once:
+            return 1 if bad else 0
+        force = False
+        wake.clear()
+        if deadlines:
+            wake.wait(max(1, min(deadlines) - time.time()))
+        else:
+            wake.wait()  # аккаунтов нет — ждём SIGHUP от apply
+
 
 class Error(Exception):
     pass
@@ -498,6 +574,8 @@ class Engine:
             granted.pop(k, None)
         if add or drop:
             self.save_state(granted=granted)
+        if add:  # новый срок токена — служба обновления пересчитывает дедлайн
+            self.s.run(['systemctl', 'reload', 'ra-codex-refresh.service'], check=False)
         self.sync_units()
         table = {module('agent_accounts').key(a): a['label'] for a, _ in everything.values()}
         text = json.dumps(table, ensure_ascii=False, sort_keys=True) + '\n'
@@ -519,13 +597,20 @@ class Engine:
                 + 'Unit=ra-accounts-sync.service\n[Install]\nWantedBy=multi-user.target\n')
         service = ('[Unit]\nDescription=RemoteAgents: выдача аккаунтов людям\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/ra-user sync-accounts --master '
                    + self.master_path + '\nTimeoutStartSec=10min\n')
+        refresh = ('[Unit]\nDescription=RemoteAgents: обновление токена Codex админа к сроку (по exp, без опроса)\nAfter=network-online.target\n'
+                   '[Service]\nType=simple\nExecStart=/usr/local/bin/ra-user codex-refresh --master ' + self.master_path
+                   + '\nExecReload=/bin/kill -HUP $MAINPID\nRestart=on-failure\nRestartSec=30\n[Install]\nWantedBy=multi-user.target\n')
         changed = False
         for name, text in (('ra-accounts-sync.path', path), ('ra-accounts-sync.service', service)):
             changed = bool(self.s.write('/etc/systemd/system/' + name, text, 0o644)) or changed
-        if changed:
+        refresh_changed = bool(self.s.write('/etc/systemd/system/ra-codex-refresh.service', refresh, 0o644))
+        if changed or refresh_changed:
             self.s.run(['systemctl', 'daemon-reload'], check=True, change=True)
         self.s.run(['systemctl', 'enable', '--now', 'ra-accounts-sync.path'], check=False, change=changed)
-        return changed
+        self.s.run(['systemctl', 'enable', '--now', 'ra-codex-refresh.service'], check=False, change=refresh_changed)
+        if refresh_changed:
+            self.s.run(['systemctl', 'restart', 'ra-codex-refresh.service'], check=False, change=True)
+        return changed or refresh_changed
 
     def projects(self, apply):
         box = self.box()
@@ -694,6 +779,10 @@ def main(argv=None, system=None):
     sub.add_parser('list')
     sy = sub.add_parser('sync-accounts', help='обновить выданные аккаунты у всех людей из мастер-конфига (запускает systemd при обновлении токена админа)')
     sy.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
+    cr = sub.add_parser('codex-refresh', help='обновлять access-токен Codex админа к сроку (служба ra-codex-refresh); --once --force — принудительно один раз')
+    cr.add_argument('--master', default=os.environ.get('RA_MASTER_CONFIG', ''))
+    cr.add_argument('--once', action='store_true')
+    cr.add_argument('--force', action='store_true')
     sh = sub.add_parser('show')
     sh.add_argument('name')
     sh.add_argument('--json', action='store_true')
@@ -720,6 +809,13 @@ def main(argv=None, system=None):
         alias = remove(system, args.name, args.confirm)
         print('удалён: %s; снимок сохранён как образ %s' % (args.name, alias))
         return 0
+    if args.command == 'codex-refresh':
+        require(args.master, 'Нужен --master <мастер-конфиг>.')
+
+        def load_master():
+            master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
+            return master, app.Engine(master, secrets, system).worker()[2]
+        return codex_refresh_loop(system, load_master, args.once, args.force)
     if args.command == 'sync-accounts':
         require(args.master, 'Нужен --master <мастер-конфиг>.')
         master, secrets = app.read_input(args.master, sys.stdin, False, diagnostic=system)
