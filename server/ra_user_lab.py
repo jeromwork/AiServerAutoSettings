@@ -25,8 +25,8 @@ def put(eng, dest, text, mode):
     cur = eng.sh('cat ' + dest)
     if cur.returncode == 0 and cur.stdout == text:
         return False
-    eng.sh('install -d -o user -g user -m 755 %s/.local %s %s/.local/bin && cat > %s && chown user:user %s && chmod %s %s'
-           % (HOME, dest.rsplit('/', 1)[0], HOME, dest, dest, mode, dest), input=text, check=True, change=True)
+    eng.sh('install -d -o user -g user -m 755 %s/.local %s/.local/share %s/.local/bin %s && cat > %s && chown user:user %s && chmod %s %s'
+           % (HOME, HOME, HOME, dest.rsplit('/', 1)[0], dest, dest, mode, dest), input=text, check=True, change=True)
     return True
 
 

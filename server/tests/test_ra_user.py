@@ -462,6 +462,7 @@ class RaUserTests(unittest.TestCase):
         self.assertIn('def cmd_session', box['files']['/home/user/.local/share/ra-lab/ra_lab.py'])
         self.assertIn('ra_lab.py', box['files']['/home/user/.local/bin/ra-lab'])
         self.assertEqual(len([m for m in self.fake.mutations if m[0] == 'ralab-smoke']), 1)
+        self.assertTrue(any('install -d' in str(m) and '.local/share' in str(m) for m in self.fake.mutations))
         limits = box['files']['/etc/ssh/sshd_config.d/20-ra-limits.conf']
         for want in ('ClientAliveInterval 15', 'ClientAliveCountMax 3', 'MaxStartups 30:50:100', 'LoginGraceTime 20'):
             self.assertIn(want, limits)

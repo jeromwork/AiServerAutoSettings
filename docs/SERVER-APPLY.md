@@ -497,4 +497,5 @@ ra-issue <сервер> <имя> ...      # сервер из реестра: ss
   Реестр `/etc/remoteagents/people-entries.json`; server-apply подмешивает его во входы, повторный apply пользователей не стирает.
   `kind: vless` -> `paths.channel` (vless-direct), `kind: ws` -> `paths.wsEntries`; `direct` остаётся последним запасным.
   `--revoke-old` заменяет UUID (старые конфиги теряют пути). Повтор — «входы сервера: без изменений». После `ra-user remove` — `ra-issue <имя> --forget` убирает его UUID из входов.
+- ra-lab ставится в контейнер человека (`ra_user_lab`): `~/.local/bin/ra-lab`, `~/.local/share/ra-lab/ra_lab.py` (из бандла `server/ra_lab.py` или репозитория `lab/server/`); sshd-лимиты — `/etc/ssh/sshd_config.d/20-ra-limits.conf`.
 - Готовность Happier-веба в контейнере — событие systemd (`ExecStartPost` ждёт health), повторов `ra-user add` нет.
