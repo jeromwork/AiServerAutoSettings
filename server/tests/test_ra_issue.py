@@ -124,7 +124,7 @@ class IssueTests(unittest.TestCase):
                     raise s.r
                 return s.r
         ru = ri.module('ra_user')
-        xml = '<configuration><folder id="docs" label="d" path="/h"></folder><folder  path="/x" id="photo_1"/><folder id="bad id"/></configuration>'
+        xml = '<configuration><folder id="docs" label="d" path="/h"></folder><folder  path="/x" id="photo_1"/><folder id="bad id"/><defaults><folder id="" path="~"/></defaults></configuration>'
         warns = []
         self.assertEqual(ri.container_folders(Sys(R(0, xml)), 'ann', ru, warns.append), ['docs', 'photo_1'])
         self.assertEqual(len(warns), 1)

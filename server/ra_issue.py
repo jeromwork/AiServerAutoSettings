@@ -170,7 +170,8 @@ def container_folders(system, name, ru, warn=None):
     if r.returncode != 0:
         warn('ra-issue: список папок Диска контейнера «%s» не получен (код %s): %s' % (name, r.returncode, (r.stderr or '').strip()[-200:]))
         return []
-    ids = list(dict.fromkeys(re.findall(r'<folder\s[^>]*?\bid="([^"]*)"', r.stdout or '')))
+    xml = re.sub(r'<defaults>.*?</defaults>', '', r.stdout or '', flags=re.S)  # шаблон новых папок, не папки
+    ids = list(dict.fromkeys(i for i in re.findall(r'<folder\s[^>]*?\bid="([^"]*)"', xml) if i))
     ok = [i for i in ids if re.fullmatch(r'[A-Za-z0-9._-]{1,100}', i) and i not in ('.', '..')]
     if len(ok) != len(ids):
         warn('ra-issue: часть ID папок Диска контейнера «%s» пропущена (недопустимые символы)' % name)
