@@ -280,7 +280,7 @@ func (e *Engine) eval(ctx context.Context) {
 		return
 	}
 	home := e.home()
-	if needJoin(home) {
+	if needJoinSID(home, e.d.Cfg.SID) {
 		e.evalJoin(ctx, home)
 		return
 	}
@@ -355,7 +355,7 @@ func (e *Engine) evalJoin(ctx context.Context, home string) {
 	e.joining = true
 	jctx, cancel := context.WithCancel(ctx)
 	e.joinCancel = cancel
-	env := JoinEnv{Home: home, Bin: e.d.Bin, BinArgs: e.d.BinArgs, SSH: e.ssh, Log: e.log, Folders: e.d.Cfg.Folders, Base: e.d.Cfg.Base}
+	env := JoinEnv{Home: home, Bin: e.d.Bin, BinArgs: e.d.BinArgs, SSH: e.ssh, Log: e.log, Folders: e.d.Cfg.Folders, Base: e.d.Cfg.Base, SID: e.d.Cfg.SID}
 	go func() {
 		info, err := Join(jctx, env)
 		select {
@@ -481,7 +481,7 @@ func (e *Engine) startFinish(ctx context.Context, home string) {
 	e.finishing.Store(true)
 	fctx, cancel := context.WithCancel(ctx)
 	e.finishCancel = cancel
-	env := FoldersEnv{Home: home, ServerID: info.DeviceID, SyncPort: e.syncPort(), Folders: e.d.Cfg.Folders, Base: e.d.Cfg.Base, Log: e.log}
+	env := FoldersEnv{Home: home, ServerID: info.DeviceID, SyncPort: e.syncPort(), Folders: e.d.Cfg.Folders, Base: e.d.Cfg.Base, SID: e.d.Cfg.SID, Log: e.log}
 	go func() {
 		defer cancel()
 		defer func() { e.finishing.Store(false) }()

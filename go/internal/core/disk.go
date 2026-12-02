@@ -37,6 +37,13 @@ func (c *core) startDisk(ctx context.Context) {
 		c.log.Error("core: disk-config", "err", err.Error())
 		return
 	}
+	// Состояние Диска по серверу: чужой Диск (другой sid) не трогаем, этот живёт в servers/<sid> и в папке base-<имя>.
+	dcfg = disk.Resolve(dcfg, c.p.Home, api.ServerIDOf(c.cfg), c.cfg.Name, c.cfg.Paths.Channel)
+	if dcfg.SID != "" && dcfg.Base != "" {
+		if err := disk.ClaimFolder(disk.BaseDir(dcfg.Base), dcfg.SID); err != nil {
+			c.log.Warn("core: disk-folder", "err", err.Error())
+		}
+	}
 	go func() {
 		bin, err := singbox.InstallSyncthing(ctx, c.p, c.log, c.clean)
 		if err != nil {

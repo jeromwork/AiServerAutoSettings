@@ -25,7 +25,8 @@ type FoldersEnv struct {
 	Home     string
 	Client   *Client
 	ServerID string
-	SyncPort int // локальный порт проброса; 0 — адрес сервера не менять
+	SID      string // идентификатор сервера конфига (api.ServerID); пишется в join.json
+	SyncPort int    // локальный порт проброса; 0 — адрес сервера не менять
 	Folders  []Folder
 	Base     string // каталог по умолчанию; пусто → ~/Disk
 	Log      api.Logger
@@ -309,7 +310,7 @@ func Finish(ctx context.Context, env FoldersEnv) (FoldersResult, error) {
 	if len(res.Waiting) > 0 {
 		stage = "folders"
 	}
-	b, _ := json.Marshal(map[string]any{"stage": stage, "serverId": env.ServerID,
+	b, _ := json.Marshal(map[string]any{"stage": stage, "serverId": env.ServerID, "sid": env.SID,
 		"accepted": res.Accepted, "waiting": res.Waiting, "time": time.Now().Unix()})
 	if err := writeAtomic(filepath.Join(env.Home, "join.json"), b); err != nil {
 		return res, errors.New("не удалось сохранить данные Диска")

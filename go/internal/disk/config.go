@@ -22,8 +22,9 @@ type Config struct {
 	Home     string
 	Base     string
 	Folders  []Folder
-	Enabled  *bool // nil — не задано (по умолчанию включено)
-	SyncPort int   // 0 — не задан
+	Enabled  *bool  // nil — не задано (по умолчанию включено)
+	SyncPort int    // 0 — не задан
+	SID      string // идентификатор сервера конфига (api.ServerID), задаёт Resolve; пусто — состояние не делится по серверу
 }
 
 // On сообщает, включено ли автоподключение (по умолчанию да).
