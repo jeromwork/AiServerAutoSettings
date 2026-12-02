@@ -475,7 +475,12 @@ func RenderVPN(rc api.RenderContext) ([]byte, error) {
 			dnsRules = []m{{"action": "reject"}} // reject отвечает REFUSED сразу
 		case !lock && rc.DNSDirect:
 			// Без галочки, выход не подтверждён: запасной resolver напрямую (мимо vpn-out), имена не ждут мёртвые мосты.
-			servers = append(servers, m{"type": "udp", "tag": "fallback", "server": "1.1.1.1", "detour": "vpn-direct"})
+			// detour на пустой direct sing-box отвергает (FATAL при старте): без detour транспорт и так прямой; с привязкой к интерфейсу — через vpn-direct.
+			fb := m{"type": "udp", "tag": "fallback", "server": "1.1.1.1"}
+			if rc.ForeignVPN && rc.DefaultIface != "" {
+				fb["detour"] = "vpn-direct"
+			}
+			servers = append(servers, fb)
 			final = "fallback"
 		}
 		dns := m{"servers": servers, "final": final}
