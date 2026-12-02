@@ -1,7 +1,10 @@
 package main
 
 import (
+	"errors"
+
 	"remoteagents/internal/api"
+	"remoteagents/internal/config"
 	"remoteagents/internal/core"
 )
 
@@ -18,6 +21,21 @@ func clickTarget(lw *api.LocalWeb, page string) (happier bool, target string) {
 	return false, page
 }
 
+// configProblem — подсказка для пунктов меню, когда конфиг есть, но не читается. "" — проблемы нет (в том числе «конфига ещё нет»).
+func configProblem(err error) string {
+	switch {
+	case err == nil, errors.Is(err, config.ErrNoConfig), errors.Is(err, config.ErrPending):
+		return ""
+	case errors.Is(err, config.ErrKeyUnreadable):
+		return "Конфиг применён другим пользователем Windows"
+	}
+	m := err.Error()
+	if r := []rune(m); len(r) > 120 {
+		m = string(r[:120]) + "…"
+	}
+	return "Конфиг не читается: " + m
+}
+
 // menuItemView — вид пункта меню: доступен ли, а если нет — почему (подсказка).
 type menuItemView struct {
 	Enabled bool
@@ -31,7 +49,7 @@ type menuView struct {
 
 // buildMenuView решает, какие пункты доступны. coreUp — ядро отвечает; happier — Happier есть в конфиге;
 // diskState — состояние Диска ("" — Диск не настроен); vpnMode — режим VPN из ядра ("" — неизвестен).
-func buildMenuView(coreUp, happier bool, diskState, vpnMode string) menuView {
+func buildMenuView(coreUp, happier bool, diskState, vpnMode, cfgErr string) menuView {
 	v := menuView{
 		Happier: menuItemView{true, "Открыть Happier в браузере"},
 		Page:    menuItemView{coreUp, "Открыть страницу состояния и настроек"},
@@ -42,6 +60,9 @@ func buildMenuView(coreUp, happier bool, diskState, vpnMode string) menuView {
 	}
 	if !happier {
 		v.Happier = menuItemView{false, "Happier не настроен в конфиге"}
+		if cfgErr != "" {
+			v.Happier.Tip = cfgErr
+		}
 	}
 	if !coreUp {
 		why := "Недоступно: программа ещё запускается"
@@ -55,6 +76,9 @@ func buildMenuView(coreUp, happier bool, diskState, vpnMode string) menuView {
 	}
 	if diskState == "" {
 		v.Disk = menuItemView{false, "Диск не настроен"}
+		if cfgErr != "" {
+			v.Disk.Tip = cfgErr
+		}
 	}
 	if vpnMode == "" {
 		v.VPN = menuItemView{false, "VPN не настроен"}
