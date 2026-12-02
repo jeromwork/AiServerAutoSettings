@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -20,7 +21,7 @@ import (
 var (
 	raceStagger     = 250 * time.Millisecond
 	raceMaxInflight = 32
-	raceFirstBatch  = 32 // первые кандидаты стартуют одновременно (без сдвига), остальные — по сдвигу
+	raceFirstBatch  = raceHandshakeK // первые кандидаты стартуют сразу, остальные — по отказу или по сдвигу
 	refusedRetries  = 4
 
 	raceHandshakeK   = 3               // одновременных SSH-рукопожатий в гонке (TCP/транспорт — параллельно у всех)
@@ -107,6 +108,8 @@ func (g *hsGate) release() {
 
 // slotAt — момент получения слота путём idx.
 func (g *hsGate) slotAt(idx int) time.Time { g.mu.Lock(); defer g.mu.Unlock(); return g.at[idx] }
+
+func (g *hsGate) unbegin() { g.mu.Lock(); g.begun--; g.mu.Unlock() }
 
 func (g *hsGate) noteDrop() { g.mu.Lock(); g.drops++; g.mu.Unlock() }
 
@@ -305,12 +308,11 @@ func (c *chn) raceConnect(ctx context.Context, r pathRacer, names []string, firs
 	if c.isBusy() && len(order) > 2 {
 		order = order[:2] // сервер перегружен: следующий круг — только лучшие 2 пути по рангу, по одному рукопожатию
 	}
-	if !handover && c.takeWantMeasure(first) {
-		go c.measureBG(names) // замер только подсказка порядка на следующий раз: подключение его не ждёт
-	}
 	c.log.Info("race-start", "msg", "гонка путей: старт "+strings.Join(order, ", ")+map[bool]string{true: " (чужой VPN: прямые первыми)", false: ""}[foreign])
 	t0 := time.Now()
+	atomic.AddInt32(&c.racing, 1)
 	cl, ac, win, err := c.race(ctx, r, order)
+	atomic.AddInt32(&c.racing, -1)
 	if err != nil {
 		var be *serverBusyError
 		c.setBusy(errors.As(err, &be))
@@ -332,6 +334,9 @@ func (c *chn) raceConnect(ctx context.Context, r pathRacer, names []string, firs
 		return nil, win, err
 	}
 	c.clearBadPath(win) // успешное подключение по пути снимает метку
+	if !handover && c.takeWantMeasure(first) {
+		c.startMeasure(names) // замер — подсказка порядка на следующий раз: только после подъёма, по одному пути
+	}
 	return k, win, nil
 }
 
@@ -498,7 +503,7 @@ func (c *chn) dialPathG(ctx context.Context, r pathRacer, name string, g *hsGate
 		}
 		lastErr = err
 		var te *tcpError
-		if !errors.As(err, &te) || attempt >= refusedRetries || ctx.Err() != nil {
+		if !errors.As(err, &te) || c.isBusy() || attempt >= refusedRetries || ctx.Err() != nil { // сервер busy — одна попытка
 			return nil, nil, lastErr
 		}
 		// Событие, не таймер: Ready закрыт и канал тот же, что до попытки, — отказ настоящий (путь не удался);
