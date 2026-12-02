@@ -280,6 +280,10 @@ func (s *box) notify(why string) {
 		go s.o.OnReady(why)
 	}
 }
+
+// ErrVPNRolledBack — новый конфиг VPN не запустился, снова работает прежний (процесс жив).
+var ErrVPNRolledBack = errors.New("singbox: новый конфиг VPN не запустился, возвращён прежний")
+
 func (s *box) Apply(ctx context.Context, e api.Effective) error {
 	ctx, deadline := context.WithTimeout(ctx, 30*time.Second)
 	defer deadline()
@@ -435,6 +439,14 @@ func (s *box) apply(ctx context.Context, e api.Effective) error {
 	if err = s.launch(ctx, e); err != nil {
 		_ = s.remove(target)
 		s.config = old
+		if e.VPN && s.isVPN() && old != "" {
+			// Новый конфиг VPN не запустился: вернуть прежний рабочий, а не оставлять VPN мёртвым.
+			s.config = old
+			if restore := s.launch(ctx, e); restore == nil {
+				return fmt.Errorf("%w: %v", ErrVPNRolledBack, err)
+			}
+			s.config = ""
+		}
 		if e.VPN || e.LAN {
 			return s.apply(ctx, api.Effective{})
 		}

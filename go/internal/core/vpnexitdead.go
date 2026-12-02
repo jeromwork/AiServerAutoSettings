@@ -121,5 +121,6 @@ func (g *tunGuard) setDNSDirectLocked(ctx context.Context, on bool) {
 	g.event("vpn.dns-fallback", "on", on)
 	if err := g.restartVPN(ctx); err != nil {
 		g.c.log.Error("vpn.dns-fallback-restart-failed", "err", err.Error())
+		g.failOpenLocked(ctx, "VPN не запускается: "+sanitize(err.Error())) // интернет ПК не должен оставаться отрезанным
 	}
 }

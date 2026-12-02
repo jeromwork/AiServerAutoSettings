@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -95,7 +96,13 @@ func (g *tunGuard) restartVPN(ctx context.Context) error {
 	defer g.c.underlay()
 	actx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	return vsb.Apply(actx, api.Effective{VPN: true})
+	err := vsb.Apply(actx, api.Effective{VPN: true})
+	if errors.Is(err, singbox.ErrVPNRolledBack) {
+		// Новый конфиг не запустился, прежний снова работает: VPN жив, причина — в журнал.
+		g.c.log.Error("vpn.restart-rolled-back", "err", err.Error())
+		return nil
+	}
+	return err
 }
 
 // resetSplit — чужих маршрутов нет, нарезка не нужна: вернуть 0/1 (перезапуск — отдельно, если VPN уже поднят). Под mu.
