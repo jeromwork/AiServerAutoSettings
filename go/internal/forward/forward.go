@@ -69,6 +69,8 @@ type Forwarder struct {
 
 	listeners map[string]*listenerEntry
 	exposed   map[string]api.Exposed
+	sid       string // идентификатор сервера, чей файл exposed.<sid>.json сейчас в f.exposed
+	boundSid  string // sid, с которым подняты текущие expose:* слушатели (под f.mu)
 	nets      []lanNetwork
 
 	staticTargets []staticTarget
@@ -183,6 +185,7 @@ func New(cfg *api.Config, ch api.Channel, p api.Paths, log api.Logger, tr api.Tr
 		traceIDs:  make(map[int]string),
 	}
 
+	f.sid = api.ServerIDOf(cfg)
 	f.nets = parseNets(cfg)
 
 	// Determine proxy port
@@ -402,6 +405,9 @@ func (f *Forwarder) exposeLocked(name string, serverPort, pcPort int) (api.Expos
 		if n != name {
 			busy[exp.PCPort] = true
 		}
+	}
+	for p := range f.otherServersPorts() {
+		busy[p] = true
 	}
 	for _, l := range f.listeners {
 		if l.ok && (!exists || l.port != old.PCPort) {
@@ -792,6 +798,11 @@ func (f *Forwarder) restoreExposed() {
 	if f.closed {
 		return
 	}
+	if f.boundSid != "" && f.boundSid != f.sid {
+		f.unbindExposedLocked()
+		f.loadExposed()
+	}
+	f.boundSid = f.sid
 	rows := make([]api.Exposed, 0, len(f.exposed))
 	for _, exp := range f.exposed {
 		rows = append(rows, exp)
@@ -870,8 +881,77 @@ func (f *Forwarder) releaseSem() {
 	atomic.AddInt64(&f.activeCount, -1)
 }
 
+func (f *Forwarder) exposedPath(sid string) string {
+	return filepath.Join(f.paths.State, "exposed."+sid+".json")
+}
+
+// SetServer переключает проброшенные порты на состояние другого сервера: слушатели прежнего снимаются на следующем
+// restoreExposed (channel up), файл прежнего остаётся для возврата.
+func (f *Forwarder) SetServer(s api.Server) {
+	f.mu.Lock()
+	f.sid = api.ServerID(s)
+	f.mu.Unlock()
+}
+
+// unbindExposedLocked закрывает слушатели expose:* и очищает карту в памяти; файлы на диске не трогает.
+func (f *Forwarder) unbindExposedLocked() {
+	for name := range f.exposed {
+		key := "expose:" + name
+		if l, ok := f.listeners[key]; ok {
+			if l.ln != nil {
+				_ = l.ln.Close()
+				f.recordTraceDone(l.port)
+			}
+			delete(f.listeners, key)
+		}
+	}
+	f.exposed = make(map[string]api.Exposed)
+}
+
+// otherServersPorts — pcPort из файлов других серверов: два сервера не должны занять один порт ПК.
+func (f *Forwarder) otherServersPorts() map[int]bool {
+	res := make(map[int]bool)
+	files, _ := filepath.Glob(filepath.Join(f.paths.State, "exposed.*.json"))
+	own := f.exposedPath(f.sid)
+	for _, fn := range files {
+		if fn == own {
+			continue
+		}
+		data, err := os.ReadFile(fn)
+		if err != nil {
+			continue
+		}
+		var rows []api.Exposed
+		if json.Unmarshal(data, &rows) != nil {
+			continue
+		}
+		for _, r := range rows {
+			res[r.PCPort] = true
+		}
+	}
+	return res
+}
+
+// migrateExposed: старый exposed.json принадлежит серверу, к которому ПК был подключён, — один раз переименовать в файл текущего.
+func (f *Forwarder) migrateExposed() {
+	old := filepath.Join(f.paths.State, "exposed.json")
+	if _, err := os.Stat(old); err != nil {
+		return
+	}
+	if files, _ := filepath.Glob(filepath.Join(f.paths.State, "exposed.*.json")); len(files) > 0 {
+		return
+	}
+	if f.sid == "" {
+		return
+	}
+	if err := os.Rename(old, f.exposedPath(f.sid)); err != nil {
+		f.log.Warn("forward: exposed-migrate-failed", "err", err)
+	}
+}
+
 func (f *Forwarder) loadExposed() {
-	path := filepath.Join(f.paths.State, "exposed.json")
+	f.migrateExposed()
+	path := f.exposedPath(f.sid)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return
@@ -936,7 +1016,7 @@ func (f *Forwarder) saveExposedLocked() error {
 		return err
 	}
 
-	targetPath := filepath.Join(f.paths.State, "exposed.json")
+	targetPath := f.exposedPath(f.sid)
 	if err := os.Rename(tmpName, targetPath); err != nil {
 		return err
 	}
