@@ -51,6 +51,12 @@ PermitRootLogin no
 PubkeyAuthentication yes
 AllowUsers user
 CFG
+cat > /etc/ssh/sshd_config.d/20-ra-limits.conf <<CFG
+ClientAliveInterval 15
+ClientAliveCountMax 3
+MaxStartups 30:50:100
+LoginGraceTime 20
+CFG
 # host key — свой у каждого контейнера, на первом старте
 rm -f /etc/ssh/ssh_host_*
 cat > /etc/systemd/system/ra-hostkeys.service <<CFG
