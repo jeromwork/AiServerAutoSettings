@@ -246,6 +246,7 @@ def ensure_entries(system, master, name, port, revoke_old):
         require(e['inbound'] in tags, 'В sing-box нет входа «%s» (issue.entries): добавьте его в serverNetwork.inbounds и примените server-apply.' % e['inbound'])
     reg = pe.load(system)
     reg['inbounds'] = sorted({e['inbound'] for e in entries})
+    reg['host'] = str((master.get('server') or {}).get('address') or '').strip()  # назначение канала ПК: сузить правило до <host>:<порт>
     flows = {e['inbound']: e.get('flow') for e in entries if e.get('flow')}
     person = reg['people'].get(name)
     state = 'без изменений'

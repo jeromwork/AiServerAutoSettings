@@ -144,6 +144,19 @@ class EgressLockTests(unittest.TestCase):
         with self.assertRaises(Exception):
             lock.patch_singbox(live, egress())
 
+    def test_singbox_pc_entry_narrow_rule_and_reject_kept(self):
+        live = copy.deepcopy(LIVE)
+        chan = {'inbound': ['vless-in'], 'auth_user': ['p-eva'], 'ip_cidr': ['203.0.113.5/32'], 'port': [22006], 'action': 'route',
+                'outbound': 'direct-out', 'override_address': '127.0.0.1', 'override_port': 22006}
+        dom = dict(chan, ip_cidr=None, domain=['srv.example.org'])
+        del dom['ip_cidr']
+        rej1 = {'inbound': ['vless-in'], 'auth_user': ['p-eva'], 'ip_is_private': True, 'action': 'reject'}
+        rej2 = {'inbound': ['vless-in'], 'auth_user': ['p-eva'], 'ip_cidr': ['203.0.113.5/32'], 'action': 'reject'}
+        live['route']['rules'][1:1] = [dict(chan), dict(dom), dict(rej1), dict(rej2)]
+        new, _ = lock.patch_singbox(live, egress())
+        for r in (chan, dom, rej1, rej2):
+            self.assertIn(r, new['route']['rules'])
+
     def test_singbox_patch(self):
         new, changes = lock.patch_singbox(LIVE, egress())
         rules = new['route']['rules']
