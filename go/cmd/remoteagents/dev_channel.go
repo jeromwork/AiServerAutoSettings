@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,8 +26,12 @@ import (
 	"remoteagents/internal/api"
 	"remoteagents/internal/api/fake"
 	"remoteagents/internal/channel"
+	"remoteagents/internal/cleanup"
 	"remoteagents/internal/config"
 	"remoteagents/internal/journal"
+	"remoteagents/internal/platform"
+	"remoteagents/internal/procs"
+	"remoteagents/internal/singbox"
 )
 
 func init() {
@@ -67,6 +72,7 @@ func devChannelRun(ctx context.Context, args []string) int {
 	pwFile := fs.String("password-file", "", "configuration password file")
 	pc := fs.String("pc", "bench-dev", "computer name")
 	noSB := fs.Bool("no-singbox", false, "direct ssh")
+	realSB := fs.Bool("real-singbox", false, "real sing-box without TUN: race over per-path inputs (like the app, no VPN/LAN)")
 	self := fs.Bool("selftest", false, "run against an in-process fake ssh server")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -95,7 +101,36 @@ func devChannelRun(ctx context.Context, args []string) int {
 		}
 	}
 	agent := &devHTTPAgent{AgentHost: *fake.NewAgentHost("tok-" + hex.EncodeToString(randBytes(8)))}
-	ch, err := channel.New(cfg, &fake.Singbox{}, agent, log, nil, channel.Options{PC: *pc, Version: "dev", Mode: api.Mode{NoSingbox: *noSB}})
+	var sb api.Singbox = &fake.Singbox{}
+	if *realSB && !*self {
+		pp := api.NewPaths(home)
+		tr, err := cleanup.New(pp, log, platform.Current())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		pr, err := procs.New(log, tr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		rsb, err := singbox.New(cfg, pp, log, tr, pr, singbox.Options{Mode: api.Mode{NoTun: true}, LockJSON: filepath.Join("third_party", "singbox.lock.json")})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if err = rsb.Start(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer func() {
+			stop, done := context.WithTimeout(context.Background(), 10*time.Second)
+			defer done()
+			_ = rsb.Stop(stop)
+		}()
+		sb = rsb
+	}
+	ch, err := channel.New(cfg, sb, agent, log, nil, channel.Options{PC: *pc, Version: "dev", Mode: api.Mode{NoSingbox: *noSB}})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

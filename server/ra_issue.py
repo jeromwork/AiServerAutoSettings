@@ -301,11 +301,13 @@ def build_config(master, secrets, info, priv, pc, password, generated=None, ucfg
     if p.get('channel'):
         chan = secrets.get(p['channel']['secret'])
         require(chan, 'issue.paths.channel ждёт секрет «%s».' % p['channel']['secret'])
-    if generated:  # входы сервера: канал и WS с UUID этого человека; прямой SSH — последним запасным
+    if generated:  # входы сервера: канал и WS с UUID этого человека
         g_channel, g_ws, _state = generated
         chan = g_channel or chan
         paths['wsEntries'] = list(paths.get('wsEntries', [])) + g_ws
-        paths['relays'] = list(paths.get('relays', [])) + [{'name': 'direct', 'host': address, 'port': info['port'], 'enabled': True}]
+        # Прямой SSH в конфиг не кладём как relay: relay в программе — это VLESS-узел (канал шлёт на host:port VLESS),
+        # а порт контейнера — sshd; такой «relay» только сыплет мусор в sshd («banner exchange: invalid format»).
+        # Прямой SSH (ssh-direct) программа добавляет сама всегда.
     elif not any(paths.get(k) for k in PATH_KEYS) and not chan:
         # Своих внешних входов у сервера в мастер-конфиге нет: единственный путь — прямой SSH в контейнер.
         paths['relays'] = [{'name': 'direct', 'host': address, 'port': info['port'], 'enabled': True}]
