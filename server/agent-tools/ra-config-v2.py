@@ -27,10 +27,23 @@ sh = lambda *a, **k: subprocess.run(a, check=True, timeout=k.get('t', 30), captu
 # 1. ключ ПК
 sh('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'ra-pc:' + name, '-f', d + '/k')
 open(H + '/.ssh/authorized_keys', 'a').write(open(d + '/k.pub').read())
-# 2. узел входа sparfum: client.json лежит только на sparfum, берём через ПК (ra-lab)
+# 2. узел входа sparfum: client.json лежит на sparfum; берём напрямую с сервера (ssh), запасной путь через ПК (ra-lab)
 entries, secrets = [], {}
 if '--no-fetch' not in sys.argv:
-    open(d + '/sp.json', 'w').write(sh('ra-lab', 'exec', 'ssh -n -o BatchMode=yes -o ConnectTimeout=8 sparfum cat /opt/rd-entry/client.json', '--max-time', '20', t=30))
+    def _fetch_sp():
+        ssh = ['ssh', '-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15']
+        cmd = 'cat /opt/rd-entry/client.json'
+        # напрямую с сервера 109: ssh к sparfum через локальный SOCKS (порт 22 напрямую режется), затем без прокси
+        for extra in (['-o', 'ProxyCommand=nc -X 5 -x 127.0.0.1:1080 %h %p'], []):
+            try:
+                out = sh(*ssh, *extra, 'sparfum', cmd, t=25)
+                json.loads(out)
+                return out
+            except Exception:
+                pass
+        # запасной путь: через ПК (ra-lab)
+        return sh('ra-lab', *(['--pc', os.environ['RA_PC']] if os.environ.get('RA_PC') else []), 'exec', 'ssh -n -o BatchMode=yes -o ConnectTimeout=8 sparfum cat /opt/rd-entry/client.json', '--max-time', '20', t=30)
+    open(d + '/sp.json', 'w').write(_fetch_sp())
     sp = json.load(open(d + '/sp.json'))
     entries, secrets = ['sparfum'], {'sparfum': json.dumps(sp, separators=(',', ':'))}
 def exit_ips():
@@ -76,7 +89,7 @@ cfg = {"format": "remoteagents-2", "name": name,
                  "wsEntries": [{"name": "sslip", "host": "109-199-110-63.sslip.io", "address": ce['serverAddress'], "port": 2053,
                                 "path": "/3efaa47d01be14ab", "certificate": subprocess.run(['sudo', 'cat', '/etc/sing-box/ws-tls.crt'], capture_output=True, text=True, timeout=10).stdout}],
                  "secrets": secrets, "channel": chan},
-       "control": True, "autostart": True, "vpn": {"mode": "auto", "bridges": [], "exitIPs": EXIT_IPS, "direct": direct},
+       "control": True, "autostart": True, "vpn": {"mode": "off" if "--vpn-off" in sys.argv else "auto", "bridges": [], "exitIPs": EXIT_IPS, "direct": direct},
        "lan": [{"name": "Клиника", "host": "192.168.88.244", "port": 22, "share": subnets or {
            "enabled": True, "domains": ["*.eastclinic.ru"], "subnets": []}}],
        "tun": {"enabled": True}, "happier": {"localWeb": {"enabled": True, "port": 47831, "serverPort": 47831}},
