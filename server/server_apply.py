@@ -621,6 +621,18 @@ class Engine:
             return False, 'внешний адрес сервера не совпадает с ожидаемым выходом'
         return True, 'выход сервера проверен'
 
+    RULES_LOST = 'пропали правила выхода'
+
+    def egress_settle(self, seconds=25):
+        """Проверка выхода после (пере)запуска sing-box: `systemctl start` возвращается раньше, чем sing-box создаст ip rule 9000–9010,
+        поэтому ложное «пропали правила» гасится ограниченным ожиданием (одноразово, не периодический опрос)."""
+        ok, reason = self.egress_check()
+        deadline = time.monotonic() + seconds
+        while not ok and self.RULES_LOST in reason and time.monotonic() < deadline:
+            time.sleep(0.5)
+            ok, reason = self.egress_check()
+        return ok, reason
+
     def default_iface(self):
         routes = json.loads(self.s.run(['ip', '-j', '-4', 'route', 'show', 'table', 'main', 'default']).stdout)
         routes = sorted(routes, key=lambda r: r.get('metric', 0))
@@ -778,10 +790,10 @@ class Engine:
             else:
                 return self.row('internet', 'pending', 'ждёт нового SSH и --confirm-ssh-checked; автооткат остаётся')
         same = bool(proxy) and self.proxy_matches(proxy)
-        ok, reason = self.egress_check()
+        ok, reason = self.egress_settle(10)   # sing-box мог быть только что запущен прежней частью apply
         if not ok and apply:
             self.s.run(['systemctl', 'restart', 'sing-box'], change=True)
-            ok, reason = self.egress_check()
+            ok, reason = self.egress_settle()
         if not same and proxy and sb.get('proxy'):
             raise Error('Смена прокси только через ra-egress set-proxy (пароль ra-egress); мастер-конфиг не применён. '
                         'После смены обновите proxyOut/egress в мастер-конфиге до тех же значений.')
@@ -840,6 +852,12 @@ class Engine:
             files[target + 'assets/' + name] = (read(path), 0o644)
         return files
 
+    EGRESS_LINK = ('/usr/local/bin/ra-egress', '/usr/local/lib/remoteagents/server/ra-egress.sh')
+
+    def egress_link_ok(self):
+        link = self.s.path(self.EGRESS_LINK[0])
+        return link.is_symlink() and os.readlink(link) == self.EGRESS_LINK[1]
+
     def code_current(self):
         for path, (data, mode) in self.code_files().items():
             p = self.s.path(path)
@@ -847,7 +865,7 @@ class Engine:
                 return False
             if self.s.root == Path('/') and (p.stat().st_uid != 0 or p.stat().st_gid != 0):
                 return False
-        return True
+        return self.egress_link_ok()
 
     def install_code(self):
         target = '/usr/local/lib/remoteagents/server'
@@ -863,6 +881,14 @@ class Engine:
                 changed = True
         for path, (data, mode) in self.code_files().items():
             changed = self.s.write(path, data, mode) or changed
+        if not self.egress_link_ok():   # команда `ra-egress` в PATH (раньше её ставил только install.sh)
+            link = self.s.path(self.EGRESS_LINK[0])
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink() or link.exists():
+                require(link.is_symlink() or link.is_file(), 'Не удалось поставить ' + self.EGRESS_LINK[0] + ': путь занят каталогом.')
+                link.unlink()
+            os.symlink(self.EGRESS_LINK[1], link)
+            changed = True
         # Parents are part of the privilege boundary, including on old installs.
         for parent in (self.s.path('/usr/local/lib/remoteagents'), self.s.path(target), self.s.path(target + '/tg-gateway'), self.s.path(target + '/assets'), self.s.path(target + '/assets/disk')):
             if parent.is_symlink():
@@ -1329,7 +1355,7 @@ def egress_watch(engine):
         engine.s.run(['logger', '-t', 'remoteagents-egress-watch', 'Выход сервера нарушен; перезапуск sing-box'], check=False)
         with contextlib.suppress(Exception):
             engine.s.run(['systemctl', 'restart', 'sing-box'], check=False, change=True)
-        ok, reason = engine.egress_check()
+        ok, reason = engine.egress_settle()
         repaired = repaired or ok
         if not ok:
             engine.s.run(['logger', '-p', 'daemon.crit', '-t', 'remoteagents-egress-watch', 'ВНИМАНИЕ: выход сервера не восстановлен; проверьте sing-box'], check=False)

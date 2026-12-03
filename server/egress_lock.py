@@ -23,6 +23,8 @@ SINGBOX = '/etc/sing-box/config.json'
 SINGBOX_UNIT = 'sing-box.service'
 ROLLBACK_UNIT = 'ra-egress-rollback'
 NETWORKD_KEEP = '/etc/systemd/networkd.conf.d/10-remoteagents-keep-foreign.conf'
+NETWORKD_HEAL = '/etc/systemd/system/systemd-networkd.service.d/10-remoteagents-heal.conf'
+NEEDRESTART = '/etc/needrestart/conf.d/50-remoteagents-networkd.conf'
 ROLLBACK_SECONDS = 120
 PORTS = frozenset({22, 3389, 37091})
 DEFAULT_BRIDGES = ('docker0', 'br-*', 'incusbr0', 'virbr0')
@@ -246,7 +248,13 @@ def units(egress):
     # networkd (перезапуск из needrestart после unattended-upgrade) стирал чужие ip rule sing-box/VPN клиники -> выход мимо прокси (03.12.2026).
     keep = ('# RemoteAgents: networkd не удаляет чужие ip rule/маршруты (sing-box, VPN клиники) при перезапуске (03.12.2026)\n'
             '[Network]\nManageForeignRoutingPolicyRules=no\nManageForeignRoutes=no\n')
-    return {NETWORKD_KEEP: keep,
+    # На systemd 255.4 ManageForeign* НЕ защищает: networkd при старте всё равно сносит правила 9000-9010 (проверено на VPS 03.12).
+    # Поэтому: (а) needrestart не трогает networkd, (б) после любого (пере)запуска networkd — событием ExecStartPost — правила чинит heal.
+    heal = ('# RemoteAgents: после (пере)запуска networkd вернуть ip rule sing-box и VPN клиники (событие, не таймер)\n'
+            '[Service]\nExecStartPost=-+%s/ra-egress.sh heal\n') % LIB
+    needrestart = ('# RemoteAgents: needrestart не перезапускает systemd-networkd (перезапуск стирает ip rule sing-box/VPN клиники)\n'
+                   '$nrconf{override_rc}{qr(^systemd-networkd)} = 0;\n')
+    return {NETWORKD_KEEP: keep, NETWORKD_HEAL: heal, NEEDRESTART: needrestart,
             '/etc/systemd/system/ra-egress-lock.service': lock,
             '/etc/systemd/system/' + SINGBOX_UNIT + '.d/ra-egress.conf': dropin}
 
@@ -275,6 +283,16 @@ state)
     lock) if systemctl is-active --quiet %(unit)s; then state up; else state down; fi ;;
     *) echo "usage: $0 state up|down|lock" >&2; exit 2 ;;
   esac ;;
+heal)
+  # Вызывается из ExecStartPost systemd-networkd. networkd при старте сносит чужие ip rule: если sing-box активен,
+  # а правила 9000 нет — перезапуск sing-box (и активных remoteagents-lan@*) возвращает их. --no-block: без взаимной блокировки с networkd.
+  systemctl is-active --quiet %(unit)s || exit 0
+  ip -4 rule show | grep -q '^9000:' && exit 0
+  logger -t ra-egress "networkd стёр ip rule выхода; перезапуск sing-box и VPN клиники"
+  systemctl try-restart --no-block %(unit)s
+  for u in $(systemctl list-units 'remoteagents-lan@*' --state=active --no-legend --plain | awk '{print $1}'); do
+    systemctl try-restart --no-block "$u"
+  done ;;
 rollback)
   [ -d "$PEND" ] || exit 0
   logger -t ra-egress "откат замка выхода"
@@ -293,16 +311,21 @@ rollback)
   systemctl stop %(rb)s.timer 2>/dev/null
   rm -rf "$PEND"
   state up ;;
-*) echo "usage: $0 state|rollback" >&2; exit 2 ;;
+*) echo "usage: $0 state|heal|rollback" >&2; exit 2 ;;
 esac
 ''' % dict(mode=egress['mode'], pend=PENDING, table=TABLE, unit=SINGBOX_UNIT, etc=ETC, rb=ROLLBACK_UNIT)
 
 
 def files(egress, singbox_text):
-    data = {ETC + '/nft.conf': (nft(egress), 0o644), ETC + '/egress.json': (json.dumps(egress, indent=2, ensure_ascii=False) + '\n', 0o644), LIB + '/ra-egress.sh': (script(egress), 0o755), SINGBOX: (singbox_text, None)}
+    data = {ETC + '/nft.conf': (nft(egress), 0o644), ETC + '/egress.json': (egress_text(egress), 0o644), LIB + '/ra-egress.sh': (script(egress), 0o755), SINGBOX: (singbox_text, None)}
     for path, text in units(egress).items():
         data[path] = (text, 0o644)
     return data
+
+
+def egress_text(egress):
+    """Каноничная запись egress.json (одна для server-apply и ra-egress): sort_keys, чтобы повторный apply был идемпотентен."""
+    return json.dumps(egress, indent=2, ensure_ascii=False, sort_keys=True) + '\n'
 
 
 def singbox_text(config):
@@ -342,6 +365,12 @@ def installed_exits(text):
 
 def _same(s, path, text, mode):
     p = s.path(path)
+    if p.exists() and path.endswith('/egress.json'):   # прежние записи были с другим порядком ключей — сравнивать как JSON
+        try:
+            if json.loads(p.read_text()) == json.loads(text):
+                text = p.read_text()
+        except ValueError:
+            pass
     return p.exists() and p.read_text() == text and (mode is None or p.stat().st_mode & 0o777 == mode)
 
 
@@ -377,7 +406,7 @@ def reconcile(engine, apply):
         egress['mode'], describe(changes), TABLE, ROLLBACK_SECONDS)
     if not apply:
         return engine.row('egressLock', 'change', 'будет применено: ' + summary)
-    ok, reason = engine.egress_check()
+    ok, reason = engine.egress_settle(10)
     require(ok, 'Выход через прокси сейчас не подтверждён; замок не ставится: ' + reason)
     engine.install_code()
     restore = []

@@ -197,7 +197,7 @@ class Ctl:
         try:
             self.write(self.lock.SINGBOX, cand_sb, like=sb_path)
             self.write(self.lock.ETC + '/nft.conf', cand_nft, 0o644)
-            self.write(self.lock.ETC + '/egress.json', json.dumps(new, indent=2, ensure_ascii=False) + '\n', 0o644)
+            self.write(self.lock.ETC + '/egress.json', self.lock.egress_text(new), 0o644)
             self.run(['nft', '-f', nft_path])                      # замок первым: новый адрес разрешён до перезапуска
             self.run(['systemctl', 'restart', self.lock.SINGBOX_UNIT])
             if not self.verify(url, exit_ip):

@@ -190,6 +190,14 @@ class EgressLockTests(unittest.TestCase):
         with self.assertRaises(lock.Error):
             lock.patch_singbox(live, egress())
 
+    def test_networkd_heal_needrestart_and_canonical_json(self):
+        u = lock.units(egress())
+        self.assertIn('ExecStartPost=-+' + lock.LIB + '/ra-egress.sh heal', u[lock.NETWORKD_HEAL])
+        self.assertIn('systemd-networkd', u[lock.NEEDRESTART])
+        self.assertIn('heal)', lock.script(egress()))
+        a, b = {'x': 1, 'a': [1, 2]}, {'a': [1, 2], 'x': 1}
+        self.assertEqual(lock.egress_text(a), lock.egress_text(b))
+
     # ---------- сторож ----------
     def test_watchdog_units_and_state_script(self):
         u = lock.units(egress())
