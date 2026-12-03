@@ -311,6 +311,77 @@ class IssueTests(unittest.TestCase):
         self.assertNotEqual(f.read_text(), before)
         self.system.run = ru_run
 
+    def entries_setup(self):
+        self.fake_ra_user()
+        sb = {'inbounds': [{'type': 'vless', 'tag': 'vless-in', 'listen': '::', 'listen_port': 443, 'users': [{'name': 'admin', 'uuid': 'A'}],
+                            'tls': {'enabled': True, 'server_name': 'h.example', 'certificate': ['X']}}],
+              'route': {'final': 'proxy-out', 'rules': [{'ip_is_private': True, 'outbound': 'direct-out'}]}}
+        f = self.system.path('/etc/sing-box/config.json')
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps(sb))
+        m = master()
+        m['issue']['entries'] = [{'inbound': 'vless-in', 'kind': 'vless'}]
+        self.write_master(m)
+        self.calls = []
+        ru_run = self.system.run
+
+        def run(args, **kw):
+            if args[0] in ('sing-box', 'systemctl'):
+                self.calls.append(list(args))
+                bad = args[0] == 'sing-box' and getattr(self, 'bad_check', False)
+                if bad and kw.get('check', True):
+                    raise app.Error('Команда завершилась ошибкой; диагностический вывод скрыт.')
+                return subprocess.CompletedProcess(args, 1 if bad else 0, '', '')
+            return ru_run(args, **kw)
+        self.system.run = run
+        self.system.active = lambda unit: True
+        return f
+
+    def test_dry_run_changes_nothing(self):
+        import hashlib
+        f = self.entries_setup()
+        h = lambda: hashlib.sha256(f.read_bytes()).hexdigest()
+        before, names = h(), sorted(p.name for p in f.parent.iterdir())
+        code, out, err = self.run_issue(['ann', '--dry-run'])
+        self.assertEqual(code, 0, err)
+        self.assertIn('DRY-RUN', out)
+        self.assertIn('p-ann', out)
+        self.assertEqual(h(), before)
+        self.assertEqual(sorted(p.name for p in f.parent.iterdir()), names)  # ни копии, ни кандидата
+        self.assertEqual(self.calls, [])  # ни check, ни reload
+        self.assertFalse(self.system.path('/etc/remoteagents/people-entries.json').exists())
+        self.assertFalse((self.dir / 'users' / 'ann.json').exists())
+
+    def test_real_write_makes_backup_and_repeat_does_nothing(self):
+        f = self.entries_setup()
+        before = f.read_bytes()
+        pw = ['--password-file', str(self.write_pw())]
+        code, out, err = self.run_issue(['ann', *pw])
+        self.assertEqual(code, 0, err)
+        backups = [p for p in f.parent.iterdir() if '.ra-issue-' in p.name]
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), before)
+        self.assertEqual(backups[0].stat().st_mode & 0o777, 0o600)
+        self.assertIn('Откат: cp -p', err)
+        self.assertIn(['systemctl', 'reload-or-restart', 'sing-box'], self.calls)
+        self.calls.clear()
+        after = f.read_bytes()
+        code, out, err = self.run_issue(['ann', *pw])
+        self.assertEqual((f.read_bytes(), self.calls), (after, []))  # повтор: файл цел, без check и reload
+        self.assertEqual(len([p for p in f.parent.iterdir() if '.ra-issue-' in p.name]), 1)
+        code, out, err = self.run_issue(['ann', '--dry-run'])
+        self.assertIn('без изменений', out)
+
+    def test_bad_check_leaves_live_config_intact(self):
+        f = self.entries_setup()
+        before = f.read_bytes()
+        self.bad_check = True
+        with self.assertRaises(app.Error):
+            self.run_issue(['ann', '--password-file', str(self.write_pw())])
+        self.assertEqual(f.read_bytes(), before)
+        self.assertEqual([c for c in self.calls if c[0] == 'systemctl'], [])
+        self.assertEqual([p for p in f.parent.iterdir() if '.ra-issue-' in p.name], [])
+
     def test_missing_check_binary_stops(self):
         self.fake_ra_user()
         with self.assertRaises(ri.Error):
