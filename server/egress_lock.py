@@ -22,6 +22,7 @@ RUN_STATE = '/run/ra-egress/state'
 SINGBOX = '/etc/sing-box/config.json'
 SINGBOX_UNIT = 'sing-box.service'
 ROLLBACK_UNIT = 'ra-egress-rollback'
+NETWORKD_KEEP = '/etc/systemd/networkd.conf.d/10-remoteagents-keep-foreign.conf'
 ROLLBACK_SECONDS = 120
 PORTS = frozenset({22, 3389, 37091})
 DEFAULT_BRIDGES = ('docker0', 'br-*', 'incusbr0', 'virbr0')
@@ -242,7 +243,11 @@ def units(egress):
     # События systemd вместо опроса: падение sing-box -> запись в журнал и в файл состояния; перезапуск — штатный.
     dropin = ('[Unit]\nStartLimitIntervalSec=0\n\n[Service]\nRestart=always\nRestartSec=3\n'
               'ExecStartPost=-+%s/ra-egress.sh state up\nExecStopPost=-+%s/ra-egress.sh state down\n') % (LIB, LIB)
-    return {'/etc/systemd/system/ra-egress-lock.service': lock,
+    # networkd (перезапуск из needrestart после unattended-upgrade) стирал чужие ip rule sing-box/VPN клиники -> выход мимо прокси (03.12.2026).
+    keep = ('# RemoteAgents: networkd не удаляет чужие ip rule/маршруты (sing-box, VPN клиники) при перезапуске (03.12.2026)\n'
+            '[Network]\nManageForeignRoutingPolicyRules=no\nManageForeignRoutes=no\n')
+    return {NETWORKD_KEEP: keep,
+            '/etc/systemd/system/ra-egress-lock.service': lock,
             '/etc/systemd/system/' + SINGBOX_UNIT + '.d/ra-egress.conf': dropin}
 
 
