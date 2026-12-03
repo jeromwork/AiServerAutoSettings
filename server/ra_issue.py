@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -208,12 +209,20 @@ def apply_singbox(system, live, reg):
     finally:
         system.path(cand).unlink(missing_ok=True)
     old_text = system.path(SINGBOX).read_bytes()
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    backup, n = '%s.ra-issue-%s' % (SINGBOX, stamp), 1
+    while system.path(backup).exists():  # две правки в одну секунду не затирают копию
+        n += 1
+        backup = '%s.ra-issue-%s-%d' % (SINGBOX, stamp, n)
+    system.write(backup, old_text, 0o600)
+    rollback = 'cp -p %s %s && systemctl reload-or-restart sing-box' % (backup, SINGBOX)
     system.write(SINGBOX, pe.dump(new), mode)
     r = system.run(['systemctl', 'reload-or-restart', 'sing-box'], check=False, change=True, timeout=60)
     if r.returncode != 0 or not system.active('sing-box'):
         system.write(SINGBOX, old_text, mode)
         system.run(['systemctl', 'restart', 'sing-box'], check=False, change=True, timeout=60)
-        raise Error('sing-box не принял входы людей: конфиг возвращён, службу перезапустили.')
+        raise Error('sing-box не принял входы людей: конфиг возвращён (копия %s), службу перезапустили.' % backup)
+    print('sing-box изменён. Копия прежнего: %s\nОткат: %s' % (backup, rollback), file=sys.stderr)
     return new, True
 
 
@@ -229,6 +238,52 @@ def forget_entries(system, name):
     apply_singbox(system, live, reg)
     system.write(pe.REG, json.dumps(reg, indent=2), 0o600)
     return 'входы «%s» убраны' % name
+
+
+def dry_run_entries(system, master, name, revoke_old):
+    """Сводка того, что сделал бы ensure_entries. Ничего не пишет: ни sing-box, ни реестр, ни контейнер, ни ключи."""
+    entries = entries_of(master)
+    if not entries:
+        return 'issue.entries не заданы: входы sing-box не затрагиваются.'
+    pe = module('people_entries')
+    live = system.read(SINGBOX)
+    require(isinstance(live, dict), 'Нет %s.' % SINGBOX)
+    tags = {i.get('tag') for i in live.get('inbounds', [])}
+    for e in entries:
+        require(e['inbound'] in tags, 'В sing-box нет входа «%s» (issue.entries).' % e['inbound'])
+    reg = pe.load(system)
+    reg['inbounds'] = sorted({e['inbound'] for e in entries})
+    reg['host'] = str((master.get('server') or {}).get('address') or '').strip()
+    person = reg['people'].get(name)
+    port = (person or {}).get('port')
+    if port is None:
+        st = system.read('%s/%s/state.json' % (module('ra_user').STATE_DIR, name), {}) or {}
+        port = (st.get('ssh') or {}).get('port')
+    known = port is not None
+    if person is None or revoke_old:
+        person = {'uuid': 'dry-run'}
+    person['port'] = port if known else 0
+    reg['people'][name] = person
+    new = pe.sync_config(json.loads(json.dumps(live)), reg)
+    def users(cfg):
+        return {(i['tag'], u.get('name')) for i in cfg.get('inbounds', []) if i.get('tag') in reg['inbounds'] for u in i.get('users', [])}
+    added, removed = sorted(users(new) - users(live)), sorted(users(live) - users(new))
+    ro = [json.dumps(r, sort_keys=True) for r in live.get('route', {}).get('rules', [])]
+    rn = [json.dumps(r, sort_keys=True) for r in new.get('route', {}).get('rules', [])]
+    if new == live and known and not revoke_old:
+        return 'DRY-RUN: без изменений (правила и пользователь %s%s уже есть; sing-box не трогался бы).' % (pe.PREFIX, name)
+    lines = ['DRY-RUN (ничего не записано, sing-box не перезапускался):',
+             '  пользователь %s%s: добавится во входы %s' % (pe.PREFIX, name, ', '.join(sorted({t for t, _ in added})) or '— (уже есть)'),
+             '  порт контейнера: %s' % (port if known else 'будет назначен ra-user add (контейнера ещё нет); в правилах пока 0'),
+             '  назначение: %s:%s -> 127.0.0.1:порт' % (reg['host'] or '—', port if known else '?'),
+             '  правил маршрута: +%d / -%d (людей в реестре, кроме %s: %d)' % (
+                 len([r for r in rn if r not in ro]), len([r for r in ro if r not in rn]), name, len([n for n in reg['people'] if n != name])),
+             '  входы (теги): %s' % ', '.join(reg['inbounds'])]
+    if removed:
+        lines.append('  ВНИМАНИЕ, пользователи уйдут: %s' % ', '.join('%s/%s' % x for x in removed))
+    if revoke_old:
+        lines.append('  --revoke-old: UUID будет заменён.')
+    return '\n'.join(lines)
 
 
 def ensure_entries(system, master, name, port, revoke_old):
@@ -423,6 +478,7 @@ def main(argv=None, system=None, euid=None, runner=subprocess.run):
     p.add_argument('--password-file')
     p.add_argument('--pc', help='имя ПК в конфиге (по умолчанию = имя человека)')
     p.add_argument('--forget', action='store_true', help='убрать входы сервера человека (после ra-user remove); конфиг не выдаётся')
+    p.add_argument('--dry-run', action='store_true', help='только сводка изменений sing-box; ничего не пишется (ни sing-box, ни ключи, ни контейнер)')
     p.add_argument('--revoke-old', action='store_true', help='отозвать прежние ключи ПК этого человека')
     p.add_argument('--master', default='', help='мастер-конфиг (иначе RA_MASTER_CONFIG, /root/master-config.json)')
     p.add_argument('--secrets-stdin', action='store_true', help='секреты мастер-конфига со stdin (как у ra-user)')
@@ -456,6 +512,12 @@ def main(argv=None, system=None, euid=None, runner=subprocess.run):
         require(server in reg, 'Сервера «%s» нет в реестре servers мастер-конфига (есть: %s).' % (server, ', '.join(sorted(reg)) or 'пусто'))
         local = server == self_name(master)
     require(NAME.fullmatch(name) is not None, 'Имя человека: a-z, 0-9, «-», до 31 символа, с буквы.')
+    if args.dry_run:
+        require(local, '--dry-run: только для этого сервера (запускайте на самом сервере).')
+        if master is None:
+            master, _ = app.read_input(master_path, stdin, args.secrets_stdin, diagnostic=system)
+        print(dry_run_entries(system, master, name, args.revoke_old))
+        return 0
     note = None
     if local:
         text, summary = issue_local(name, master_path, system, password, args.pc, args.revoke_old, args.secrets_stdin if master is None else False,
