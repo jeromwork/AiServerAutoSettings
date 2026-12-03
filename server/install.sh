@@ -68,6 +68,7 @@ fi
 if [ "$PLAN_ONLY" = 0 ]; then
   ln -sfn "$SRC/server/ra-issue.sh" /usr/local/bin/ra-issue
   ln -sfn "$SRC/server/ra-user.sh" /usr/local/bin/ra-user
+  ln -sfn "$SRC/server/ra-egress.sh" /usr/local/bin/ra-egress
   case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) arch= ;; esac
   rel=${RA_RELEASE_URL:-https://github.com/jeromwork/AiServerAutoSettings/releases/download/v3-latest}
   if [ -n "$arch" ]; then
