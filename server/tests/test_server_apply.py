@@ -715,28 +715,14 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(result['actions'], ['nft -f', 'ip -4', 'nft -f', 'systemctl restart'])
         self.assertFalse(result['ok'])
 
-    def test_proxy_change_uses_existing_manager_and_waits_for_new_ssh(self):
+    def test_proxy_change_on_configured_server_refused_without_ra_egress(self):
         f = self.fake
         cfg = config()
         cfg['proxyOut'].update(server='1.1.1.1', exitIp='1.1.1.1')
-        first = f.engine(cfg, ssh_checked=True).run('apply')
-        self.assertEqual(first['parts'][0]['state'], 'pending')
-        self.assertTrue(all(r['state'] == 'blocked' for r in first['parts'][1:]))
-        self.assertFalse(any(c[0] == 'bash' and 'confirm' in c for c in f.calls))
-        self.assertTrue(f.complete(cfg)['ok'])
-        proxy_calls = [c for c in f.calls if c[0] == 'bash' and str(c[1]).endswith('proxy-out.sh')]
-        self.assertEqual([c[2] for c in proxy_calls], ['apply', 'confirm'])
-        final = f.engine(cfg, ssh_checked=True).run('apply')
-        self.assertTrue(final['ok'], final)
-        self.assertEqual(final['actions'], [])
-
-    def test_proxy_exit_different_from_master_expectation_rolls_back(self):
-        f = self.fake
-        cfg = config(); cfg['proxyOut'].update(server='1.1.1.1', exitIp='9.9.9.9')
-        result = f.engine(cfg).run('apply')
+        result = f.engine(cfg, ssh_checked=True).run('apply')
         self.assertFalse(result['ok'])
-        self.assertTrue(any(c[0] == 'bash' and 'rollback' in c for c in f.calls))
-        self.assertFalse(any(c[0] == 'apt-get' for c in f.calls))
+        self.assertIn('ra-egress set-proxy', json.dumps(result, ensure_ascii=False))
+        self.assertFalse(any(c[0] == 'bash' and str(c[1]).endswith('proxy-out.sh') for c in f.calls))
 
     def test_new_fingerprint_replaces_profile(self):
         f = self.fake

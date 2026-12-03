@@ -31,7 +31,7 @@ MARKER = '---remoteagents-stdin---'
 HIDDEN = '<есть, скрыт>'
 OPTIONAL_PARTS = frozenset({'happierWeb'})
 SOURCE = Path(__file__).resolve().parent
-CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json', 'agent_accounts.py', 'ra_user.py', 'ra_user_lab.py', 'ra_disk.py', 'ra-user.sh', 'ra_issue.py', 'ra-issue.sh', 'people_entries.py', 'user_account.mjs', 'user-config.schema.json',
+CODE_FILES = ('server_apply.py', 'server-apply.sh', 'lan_vpn.py', 'lan-vpn.sh', 'proxy_out.py', 'proxy-out.sh', 'host_role.py', 'host-config.schema.json', 'egress_lock.py', 'egress-lock.schema.json', 'remoteagents_config.py', 'base_network.py', 'lan_share.py', 'lan_pc_access.py', 'server_recovery.py', 'server_components.py', 'server_packages.py', 'component_files.py', 'lan-config.schema.json', 'happier-web.schema.json', 'agent_accounts.py', 'ra_user.py', 'ra_user_lab.py', 'ra_disk.py', 'ra-user.sh', 'ra_issue.py', 'ra-issue.sh', 'ra_egress.py', 'ra-egress.sh', 'people_entries.py', 'user_account.mjs', 'user-config.schema.json',
                      'happier_web.py', 'happier_web_common.py', 'happier_web_release.py', 'happier_web_quotas.py', 'agy_usage_scrape.py', 'happier_web_verify.cjs', 'happier_web_settings.cjs', 'happier_web_addon.js')
 TG_GATEWAY_FILES = ('gateway.py', 'tg_gateway_keys.py', 'tg_gateway_setup.py', 'install.sh', 'README.md')
 
@@ -782,6 +782,9 @@ class Engine:
         if not ok and apply:
             self.s.run(['systemctl', 'restart', 'sing-box'], change=True)
             ok, reason = self.egress_check()
+        if not same and proxy and sb.get('proxy'):
+            raise Error('Смена прокси только через ra-egress set-proxy (пароль ra-egress); мастер-конфиг не применён. '
+                        'После смены обновите proxyOut/egress в мастер-конфиге до тех же значений.')
         if not same and proxy:
             if not proxy.get('checkUrl'):
                 return self.row('internet', 'blocked', 'нужен proxyOut.checkUrl')

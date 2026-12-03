@@ -299,7 +299,7 @@ esac
 
 
 def files(egress, singbox_text):
-    data = {ETC + '/nft.conf': (nft(egress), 0o644), LIB + '/ra-egress.sh': (script(egress), 0o755), SINGBOX: (singbox_text, None)}
+    data = {ETC + '/nft.conf': (nft(egress), 0o644), ETC + '/egress.json': (json.dumps(egress, indent=2, ensure_ascii=False) + '\n', 0o644), LIB + '/ra-egress.sh': (script(egress), 0o755), SINGBOX: (singbox_text, None)}
     for path, text in units(egress).items():
         data[path] = (text, 0o644)
     return data
@@ -331,6 +331,15 @@ def verify(engine, egress, proxy):
     return True, 'режим observe: нарушения только в журнале (ra-egress-drop)'
 
 
+SET_LINE = re.compile(r'^    (?:meta skuid "[^"]*"|socket cgroupv2 level 2 "[^"]*") ip daddr \{ ([^}]*) \} accept$', re.M)
+
+
+def installed_exits(text):
+    """Адреса, которым разрешён выход sing-box, из установленного nft.conf (None — нет строки)."""
+    found = SET_LINE.search(text)
+    return sorted(x.strip() for x in found.group(1).split(',')) if found else None
+
+
 def _same(s, path, text, mode):
     p = s.path(path)
     return p.exists() and p.read_text() == text and (mode is None or p.stat().st_mode & 0o777 == mode)
@@ -342,6 +351,12 @@ def reconcile(engine, apply):
     require(isinstance(live, dict), 'Нет /etc/sing-box/config.json: сначала настройте выход (proxyOut/serverNetwork).')
     candidate, changes = patch_singbox(live, egress)
     wanted = files(egress, singbox_text(candidate))
+    nft_now = s.path(ETC + '/nft.conf')
+    if nft_now.exists() and not s.path(PENDING).exists():
+        have = installed_exits(nft_now.read_text())
+        want = sorted(set(egress['exitIps']) | set(egress.get('proxyServerIps', [])))
+        require(have is None or have == want,
+                'Смена прокси-выхода (egress.exitIps/proxyServerIps) только через `ra-egress set-proxy` (пароль ra-egress); мастер-конфиг не применён.')
     if s.path(PENDING).exists():
         if apply and engine.ssh_checked:
             ok, reason = verify(engine, egress, proxy)
