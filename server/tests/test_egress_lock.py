@@ -197,6 +197,9 @@ class EgressLockTests(unittest.TestCase):
         for needle in ('Restart=always', 'RestartSec=3', 'StartLimitIntervalSec=0', 'ExecStopPost=-', 'ExecStartPost=-'):
             self.assertIn(needle, dropin)
         self.assertNotIn('Timer', ''.join(u.values()))      # событий достаточно, таймеров-опросов нет
+        keep = u[lock.NETWORKD_KEEP]
+        self.assertIn('ManageForeignRoutingPolicyRules=no', keep)
+        self.assertIn('ManageForeignRoutes=no', keep)
         sh = lock.script(egress())
         self.assertIn('/run/ra-egress', sh)
         self.assertIn('rollback)', sh)
