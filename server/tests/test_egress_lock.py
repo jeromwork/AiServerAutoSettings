@@ -67,7 +67,7 @@ class EgressLockTests(unittest.TestCase):
         proxy = {'server': '104.253.198.239'}
         lock.validate(egress(), proxy)
         for bad in ({'mode': 'off'}, {'exitIps': []}, {'exitIps': ['x']}, {'extra': 1}, {'dns': ['::1']},
-                    {'tunInterface': 'a b'}, {'directCidrs': ['1.2.3.4/20']}, {'singBoxUser': 'Bad;rm'},
+                    {'tunInterface': 'a b'}, {'directCidrs': ['1.2.3.4/20']}, {'directCidrs': ['109.199.96.1/32']}, {'directCidrs': ['77.91.72.183/32', '8.8.8.8/32']}, {'directCidrs': ['77.91.72.0/24']}, {'singBoxUser': 'Bad;rm'},
                     {'allow': [{'ip': '1.1.1.1', 'proto': 'icmp', 'port': 1}]}):
             with self.assertRaises(lock.Error, msg=bad):
                 lock.validate(egress(**bad), proxy)
@@ -124,9 +124,9 @@ class EgressLockTests(unittest.TestCase):
         self.assertIn('counter\n', text)
 
     def test_nft_options(self):
-        text = lock.nft(egress(singBoxUser='sing-box', dns=['9.9.9.9'], directCidrs=['109.199.96.1/32'], tunInterface='ra-tun', bridges=['mybr']))
+        text = lock.nft(egress(singBoxUser='sing-box', dns=['9.9.9.9'], directCidrs=['77.91.72.183/32'], tunInterface='ra-tun', bridges=['mybr']))
         self.assertIn('meta skuid "sing-box" ip daddr { 9.9.9.9 } udp dport 53 accept', text)
-        self.assertIn('ip daddr { 109.199.96.1/32 } accept', text)
+        self.assertIn('ip daddr { 77.91.72.183/32 } accept', text)
         self.assertIn('oifname "ra-tun" accept', text)
         self.assertIn('oifname "mybr" accept', text)
         self.assertNotIn('cgroupv2', text)
@@ -169,14 +169,24 @@ class EgressLockTests(unittest.TestCase):
         self.assertIn({'ip_is_private': True, 'outbound': 'direct-out'}, rules)
         self.assertEqual(new['outbounds'], LIVE['outbounds'])
         self.assertEqual(lock.patch_singbox(new, egress())[0], new)                       # идемпотентно
-        kept, _ = lock.patch_singbox(LIVE, egress(directCidrs=['109.199.96.1/32']))
+        kept, _ = lock.patch_singbox(LIVE, egress(directCidrs=['77.91.72.183/32']))
         self.assertEqual(kept['route']['rules'][-0 - 1], {'ip_is_private': True, 'outbound': 'direct-out'})
+        withdns = copy.deepcopy(LIVE)
+        withdns['route']['rules'].insert(0, {'port': 53, 'action': 'hijack-dns'})
+        rules = lock.patch_singbox(withdns, egress(directCidrs=['77.91.72.183/32']))[0]['route']['rules']
+        i = next(n for n, r in enumerate(rules) if r.get('action') == 'hijack-dns')
+        self.assertEqual(rules[i + 1], {'ip_cidr': ['77.91.72.183/32'], 'outbound': 'direct-out'})   # сразу после hijack-dns
+        self.assertEqual(lock.patch_singbox(kept, egress(directCidrs=['77.91.72.183/32']))[0], kept)  # идемпотентно
+        with self.assertRaises(Exception):
+            lock.patch_singbox(LIVE, egress(directCidrs=['8.8.8.8/32']))
+        with self.assertRaises(Exception):
+            lock.nft(egress(directCidrs=['8.8.8.8/32']))
 
     def test_singbox_directcidrs_keep_gateway(self):
         live = copy.deepcopy(LIVE)
-        live['route']['rules'].insert(1, {'ip_cidr': ['109.199.96.1/32'], 'outbound': 'direct-out'})
-        new, _ = lock.patch_singbox(live, egress(directCidrs=['109.199.96.1/32']))
-        self.assertIn({'ip_cidr': ['109.199.96.1/32'], 'outbound': 'direct-out'}, new['route']['rules'])
+        live['route']['rules'].insert(1, {'ip_cidr': ['77.91.72.183/32'], 'outbound': 'direct-out'})
+        new, _ = lock.patch_singbox(live, egress(directCidrs=['77.91.72.183/32']))
+        self.assertIn({'ip_cidr': ['77.91.72.183/32'], 'outbound': 'direct-out'}, new['route']['rules'])
 
     def test_singbox_rejects_unsafe(self):
         for rule in ({'domain_suffix': ['ru'], 'outbound': 'direct-out'}, {'inbound': ['tun-in'], 'outbound': 'direct-out'},

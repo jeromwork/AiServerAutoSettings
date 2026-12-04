@@ -13,7 +13,7 @@
     "dns": { "type": "array", "items": { "type": "string", "format": "ipv4" }, "description": "DNS, разрешённые только sing-box (нужно, если proxyOut.server — имя)" },
     "tunInterface": { "type": "string", "default": "tun0", "description": "Интерфейс TUN sing-box" },
     "bridges": { "type": "array", "items": { "type": "string" }, "description": "Мосты контейнеров (по умолчанию docker0, br-*, incusbr0, virbr0)" },
-    "directCidrs": { "type": "array", "items": { "type": "string" }, "description": "Публичные сети, оставляемые direct (например шлюз провайдера /32)" },
+    "directCidrs": { "type": "array", "maxItems": 1, "items": { "const": "77.91.72.183/32" }, "description": "Только прод S Parfum 77.91.72.183/32; другое запрещено" },
     "singBoxUser": { "type": "string", "description": "Пользователь службы sing-box; без него sing-box узнаётся по cgroup system.slice/sing-box.service" },
     "allow": {
       "type": "array", "maxItems": 16,
