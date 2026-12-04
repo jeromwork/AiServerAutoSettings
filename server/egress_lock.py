@@ -39,6 +39,9 @@ class Error(Exception):
     pass
 
 
+ALLOWED_DIRECT = '77.91.72.183/32'
+
+
 def require(ok, message):
     if not ok:
         raise Error(message)
@@ -103,8 +106,10 @@ def validate(egress, proxy=None):
     _iface(egress.get('tunInterface', 'tun0'), 'egress.tunInterface')
     for name in _list(egress.get('bridges', []), 'egress.bridges'):
         _iface(name, 'egress.bridges')
-    for net in _list(egress.get('directCidrs', []), 'egress.directCidrs'):
-        _net4(net, 'egress.directCidrs')
+    # Жёсткое правило владельца: прямой выход мимо замка — только к проду S Parfum, ничего другого и никогда.
+    direct = _list(egress.get('directCidrs', []), 'egress.directCidrs')
+    require(all(n == ALLOWED_DIRECT for n in direct) and len(direct) <= 1,
+            'egress.directCidrs: допустимо только ["%s"] (прод S Parfum), любое другое значение отвергается.' % ALLOWED_DIRECT)
     if egress.get('singBoxUser') is not None:
         require(isinstance(egress['singBoxUser'], str) and USER.fullmatch(egress['singBoxUser']) is not None, 'egress.singBoxUser: имя пользователя.')
     for item in _list(egress.get('allow', []), 'egress.allow', 16):
@@ -124,6 +129,7 @@ def _set(values):
 
 def nft(egress, drop_prefix='ra-egress-drop '):
     """Текст таблицы inet ra_egress. observe: те же правила, но вместо drop — только log+counter."""
+    require(set(egress.get('directCidrs') or []) <= {ALLOWED_DIRECT}, 'egress.directCidrs: допустимо только ' + ALLOWED_DIRECT)
     enforce = egress['mode'] == 'proxy-only'
     tun = egress.get('tunInterface', 'tun0')
     bridges = list(egress.get('bridges') or DEFAULT_BRIDGES)
@@ -177,6 +183,7 @@ def patch_singbox(config, egress):
     route = result.get('route', {})
     require(route.get('final') == 'proxy-out', 'sing-box: ожидается route.final=proxy-out.')
     direct = {o.get('tag') for o in result.get('outbounds', []) if o.get('type') == 'direct'}
+    require(set(egress.get('directCidrs') or []) <= {ALLOWED_DIRECT}, 'egress.directCidrs: допустимо только ' + ALLOWED_DIRECT)
     keep = [_net4(n, 'egress.directCidrs') for n in egress.get('directCidrs', [])]
     rules, changes = [], {'ports': [], 'cidrs': [], 'removed': 0}
     for original in route.get('rules', []):
@@ -219,6 +226,14 @@ def patch_singbox(config, egress):
             changes['removed'] += 1
             continue
         rules.append(rule)
+    if keep:
+        require('direct-out' in direct, 'sing-box: нет outbound direct-out для egress.directCidrs.')
+        own = {'ip_cidr': [ALLOWED_DIRECT], 'outbound': 'direct-out'}
+        if own not in rules:
+            at = next((i + 1 for i, r in enumerate(rules) if r.get('action') == 'hijack-dns'), None)
+            if at is None:
+                at = next((i for i, r in enumerate(rules) if r.get('ip_is_private') is True), len(rules))
+            rules.insert(at, own)
     result.setdefault('route', {})['rules'] = rules
     changes['ports'] = sorted(set(changes['ports']))
     return result, changes
