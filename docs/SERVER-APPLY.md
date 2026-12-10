@@ -468,6 +468,25 @@ ra-user remove eva --confirm eva              # снимок -> образ ra-re
 - Образ `ra-base` содержит libatomic1, tmux, провайдер-CLI Happier (codex, agy) и Syncthing 2.1.7 для Диска; выдача доустанавливает только недостающее.
 - На живом сервере `plan` безопасен; `add`/`apply` создают контейнер.
 
+### Мост «контейнер ↔ ПК хозяина» (`ra-pc-bridge-apply`)
+
+У каждого контейнера — своя пара ключей ed25519: приватный только в контейнере (`~/.ssh/id_ed25519`), публичный попадает на ПК
+хозяина скриптом `~/pc-bridge/pc-setup.ps1` (хозяин запускает его у себя в PowerShell от администратора). Доступ решают только ключи.
+Агент в контейнере знает из инструкций (`<!-- ra:pc-bridge -->` в `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`):
+`ssh pc "<cmd>"` — ПК хозяина, и только он.
+
+```bash
+ra-pc-bridge-apply <контейнер> [--pc-host <VPN-адрес ПК>] [--pc-user <логин ПК, по умолч. user>] [--user <пользователь контейнера>]
+```
+
+- Запуск на 77 от root, идемпотентно (повтор ничего не меняет, существующий ключ и `Host pc` не ломаются). К ПК скрипт не подключается.
+- Вызывается из `server/multiuser/ra-new-user` (принимает `--pc-host/--pc-user`, в конце печатает путь к `pc-setup.ps1`) и из `ra-user apply`
+  (часть `pcbridge`, если скрипт установлен на хосте).
+- Установка на 77: `ra-pc-bridge-apply` и `ra-new-user` -> `/usr/local/sbin/`, `templates/pc-bridge.md` -> `/usr/local/share/ra-skills/pc-bridge.md`.
+- `pc-setup.ps1`: ключ в `administrators_authorized_keys`, `PasswordAuthentication no`, `ListenAddress` закомментирован, правило брандмауэра
+  `sshd-ra-bridge` (22/tcp только с VPN-адреса сервера 77), перезапуск `sshd`.
+
+
 
 ## Выдача человека (`ra-issue`)
 

@@ -1,8 +1,16 @@
 #!/bin/bash
-# ra-new-user <имя> <файл-или-строка публичного ключа> [порт]  — идемпотентно, запускать на хосте 77 от root
+# ra-new-user <имя> <файл-или-строка публичного ключа> [порт] [--pc-host <адрес>] [--pc-user <логин ПК>]  — идемпотентно, запускать на хосте 77 от root
 set -euo pipefail
+PCH=(); ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pc-host|--pc-user) [ $# -ge 2 ] || { echo "$1 требует значение" >&2; exit 1; }; PCH+=("$1" "$2"); shift 2;;
+    *) ARGS+=("$1"); shift;;
+  esac
+done
+set -- "${ARGS[@]+"${ARGS[@]}"}"
 N="${1:-}"; K="${2:-}"; P="${3:-}"
-[[ "$N" =~ ^[a-z][a-z0-9_-]{1,30}$ ]] || { echo "usage: ra-new-user <имя a-z0-9_-> <ключ|файл> [порт]" >&2; exit 1; }
+[[ "$N" =~ ^[a-z][a-z0-9_-]{1,30}$ ]] || { echo "usage: ra-new-user <имя a-z0-9_-> <ключ|файл> [порт] [--pc-host <адрес>] [--pc-user <логин ПК>]" >&2; exit 1; }
 [ -n "$K" ] || { echo "нужен публичный ключ" >&2; exit 1; }
 [ -f "$K" ] && KEY="$(head -n1 "$K")" || KEY="$K"
 [[ "$KEY" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+)\  ]] || { echo "это не публичный ключ SSH" >&2; exit 1; }
@@ -103,6 +111,10 @@ if [ -f /usr/local/share/ra-skills/folder-sync.md ]; then
   done
 fi
 
+# мост к ПК хозяина: ключ контейнера, Host pc, pc-setup.ps1, инструкции агентам (вся логика — в ra-pc-bridge-apply)
+BR=/usr/local/sbin/ra-pc-bridge-apply; [ -x "$BR" ] || BR="$(dirname "$(readlink -f "$0")")/ra-pc-bridge-apply"
+PCOUT="$("$BR" "$N" --user "$N" "${PCH[@]+"${PCH[@]}"}" 2>&1)" || { echo "pc-bridge: не применён: $PCOUT" >&2; PCOUT=""; }
+
 IP="$(incus list "$N" -c 4 --format csv | awk '{print $1}')"
 echo "имя:      $N"
 echo "IP:       $IP"
@@ -113,3 +125,5 @@ echo "codex:    $(U 'codex --version' 2>&1 | tail -1)"
 echo "happier:  $(U '~/.local/bin/happier --version' 2>&1 | tail -1)"
 echo "mutagen:  $(X mutagen version 2>&1 | tail -1)"
 echo "tmux:     $(X tmux -V)"
+[ -z "$PCOUT" ] || echo "pc-setup: в контейнере /home/$N/pc-bridge/pc-setup.ps1 (хозяину — запустить на ПК в PowerShell от администратора)"
+[ -z "$PCOUT" ] || echo "$PCOUT" | grep -E '^(отпечаток|изменено)'
