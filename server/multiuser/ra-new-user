@@ -1,0 +1,115 @@
+#!/bin/bash
+# ra-new-user <имя> <файл-или-строка публичного ключа> [порт]  — идемпотентно, запускать на хосте 77 от root
+set -euo pipefail
+N="${1:-}"; K="${2:-}"; P="${3:-}"
+[[ "$N" =~ ^[a-z][a-z0-9_-]{1,30}$ ]] || { echo "usage: ra-new-user <имя a-z0-9_-> <ключ|файл> [порт]" >&2; exit 1; }
+[ -n "$K" ] || { echo "нужен публичный ключ" >&2; exit 1; }
+[ -f "$K" ] && KEY="$(head -n1 "$K")" || KEY="$K"
+[[ "$KEY" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+)\  ]] || { echo "это не публичный ключ SSH" >&2; exit 1; }
+X() { incus exec "$N" -- "$@"; }
+U() { incus exec "$N" -- sudo -u "$N" -H bash -lc "$1"; }
+
+if incus info "$N" >/dev/null 2>&1; then
+  P="$(incus config device get "$N" "ssh-port" listen 2>/dev/null | sed 's/.*://' || true)"
+  P="${P:-$(incus config device list "$N" | grep -o 'ssh[0-9]*' | head -1 | tr -d ssh)}"
+else
+  if [ -z "$P" ]; then
+    used="$(incus list --format json | grep -o 'tcp:0.0.0.0:[0-9]*' | sed 's/.*://' | sort -u; ss -ltn | awk 'NR>1{sub(/.*:/,"",$4);print $4}')"
+    P=2223; while echo "$used" | grep -qx "$P"; do P=$((P+1)); done
+  fi
+  incus launch ra-base "$N" -p ra-user >/dev/null
+  incus config set "$N" security.idmap.isolated=true; incus restart "$N"; sleep 8
+fi
+# порт уже занят чужим устройством?
+if ! incus config device show "$N" | grep -q "^ssh$P:"; then
+  if incus list --format json | grep -q "tcp:0.0.0.0:$P\""; then echo "порт $P занят" >&2; exit 1; fi
+  incus config device add "$N" "ssh$P" proxy listen=tcp:0.0.0.0:$P connect=tcp:127.0.0.1:22 >/dev/null
+fi
+# ждём сеть
+for i in $(seq 1 60); do X true 2>/dev/null && X getent hosts deb.debian.org >/dev/null 2>&1 && break || X ip -4 addr show eth0 2>/dev/null | grep -q inet && break; sleep 2; done
+for i in $(seq 1 30); do X systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break; sleep 2; done
+
+# пользователь, sudo, ключ
+X id "$N" >/dev/null 2>&1 || X useradd -m -s /bin/bash -G sudo "$N"
+X usermod -aG sudo "$N"
+echo "$N ALL=(ALL) NOPASSWD:ALL" | X tee "/etc/sudoers.d/90-$N" >/dev/null; X chmod 440 "/etc/sudoers.d/90-$N"
+X install -d -m700 -o "$N" -g "$N" "/home/$N/.ssh"
+X touch "/home/$N/.ssh/authorized_keys"
+X grep -qxF "$KEY" "/home/$N/.ssh/authorized_keys" || echo "$KEY" | X tee -a "/home/$N/.ssh/authorized_keys" >/dev/null
+X chown "$N:$N" "/home/$N/.ssh/authorized_keys"; X chmod 600 "/home/$N/.ssh/authorized_keys"
+# AllowUsers
+F=/etc/ssh/sshd_config.d/10-ra.conf
+X bash -c "grep -q '^AllowUsers' $F && { grep '^AllowUsers' $F | tr ' ' '\n' | grep -qx '$N' || sed -i '/^AllowUsers/ s/\$/ $N/' $F; } || echo 'AllowUsers $N' >> $F"
+X bash -c "systemctl enable --now ssh >/dev/null 2>&1; systemctl reload ssh"
+X loginctl enable-linger "$N"
+# изоляция uid: доступ к общему токену Codex через ACL на хостовый uid пользователя
+if [ -d /srv/agent-auth/codex-live ]; then
+  B="$(incus config get "$N" volatile.idmap.base)"; HU=$((B + $(X id -u "$N")))
+  setfacl -m u:$HU:rwx /srv/agent-auth/codex-live; setfacl -d -m u:$HU:rw /srv/agent-auth/codex-live
+  [ -f /srv/agent-auth/codex-live/auth.json ] && setfacl -m u:$HU:rw /srv/agent-auth/codex-live/auth.json
+fi
+
+# ПО: ставим только отсутствующее
+need=""; for p in openssh-server git curl tmux ca-certificates; do X dpkg -s $p >/dev/null 2>&1 || need="$need $p"; done
+[ -z "$need" ] || X bash -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $need >/dev/null"
+if ! X bash -c 'command -v node >/dev/null && [ "$(node -p "process.versions.node.split(\".\")[0]")" -ge 22 ]'; then
+  X bash -c "curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs >/dev/null"
+fi
+X bash -c 'command -v codex >/dev/null' || X npm i -g @openai/codex >/dev/null 2>&1
+X bash -c "command -v claude >/dev/null" || X npm i -g @anthropic-ai/claude-code >/dev/null 2>&1
+X bash -c "command -v gemini >/dev/null" || X npm i -g @google/gemini-cli >/dev/null 2>&1
+X bash -c 'command -v mutagen >/dev/null' || X bash -c "cd /tmp && curl -fsSL -o m.tgz https://github.com/mutagen-io/mutagen/releases/download/v0.18.1/mutagen_linux_amd64_v0.18.1.tar.gz && tar xzf m.tgz mutagen mutagen-agents.tar.gz && install -m755 mutagen /usr/local/bin/mutagen && install -m644 mutagen-agents.tar.gz /usr/local/bin/ && rm -f m.tgz mutagen mutagen-agents.tar.gz"
+U 'test -x ~/.happier/bin/happier || curl -fsSL https://happier.dev/install | bash >/dev/null 2>&1; mkdir -p ~/.local/bin; [ -e ~/.local/bin/happier ] || ln -s ~/.happier/bin/happier ~/.local/bin/happier'
+U 'grep -q ".local/bin" ~/.profile ~/.bashrc 2>/dev/null || echo "export PATH=\$HOME/.local/bin:\$PATH" >> ~/.profile'
+
+U 'mkdir -p ~/.config/systemd/user ~/.local/bin; cat > ~/.config/systemd/user/mutagen.service <<EOF
+[Unit]
+Description=Mutagen daemon
+[Service]
+ExecStart=/usr/local/bin/mutagen daemon run
+Restart=always
+[Install]
+WantedBy=default.target
+EOF
+cat > ~/no-keepalive.cjs <<EOF
+// Не переиспользовать keep-alive сокеты: прокси-tun рвёт простаивающие туннели -> ECONNRESET на повторном запросе
+const http=require("http"),https=require("https");
+http.globalAgent=new http.Agent({keepAlive:false});
+https.globalAgent=new https.Agent({keepAlive:false});
+EOF
+cat > ~/.local/bin/happier-node <<'"'"'EOF'"'"'
+#!/bin/sh
+D=$(ls -d $HOME/.happier/cli/versions/*/ | sort -V | tail -1)
+exec node --require $HOME/no-keepalive.cjs ${D}package-dist/index.mjs "$@"
+EOF
+chmod +x ~/.local/bin/happier-node'
+U 'd=~/.config/systemd/user/happier-daemon.default.service.d; mkdir -p $d; cat > $d/codex.conf <<EOF2
+[Service]
+Environment=HAPPIER_CODEX_PATH=$(find /usr/local/lib/node_modules /usr/lib/node_modules -type f -name codex -path "*vendor*" -path "*bin/codex" 2>/dev/null | head -1)
+Environment=HAPPIER_GEMINI_PATH=/usr/bin/gemini
+Environment=PATH=$HOME/.happier/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/local/lib/node_modules/.bin:/usr/local/sbin:/usr/sbin:/sbin:/bin
+EOF2'
+U 'export XDG_RUNTIME_DIR=/run/user/$(id -u); for i in $(seq 1 15); do [ -S $XDG_RUNTIME_DIR/bus ] && break; sleep 1; done; systemctl --user daemon-reload; systemctl --user enable --now mutagen' || echo "mutagen: не запущен"
+
+# скилл folder-sync для Claude/Codex/Gemini (источник: /usr/local/share/ra-skills/folder-sync.md)
+if [ -f /usr/local/share/ra-skills/folder-sync.md ]; then
+  S=/usr/local/share/ra-skills/folder-sync.md
+  U 'mkdir -p ~/.claude/skills/folder-sync ~/.codex/skills/folder-sync ~/.gemini'
+  for d in .claude/skills/folder-sync .codex/skills/folder-sync; do
+    X install -m644 -o "$N" -g "$N" /dev/null "/home/$N/$d/SKILL.md"; incus file push "$S" "$N/home/$N/$d/SKILL.md" >/dev/null; X chown "$N:$N" "/home/$N/$d/SKILL.md"
+  done
+  for f in .codex/AGENTS.md .gemini/GEMINI.md; do
+    U "grep -q 'folder-sync' ~/$f 2>/dev/null || printf '\n## Синхронизация папок с ПК (folder-sync)\nНа просьбы «подключи/отключи папку», «синхронизируй», «mutagen» - прочитай и выполни ~/.claude/skills/folder-sync/SKILL.md.\n' >> ~/$f"
+  done
+fi
+
+IP="$(incus list "$N" -c 4 --format csv | awk '{print $1}')"
+echo "имя:      $N"
+echo "IP:       $IP"
+echo "порт:     $P"
+echo "вход:     ssh -p $P $N@77.216.164.174"
+echo "node:     $(X node -v)"
+echo "codex:    $(U 'codex --version' 2>&1 | tail -1)"
+echo "happier:  $(U '~/.local/bin/happier --version' 2>&1 | tail -1)"
+echo "mutagen:  $(X mutagen version 2>&1 | tail -1)"
+echo "tmux:     $(X tmux -V)"
