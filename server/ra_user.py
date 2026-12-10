@@ -465,6 +465,15 @@ class Engine:
         self.save_state(ssh=dict(port=port))
         return self.row('ssh', 'ready', 'вход по ssh: порт %s, ключей добавлено %d' % (port, len(missing)))
 
+    def pc_bridge(self, apply):
+        """Мост к ПК хозяина: общий скрипт хоста (ключ контейнера, Host pc, pc-setup.ps1, инструкции агентам). Нет скрипта — пропуск."""
+        script = '/usr/local/sbin/ra-pc-bridge-apply'
+        if not apply or not self.s.path(script).exists() or self.box() is None:
+            return None
+        out = self.s.run([script, self.name, '--user', 'user'], check=False, timeout=120)
+        require(out.returncode == 0, 'мост к ПК не применён (ra-pc-bridge-apply).')
+        return self.row('pcbridge', 'ready', 'мост к ПК: ключ контейнера и pc-setup.ps1 на месте')
+
     def web(self, apply):
         """Свой Happier-веб в контейнере: 127.0.0.1:47831 контейнера (ПК пробрасывает его через ssh)."""
         box = self.box()
@@ -758,6 +767,7 @@ class Engine:
             return self.rows
         self.part('happier', lambda: self.happier(apply))
         self.part('ssh', lambda: self.ssh(apply))
+        self.part('pcbridge', lambda: self.pc_bridge(apply))
         self.part('lab', lambda: module('ra_user_lab').part(self, apply))
         self.part('web', lambda: self.web(apply))
         self.part('accounts', lambda: self.accounts_part(apply))

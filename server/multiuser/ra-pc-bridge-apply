@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""ra-pc-bridge-apply <контейнер> [--pc-host <адрес>] [--pc-user <логин ПК, по умолч. user>] [--user <пользователь контейнера>]
+
+Мост «контейнер Incus <-> ПК хозяина» на ключах. Запускать на хосте 77 от root. Идемпотентно (повтор ничего не меняет).
+  a) ключ ~/.ssh/id_ed25519 пользователя контейнера (существующий не трогаем);
+  b) ~/.ssh/config: блок `Host pc` (существующий не ломаем, дописываем недостающие опции);
+  c) ~/pc-bridge/pc-setup.ps1 — скрипт для ПК хозяина (PowerShell от администратора);
+  d) блок инструкций между <!-- ra:pc-bridge --> ... <!-- /ra:pc-bridge --> в ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md.
+Приватный ключ нигде не печатается. К ПК скрипт не подключается."""
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SERVER_VPN_IP = '192.168.87.25'
+OPEN, CLOSE = '<!-- ra:pc-bridge -->', '<!-- /ra:pc-bridge -->'
+DOC_FILES = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.md']
+TEMPLATES = [Path(__file__).resolve().parent / 'templates' / 'pc-bridge.md', Path('/usr/local/share/ra-skills/pc-bridge.md')]
+
+PS1 = r"""# pc-setup.ps1 - run in PowerShell AS ADMINISTRATOR on the owner's PC. Safe to run many times.
+# Allows the key of container "@CONTAINER@" (server bridge) to log in over SSH. Password login is turned off.
+$ErrorActionPreference = 'Stop'
+$ServerVpnIp = '@SERVER_IP@'
+$PubKey = '@PUBKEY@'
+
+$Dir = 'C:\ProgramData\ssh'
+$AuthFile = Join-Path $Dir 'administrators_authorized_keys'
+$Cfg = Join-Path $Dir 'sshd_config'
+$Utf8 = New-Object System.Text.UTF8Encoding($false)
+
+if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+    throw 'OpenSSH Server is not installed. Install: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 ; then start sshd once and run this script again.'
+}
+Set-Service sshd -StartupType Automatic
+if (-not (Test-Path $Cfg)) { Start-Service sshd; Start-Sleep -Seconds 2 }
+
+# 1. public key
+$keyId = ($PubKey -split '\s+')[0..1] -join ' '
+$lines = @()
+if (Test-Path $AuthFile) { $lines = @(Get-Content -LiteralPath $AuthFile) }
+if (-not ($lines | Where-Object { $_ -like "$keyId*" })) {
+    $lines += $PubKey
+    [System.IO.File]::WriteAllLines($AuthFile, [string[]]$lines, $Utf8)
+    Write-Host 'key added'
+} else { Write-Host 'key already present' }
+icacls $AuthFile /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null
+
+# 2. sshd_config: PasswordAuthentication no, ListenAddress commented out
+$old = @(Get-Content -LiteralPath $Cfg)
+$new = New-Object System.Collections.Generic.List[string]
+$matchAt = -1; $pwdDone = $false
+foreach ($l in $old) {
+    if ($matchAt -lt 0 -and $l -match '^\s*Match\s') { $matchAt = $new.Count }
+    if ($matchAt -lt 0 -and $l -match '^\s*#?\s*PasswordAuthentication\s') {
+        if (-not $pwdDone) { $new.Add('PasswordAuthentication no'); $pwdDone = $true }
+        continue
+    }
+    if ($l -match '^\s*ListenAddress\s') { $new.Add('#' + $l.TrimStart()); continue }
+    $new.Add($l)
+}
+if (-not $pwdDone) {
+    if ($matchAt -ge 0) { $new.Insert($matchAt, 'PasswordAuthentication no') } else { $new.Add('PasswordAuthentication no') }
+}
+if (($old -join "`n") -ne ($new -join "`n")) {
+    Copy-Item -LiteralPath $Cfg -Destination "$Cfg.bak-ra-bridge" -Force:$false -ErrorAction SilentlyContinue
+    [System.IO.File]::WriteAllLines($Cfg, [string[]]$new, $Utf8)
+    & "$env:WINDIR\System32\OpenSSH\sshd.exe" -t
+    if ($LASTEXITCODE -ne 0) {
+        Copy-Item -LiteralPath "$Cfg.bak-ra-bridge" -Destination $Cfg -Force
+        throw 'sshd_config check failed; the previous file was restored.'
+    }
+    Write-Host 'sshd_config updated'
+} else { Write-Host 'sshd_config already fine' }
+
+# 3. firewall: port 22 from the server VPN address only
+$rule = Get-NetFirewallRule -Name 'sshd-ra-bridge' -ErrorAction SilentlyContinue
+if (-not $rule) {
+    New-NetFirewallRule -Name 'sshd-ra-bridge' -DisplayName 'SSH from RA server (bridge)' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress $ServerVpnIp -Action Allow -Profile Any | Out-Null
+    Write-Host 'firewall rule created'
+} else {
+    Set-NetFirewallRule -Name 'sshd-ra-bridge' -RemoteAddress $ServerVpnIp -Enabled True
+    Write-Host 'firewall rule present'
+}
+
+# 4. restart and show listeners
+Restart-Service sshd
+netstat -an | findstr ":22 "
+"""
+
+
+def sh(args, input=None, check=True, timeout=60):
+    r = subprocess.run(args, input=input, text=True, capture_output=True, timeout=timeout)
+    if check and r.returncode != 0:
+        # вывод команд может содержать лишнее: печатаем только код и первую строку ошибки
+        raise SystemExit('ra-pc-bridge-apply: команда не выполнена (%s, код %d): %s' % (args[0:3], r.returncode, (r.stderr or '').strip().splitlines()[:1]))
+    return r
+
+
+class Box:
+    def __init__(self, name, user):
+        self.name = name
+        self.changes = []
+        r = sh(['incus', 'info', name], check=False)
+        if r.returncode != 0 or 'Status: RUNNING' not in r.stdout:
+            raise SystemExit('ra-pc-bridge-apply: контейнер %s не найден или не запущен' % name)
+        self.user = user or self.detect_user()
+        pw = sh(['incus', 'exec', name, '--', 'getent', 'passwd', self.user], check=False).stdout.strip().split(':')
+        if len(pw) < 6:
+            raise SystemExit('ra-pc-bridge-apply: в контейнере %s нет пользователя %s' % (name, self.user))
+        self.uid, self.gid, self.home = pw[2], pw[3], pw[5]
+
+    def root(self, *a, input=None, check=True):
+        return sh(['incus', 'exec', self.name, '--', *a], input=input, check=check)
+
+    def detect_user(self):
+        out = self.root('sh', '-c', "grep -h '^AllowUsers' /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true").stdout
+        names = [n for line in out.splitlines() for n in line.split()[1:]]
+        # пользователь из ra-base (`user`) есть везде; создатель ra-new-user — отдельное имя
+        for n in [x for x in names if x not in ('user', 'root')] + ['user']:
+            if self.root('getent', 'passwd', n, check=False).returncode == 0:
+                return n
+        raise SystemExit('ra-pc-bridge-apply: не найден пользователь контейнера (AllowUsers)')
+
+    def as_user(self, script, input=None, check=True):
+        return sh(['incus', 'exec', self.name, '--user', self.uid, '--group', self.gid, '--env', 'HOME=' + self.home, '--cwd', self.home,
+                   '--', 'sh', '-c', script], input=input, check=check)
+
+    def read(self, rel):
+        r = self.as_user('cat "$HOME/%s"' % rel, check=False)
+        return r.stdout if r.returncode == 0 else None
+
+    def write(self, rel, text, mode='600', what=''):
+        """Пишет файл от имени пользователя, только если содержимое изменилось."""
+        if self.read(rel) == text:
+            return False
+        d = os.path.dirname(rel)
+        self.as_user('umask 077; %s cat > "$HOME/%s.new" && chmod %s "$HOME/%s.new" && mv "$HOME/%s.new" "$HOME/%s"'
+                     % ('mkdir -p "$HOME/%s" &&' % d if d else '', rel, mode, rel, rel, rel), input=text)
+        self.changes.append(what or rel)
+        return True
+
+
+def ensure_key(b):
+    pub = '.ssh/id_ed25519.pub'
+    if b.as_user('test -f "$HOME/.ssh/id_ed25519"', check=False).returncode != 0:
+        b.as_user('umask 077; mkdir -p "$HOME/.ssh" && ssh-keygen -q -t ed25519 -N "" -C "%s@77-pc" -f "$HOME/.ssh/id_ed25519"' % b.name)
+        b.changes.append('key')
+    elif b.as_user('test -f "$HOME/%s"' % pub, check=False).returncode != 0:
+        b.as_user('ssh-keygen -y -f "$HOME/.ssh/id_ed25519" > "$HOME/%s"' % pub)
+        b.changes.append('pubkey')
+    text = b.read(pub).strip()
+    fp = b.as_user('ssh-keygen -lf "$HOME/%s"' % pub).stdout.split()[1]
+    return text, fp
+
+
+def merge_config(text, pc_host, pc_user):
+    lines = text.splitlines() if text else []
+    start = next((i for i, l in enumerate(lines) if re.match(r'\s*Host\s+pc\s*$', l, re.I)), None)
+    defaults = [('IdentityFile', '~/.ssh/id_ed25519'), ('IdentitiesOnly', 'yes'), ('BatchMode', 'yes'), ('ConnectTimeout', '10')]
+    if start is None:
+        block = ['Host pc']
+        block.append('  HostName ' + pc_host if pc_host else '  # HostName <задать VPN-адрес ПК>')
+        block.append('  User ' + (pc_user or 'user'))
+        block += ['  %s %s' % kv for kv in defaults]
+        return '\n'.join(lines + ([''] if lines and lines[-1].strip() else []) + block) + '\n'
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r'\s*(Host|Match)\s', lines[i], re.I)), len(lines))
+    block = lines[start + 1:end]
+    while block and not block[-1].strip():
+        block.pop()
+
+    def find(key):
+        return next((i for i, l in enumerate(block) if re.match(r'\s*%s\s+\S' % key, l, re.I)), None)
+
+    def setopt(key, value, override):
+        i = find(key)
+        if i is None:
+            block.append('  %s %s' % (key, value))
+        elif override and block[i].split(None, 1)[1].strip() != value:
+            block[i] = '  %s %s' % (key, value)
+
+    if pc_host:
+        setopt('HostName', pc_host, True)
+    elif find('HostName') is None and not any(re.match(r'\s*#\s*HostName\b', l, re.I) for l in block):
+        block.append('  # HostName <задать VPN-адрес ПК>')
+    setopt('User', pc_user or 'user', bool(pc_user))
+    for k, v in defaults:
+        setopt(k, v, False)
+    while block and not block[-1].strip():
+        block.pop()
+    tail = lines[end:]
+    return '\n'.join(lines[:start + 1] + block + ([''] if tail else []) + tail) + '\n'
+
+
+def ensure_config(b, pc_host, pc_user):
+    cur = b.read('.ssh/config')
+    new = merge_config(cur or '', pc_host, pc_user)
+    b.write('.ssh/config', new, '600', 'config')
+
+
+def ensure_ps1(b, pub):
+    text = PS1.replace('@CONTAINER@', b.name).replace('@SERVER_IP@', SERVER_VPN_IP).replace('@PUBKEY@', pub)
+    b.write('pc-bridge/pc-setup.ps1', text, '644', 'pc-setup')
+    return b.home + '/pc-bridge/pc-setup.ps1'
+
+
+def ensure_docs(b):
+    body = next((p.read_text() for p in TEMPLATES if p.exists()), None)
+    if body is None:
+        raise SystemExit('ra-pc-bridge-apply: нет шаблона pc-bridge.md')
+    block = OPEN + '\n' + body.strip('\n') + '\n' + CLOSE
+    for rel in DOC_FILES:
+        cur = b.read(rel)
+        if cur is not None and OPEN in cur and CLOSE in cur:
+            new = re.sub(re.escape(OPEN) + r'.*?' + re.escape(CLOSE), lambda m: block, cur, count=1, flags=re.S)
+        elif cur:
+            new = cur + ('' if cur.endswith('\n') else '\n') + '\n' + block + '\n'
+        else:
+            new = block + '\n'
+        b.write(rel, new, '644', rel)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('container')
+    ap.add_argument('--pc-host')
+    ap.add_argument('--pc-user')
+    ap.add_argument('--user', help='пользователь контейнера (по умолчанию из AllowUsers)')
+    a = ap.parse_args()
+    if os.geteuid() != 0:
+        raise SystemExit('ra-pc-bridge-apply: запускать от root на хосте')
+    b = Box(a.container, a.user)
+    pub, fp = ensure_key(b)
+    ensure_config(b, a.pc_host, a.pc_user)
+    setup = ensure_ps1(b, pub)
+    ensure_docs(b)
+    print('контейнер:  %s (пользователь %s)' % (b.name, b.user))
+    print('отпечаток:  %s' % fp)
+    print('изменено:   %s' % (', '.join(b.changes) or 'ничего'))
+    print('pc-setup:   %s (в контейнере %s)' % (setup, b.name))
+
+
+if __name__ == '__main__':
+    main()
