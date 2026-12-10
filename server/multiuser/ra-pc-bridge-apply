@@ -20,7 +20,7 @@ DOC_FILES = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.md']
 TEMPLATES = [Path(__file__).resolve().parent / 'templates' / 'pc-bridge.md', Path('/usr/local/share/ra-skills/pc-bridge.md')]
 
 PS1 = r"""# pc-setup.ps1 - run in PowerShell AS ADMINISTRATOR on the owner's PC. Safe to run many times.
-# Allows the key of container "@CONTAINER@" (server bridge) to log in over SSH. Password login is turned off.
+# Allows the key of container "@CONTAINER@" (server bridge) to log in over SSH. Password and keyboard-interactive login are turned off.
 $ErrorActionPreference = 'Stop'
 $ServerVpnIp = '@SERVER_IP@'
 $PubKey = '@PUBKEY@'
@@ -47,22 +47,18 @@ if (-not ($lines | Where-Object { $_ -like "$keyId*" })) {
 } else { Write-Host 'key already present' }
 icacls $AuthFile /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" | Out-Null
 
-# 2. sshd_config: PasswordAuthentication no, ListenAddress commented out
+# 2. sshd_config: password and keyboard-interactive login off, ListenAddress commented out
 $old = @(Get-Content -LiteralPath $Cfg)
 $new = New-Object System.Collections.Generic.List[string]
-$matchAt = -1; $pwdDone = $false
+$authLines = @('PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'ChallengeResponseAuthentication no')
+$matchAt = -1
 foreach ($l in $old) {
     if ($matchAt -lt 0 -and $l -match '^\s*Match\s') { $matchAt = $new.Count }
-    if ($matchAt -lt 0 -and $l -match '^\s*#?\s*PasswordAuthentication\s') {
-        if (-not $pwdDone) { $new.Add('PasswordAuthentication no'); $pwdDone = $true }
-        continue
-    }
+    if ($matchAt -lt 0 -and $l -match '^\s*#?\s*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication)\s') { continue }
     if ($l -match '^\s*ListenAddress\s') { $new.Add('#' + $l.TrimStart()); continue }
     $new.Add($l)
 }
-if (-not $pwdDone) {
-    if ($matchAt -ge 0) { $new.Insert($matchAt, 'PasswordAuthentication no') } else { $new.Add('PasswordAuthentication no') }
-}
+if ($matchAt -ge 0) { $new.InsertRange($matchAt, [string[]]$authLines) } else { $new.AddRange([string[]]$authLines) }
 if (($old -join "`n") -ne ($new -join "`n")) {
     Copy-Item -LiteralPath $Cfg -Destination "$Cfg.bak-ra-bridge" -Force:$false -ErrorAction SilentlyContinue
     [System.IO.File]::WriteAllLines($Cfg, [string[]]$new, $Utf8)
