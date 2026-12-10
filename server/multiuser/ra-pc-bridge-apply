@@ -45,7 +45,7 @@ if (-not ($lines | Where-Object { $_ -like "$keyId*" })) {
     [System.IO.File]::WriteAllLines($AuthFile, [string[]]$lines, $Utf8)
     Write-Host 'key added'
 } else { Write-Host 'key already present' }
-icacls $AuthFile /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null
+icacls $AuthFile /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F" | Out-Null
 
 # 2. sshd_config: PasswordAuthentication no, ListenAddress commented out
 $old = @(Get-Content -LiteralPath $Cfg)
