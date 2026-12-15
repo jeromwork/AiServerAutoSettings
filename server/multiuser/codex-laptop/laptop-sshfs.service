@@ -1,0 +1,13 @@
+[Unit]
+Description=sshfs: диск ноутбука (C:/Users/user/Disk) в ~/laptop
+After=network-online.target
+
+[Service]
+ExecStartPre=-/bin/fusermount3 -uz %h/laptop
+ExecStart=/usr/bin/sshfs -f laptop:/C:/Users/user/Disk %h/laptop -o reconnect,ServerAliveInterval=15,ServerAliveCountMax=3,uid=@UID@,gid=@GID@,ssh_command=ssh\040-o\040ControlMaster=no\040-o\040ControlPath=none
+ExecStop=/bin/fusermount3 -u %h/laptop
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

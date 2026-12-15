@@ -1,0 +1,4 @@
+#!/bin/sh
+export CODEX_HOME="$HOME/.codex-laptop"
+if [ -n "$SSH_ORIGINAL_COMMAND" ]; then exec "${SHELL:-/bin/bash}" -c "$SSH_ORIGINAL_COMMAND"; fi
+exec "${SHELL:-/bin/bash}" -l

@@ -1,0 +1,13 @@
+# model = ... (install.sh переносит строки model* из ~/.codex/config.toml, если они есть)
+approval_policy = "on-request"
+sandbox_mode = "danger-full-access"   # команды всё равно идут на ноутбук через MCP; песочница контейнера тут не нужна
+
+[features]
+shell_tool = false
+unified_exec = false
+
+[mcp_servers.laptop]
+command = "python3"
+args = ["@HOME@/.local/share/codex-laptop/laptop_mcp.py"]
+startup_timeout_sec = 20
+tool_timeout_sec = 1900
