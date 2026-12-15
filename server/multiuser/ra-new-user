@@ -1,10 +1,11 @@
 #!/bin/bash
-# ra-new-user <имя> <файл-или-строка публичного ключа> [порт] [--pc-host <адрес>] [--pc-user <логин ПК>]  — идемпотентно, запускать на хосте 77 от root
+# ra-new-user <имя> <файл-или-строка публичного ключа> [порт] [--pc-host <адрес>] [--pc-user <логин ПК>] [--pc-path <папка проекта на ПК>] [--owner <имя хозяина в род. падеже> --owner-dat <в дат.>]  — идемпотентно, запускать на хосте 77 от root
 set -euo pipefail
-PCH=(); ARGS=()
+PCH=(); ARGS=(); RUL=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --pc-host|--pc-user) [ $# -ge 2 ] || { echo "$1 требует значение" >&2; exit 1; }; PCH+=("$1" "$2"); shift 2;;
+    --pc-path|--owner|--owner-dat) [ $# -ge 2 ] || { echo "$1 требует значение" >&2; exit 1; }; RUL+=("$1" "$2"); shift 2;;
     *) ARGS+=("$1"); shift;;
   esac
 done
@@ -125,6 +126,10 @@ fi
 BR=/usr/local/sbin/ra-pc-bridge-apply; [ -x "$BR" ] || BR="$(dirname "$(readlink -f "$0")")/ra-pc-bridge-apply"
 PCOUT="$("$BR" "$N" --user "$N" "${PCH[@]+"${PCH[@]}"}" 2>&1)" || { echo "pc-bridge: не применён: $PCOUT" >&2; PCOUT=""; }
 
+# правило «тяжёлое — только на ПК хозяина»: инструкции агентам, обёртки npm/tsc/docker…, хук Claude (вся логика — в ra-agent-rules-apply)
+RA=/usr/local/sbin/ra-agent-rules-apply; [ -x "$RA" ] || RA="$(dirname "$(readlink -f "$0")")/ra-agent-rules-apply"
+"$RA" "$N" --user "$N" "${RUL[@]+"${RUL[@]}"}" >/dev/null || echo "agent-rules: не применено" >&2
+
 IP="$(incus list "$N" -c 4 --format csv | awk '{print $1}')"
 echo "имя:      $N"
 echo "IP:       $IP"
@@ -136,4 +141,4 @@ echo "happier:  $(U '~/.local/bin/happier --version' 2>&1 | tail -1)"
 echo "mutagen:  $(X mutagen version 2>&1 | tail -1)"
 echo "tmux:     $(X tmux -V)"
 [ -z "$PCOUT" ] || echo "pc-setup: в контейнере /home/$N/pc-bridge/pc-setup.ps1 (хозяину — запустить на ПК в PowerShell от администратора)"
-[ -z "$PCOUT" ] || echo "$PCOUT" | grep -E '^(отпечаток|изменено)'
+[ -z "$PCOUT" ] || echo "$PCOUT" | grep -E '^(отпечаток|изменено|доступ к ПК)'

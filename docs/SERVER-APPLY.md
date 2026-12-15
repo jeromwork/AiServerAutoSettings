@@ -483,6 +483,11 @@ ra-pc-bridge-apply <контейнер> [--pc-host <VPN-адрес ПК>] [--pc-
 - Вызывается из `server/multiuser/ra-new-user` (принимает `--pc-host/--pc-user`, в конце печатает путь к `pc-setup.ps1`) и из `ra-user apply`
   (часть `pcbridge`, если скрипт установлен на хосте).
 - Установка на 77: `ra-pc-bridge-apply` и `ra-new-user` -> `/usr/local/sbin/`, `templates/pc-bridge.md` -> `/usr/local/share/ra-skills/pc-bridge.md`.
+- **Сетевой запрет** (по умолчанию закрыто): из контейнеров (`incusbr0`) к любому адресу `192.168.87.0/24` — drop, кроме служебных
+  (`OPEN_DST`: .1, .25, .188 gitlab) и пары «ПК . контейнер» (таблица `inet ra_pc_bridge`, forward, priority -20). Пары — `/etc/ra/pc-bridge.pairs`
+  (контейнер, IP ПК, IP контейнера), правила — `/etc/nftables.d/77-pc-bridge.nft` (генерирует скрипт; грузит `ra-pc-bridge.service` при загрузке,
+  юнит скрипт создаёт сам). IP ПК — из `--pc-host` или `Host pc` контейнера; нет IP — нет доступа ни к одному ПК. Один ПК — один контейнер.
+  IP контейнера закрепляется (`incus config device override <к> eth0 ipv4.address=`). Новый служебный адрес клиники — в `OPEN_DST`.
 - `pc-setup.ps1`: ключ в `administrators_authorized_keys`, `PasswordAuthentication no`, `ListenAddress` закомментирован, правило брандмауэра
   `sshd-ra-bridge` (22/tcp только с VPN-адреса сервера 77), перезапуск `sshd`.
 

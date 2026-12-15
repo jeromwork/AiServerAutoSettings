@@ -30,5 +30,30 @@ class MergeConfig(unittest.TestCase):
         self.assertNotIn('1.2.3.4', new)
 
 
+class Nft(unittest.TestCase):
+    def test_valid_pc_ip(self):
+        self.assertTrue(pb.valid_pc_ip('192.168.87.23'))
+        for bad in ('192.168.87.188', '192.168.87.25', '192.168.88.5', '192.168.87.0', 'host', '10.0.0.1'):
+            self.assertFalse(pb.valid_pc_ip(bad), bad)
+
+    def test_pairs_roundtrip(self):
+        p = {'a': ('192.168.87.1', '10.200.0.5')}
+        self.assertEqual(pb.read_pairs(pb.render_pairs(p)), p)
+
+    def test_render_default_deny(self):
+        t = pb.render_nft({})
+        self.assertIn('ip daddr 192.168.87.0/24 counter drop', t)
+        self.assertNotIn('elements = { 192', t.split('pc_owner')[1])
+        self.assertIn('192.168.87.188', t)
+
+    def test_render_pair(self):
+        t = pb.render_nft({'n': ('192.168.87.23', '10.200.0.53'), 'e': ('192.168.87.251', '10.200.0.144')})
+        self.assertIn('192.168.87.251 . 10.200.0.144, 192.168.87.23 . 10.200.0.53', t)
+
+    def test_pc_host_from_config(self):
+        self.assertEqual(pb.pc_host_from_config('Host pc\n  HostName 192.168.87.23\n'), '192.168.87.23')
+        self.assertIsNone(pb.pc_host_from_config('Host pc\n  # HostName <x>\n'))
+
+
 if __name__ == '__main__':
     unittest.main()
