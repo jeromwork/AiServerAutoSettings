@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Защита демона Happier от OOM в контейнере: ra-user-harden <контейнер> (идемпотентно; запуск на хосте 77 от root).
+# Демон и сессии живут в одном cgroup (happier-daemon.default.service), разделить без правки Happier нельзя, поэтому:
+# OOMPolicy=continue (убийство одного процесса сборки не гасит весь юнит), MemoryLow (демон не режется reclaim'ом первым),
+# KillMode=process уже есть. Дети наследуют oom_score_adj, поэтому OOM-killer выбирает самый тяжёлый (сборку).
+set -euo pipefail
+N="${1:?usage: ra-user-harden <container>}"
+incus exec "$N" -- bash -s <<'EOS'
+for h in /home/*/.happier; do
+  U=$(basename "$(dirname "$h")")
+  id -u "$U" >/dev/null 2>&1 || continue
+  uid=$(id -u "$U")
+  d="/home/$U/.config/systemd/user/happier-daemon.default.service.d"
+  install -d -o "$U" -g "$U" "/home/$U/.config/systemd/user" "$d"
+  printf '[Service]\nOOMPolicy=continue\nMemoryLow=512M\n' > "$d/oom.conf"
+  chown "$U:$U" "$d/oom.conf"
+  [ -S "/run/user/$uid/bus" ] || continue
+  R="runuser -u $U -- env XDG_RUNTIME_DIR=/run/user/$uid"
+  $R systemctl --user daemon-reload
+  # применить к работающему юниту без перезапуска демона (если он есть)
+  $R systemctl --user is-active -q happier-daemon.default.service && $R systemctl --user set-property --runtime happier-daemon.default.service MemoryLow=512M || true
+  echo "$U: ok"
+done
+EOS

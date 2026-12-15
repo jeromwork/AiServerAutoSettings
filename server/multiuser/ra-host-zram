@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Хост 77: swap на zram (~6 ГиБ, zstd, prio 100), swappiness 100. Идемпотентно, переживает перезагрузку.
+set -euo pipefail
+SIZE="${ZRAM_SIZE:-6G}"
+modprobe zram 2>/dev/null || { DEBIAN_FRONTEND=noninteractive apt-get install -y "linux-modules-extra-$(uname -r)" >/dev/null; modprobe zram; }
+echo zram > /etc/modules-load.d/ra-zram.conf
+cat > /usr/local/sbin/ra-zram-setup <<EOS
+#!/bin/sh
+modprobe zram num_devices=1 2>/dev/null || true
+swapon --show=NAME | grep -qx /dev/zram0 && exit 0
+[ -e /sys/block/zram0 ] || cat /sys/class/zram-control/hot_add >/dev/null
+[ -b /dev/zram0 ] || { sleep 1; udevadm settle; }
+echo zstd > /sys/block/zram0/comp_algorithm
+echo $SIZE > /sys/block/zram0/disksize
+mkswap -L ra-zram /dev/zram0 >/dev/null
+swapon --priority 100 /dev/zram0
+EOS
+chmod 755 /usr/local/sbin/ra-zram-setup
+cat > /etc/systemd/system/ra-zram.service <<'EOS'
+[Unit]
+Description=RemoteAgents zram swap
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ra-zram-setup
+ExecStop=/bin/sh -c 'swapoff /dev/zram0; echo 1 > /sys/block/zram0/reset'
+[Install]
+WantedBy=multi-user.target
+EOS
+echo 'vm.swappiness = 100' > /etc/sysctl.d/90-ra-zram.conf
+sysctl -q -p /etc/sysctl.d/90-ra-zram.conf
+systemctl daemon-reload
+systemctl enable ra-zram.service >/dev/null 2>&1
+/usr/local/sbin/ra-zram-setup
+swapon --show

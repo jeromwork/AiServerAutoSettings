@@ -105,6 +105,8 @@ Environment=HAPPIER_CODEX_PATH=$(find /usr/local/lib/node_modules /usr/lib/node_
 Environment=HAPPIER_GEMINI_PATH=/usr/bin/gemini
 Environment=PATH=$HOME/.happier/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/usr/local/lib/node_modules/.bin:/usr/local/sbin:/usr/sbin:/sbin:/bin
 EOF2'
+# защита демона от OOM (идемпотентно)
+"$(dirname "$0")/ra-user-harden" "$N" || echo "harden: не применён"
 U 'export XDG_RUNTIME_DIR=/run/user/$(id -u); for i in $(seq 1 15); do [ -S $XDG_RUNTIME_DIR/bus ] && break; sleep 1; done; systemctl --user daemon-reload; systemctl --user enable --now mutagen' || echo "mutagen: не запущен"
 
 # скилл folder-sync для Claude/Codex/Gemini (источник: /usr/local/share/ra-skills/folder-sync.md)
