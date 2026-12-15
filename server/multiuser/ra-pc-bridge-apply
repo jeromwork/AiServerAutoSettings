@@ -5,16 +5,39 @@
   a) ключ ~/.ssh/id_ed25519 пользователя контейнера (существующий не трогаем);
   b) ~/.ssh/config: блок `Host pc` (существующий не ломаем, дописываем недостающие опции);
   c) ~/pc-bridge/pc-setup.ps1 — скрипт для ПК хозяина (PowerShell от администратора);
-  d) блок инструкций между <!-- ra:pc-bridge --> ... <!-- /ra:pc-bridge --> в ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md.
+  d) блок инструкций между <!-- ra:pc-bridge --> ... <!-- /ra:pc-bridge --> в ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md;
+  e) сетевой запрет (nft, таблица inet ra_pc_bridge): из контейнеров (incusbr0) к ЛЮБОМУ адресу 192.168.87.0/24 — drop, кроме служебных
+     адресов клиники (OPEN_DST) и пары «ПК . контейнер» хозяина. Пары — /etc/ra/pc-bridge.pairs, правила — /etc/nftables.d/77-pc-bridge.nft
+     (грузит ra-pc-bridge.service при загрузке). IP ПК — из --pc-host или из `Host pc` контейнера; нет IP — у контейнера нет доступа ни к одному ПК.
+     IP контейнера закрепляется за ним (incus device override eth0 ipv4.address), чтобы пара не «уплывала» после перезапуска.
 Приватный ключ нигде не печатается. К ПК скрипт не подключается."""
 import argparse
+import ipaddress
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SERVER_VPN_IP = '192.168.87.25'
+PC_NET = '192.168.87.0/24'  # VPN клиники: адреса ПК пользователей
+# служебные адреса клиники, нужные контейнерам (всё остальное в PC_NET закрыто): шлюз VPN, сам 77, gitlab клиники
+OPEN_DST = ['192.168.87.1', '192.168.87.25', '192.168.87.188']
+BRIDGE_IF = 'incusbr0'
+NFT_FILE = Path('/etc/nftables.d/77-pc-bridge.nft')
+PAIRS_FILE = Path('/etc/ra/pc-bridge.pairs')
+UNIT_FILE = Path('/etc/systemd/system/ra-pc-bridge.service')
+UNIT = """[Unit]
+Description=RA: мост контейнер -> свой ПК (изоляция адресов ПК в VPN)
+After=local-fs.target ra-static-net.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/77-pc-bridge.nft
+[Install]
+WantedBy=multi-user.target
+"""
 OPEN, CLOSE = '<!-- ra:pc-bridge -->', '<!-- /ra:pc-bridge -->'
 DOC_FILES = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.md']
 TEMPLATES = [Path(__file__).resolve().parent / 'templates' / 'pc-bridge.md', Path('/usr/local/share/ra-skills/pc-bridge.md')]
@@ -217,6 +240,124 @@ def ensure_docs(b):
         b.write(rel, new, '644', rel)
 
 
+def valid_pc_ip(ip):
+    """IPv4 ПК в VPN клиники (PC_NET), не служебный адрес."""
+    try:
+        a = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return False
+    return a in ipaddress.IPv4Network(PC_NET) and str(a) not in OPEN_DST and a.packed[3] not in (0, 255)
+
+
+def read_pairs(text):
+    """Строки `контейнер адрес_ПК адрес_контейнера` -> {контейнер: (ПК, IP)}; # — комментарий."""
+    out = {}
+    for line in text.splitlines():
+        f = line.split('#', 1)[0].split()
+        if len(f) == 3:
+            out[f[0]] = (f[1], f[2])
+    return out
+
+
+def render_pairs(pairs):
+    return '# контейнер адрес_ПК адрес_контейнера — пишет ra-pc-bridge-apply, руками не править\n' + ''.join(
+        '%s %s %s\n' % (n, pc, ip) for n, (pc, ip) in sorted(pairs.items()))
+
+
+def render_nft(pairs):
+    """Правила: из контейнеров к PC_NET — drop, кроме OPEN_DST и пар (адрес ПК . адрес контейнера)."""
+    owner = ', '.join('%s . %s' % (pc, ip) for _, (pc, ip) in sorted(pairs.items()))
+    return (
+        '# Пишет ra-pc-bridge-apply (не править руками): пары — /etc/ra/pc-bridge.pairs.\n'
+        '# Из контейнеров к ПК пользователей (%s) — запрет; открыто только служебное и ПК своего хозяина.\n'
+        'table inet ra_pc_bridge\n'
+        'delete table inet ra_pc_bridge\n'
+        'table inet ra_pc_bridge {\n'
+        '\tset pc_open { type ipv4_addr; elements = { %s } }\n'
+        '\tset pc_owner { type ipv4_addr . ipv4_addr; %s}\n'
+        '\tchain forward {\n'
+        '\t\ttype filter hook forward priority filter - 20; policy accept;\n'
+        '\t\tiifname "%s" ip daddr %s ip daddr @pc_open accept\n'
+        '\t\tiifname "%s" ip daddr %s ip daddr . ip saddr @pc_owner accept\n'
+        '\t\tiifname "%s" ip daddr %s counter drop\n'
+        '\t}\n'
+        '}\n'
+    ) % (PC_NET, ', '.join(OPEN_DST), ('elements = { %s } ' % owner) if owner else '',
+         BRIDGE_IF, PC_NET, BRIDGE_IF, PC_NET, BRIDGE_IF, PC_NET)
+
+
+def container_ip(name, tries=8):
+    for i in range(tries):
+        out = sh(['incus', 'list', name, '-c', '4', '--format', 'csv'], check=False).stdout.split()
+        if out and re.match(r'^\d+\.\d+\.\d+\.\d+$', out[0]):
+            return out[0]
+        time.sleep(3)
+    raise SystemExit('ra-pc-bridge-apply: у контейнера %s нет IP (ждали ~24 с)' % name)
+
+
+def pin_ip(name, ip):
+    """Закрепляет IP за контейнером (иначе DHCP может выдать другой, и пара в nft перестанет совпадать)."""
+    cur = sh(['incus', 'config', 'device', 'show', name], check=False).stdout
+    if re.search(r'ipv4\.address:\s*[\'"]?%s[\'"]?\s*$' % re.escape(ip), cur, re.M):
+        return None
+    if re.search(r'^eth0:', cur, re.M):
+        r = sh(['incus', 'config', 'device', 'set', name, 'eth0', 'ipv4.address=' + ip], check=False)
+    else:
+        r = sh(['incus', 'config', 'device', 'override', name, 'eth0', 'ipv4.address=' + ip], check=False)
+    return 'ip-pin' if r.returncode == 0 else None
+
+
+def pc_host_from_config(cfg_text):
+    lines = cfg_text.splitlines() if cfg_text else []
+    start = next((i for i, l in enumerate(lines) if re.match(r'\s*Host\s+pc\s*$', l, re.I)), None)
+    if start is None:
+        return None
+    for l in lines[start + 1:]:
+        if re.match(r'\s*(Host|Match)\s', l, re.I):
+            break
+        m = re.match(r'\s*HostName\s+(\S+)', l, re.I)
+        if m:
+            return m.group(1)
+    return None
+
+
+def ensure_nft(b, pc_ip):
+    """Пара ПК<->контейнер в /etc/ra/pc-bridge.pairs + правила nft (файл + загрузка). Идемпотентно."""
+    changes = []
+    pairs = read_pairs(PAIRS_FILE.read_text()) if PAIRS_FILE.exists() else {}
+    if pc_ip:
+        if not valid_pc_ip(pc_ip):
+            raise SystemExit('ra-pc-bridge-apply: адрес ПК %s не годится (нужен IPv4 из %s, не служебный)' % (pc_ip, PC_NET))
+        for n, (pc, _) in pairs.items():
+            if pc == pc_ip and n != b.name:
+                raise SystemExit('ra-pc-bridge-apply: ПК %s уже закреплён за контейнером %s' % (pc_ip, n))
+        ip = container_ip(b.name)
+        if pairs.get(b.name) != (pc_ip, ip):
+            pairs[b.name] = (pc_ip, ip)
+            changes.append('pair')
+        if pin_ip(b.name, ip):
+            changes.append('ip-pin')
+    PAIRS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if not PAIRS_FILE.exists() or PAIRS_FILE.read_text() != render_pairs(pairs):
+        PAIRS_FILE.write_text(render_pairs(pairs))
+    text = render_nft(pairs)
+    tmp = NFT_FILE.with_suffix('.nft.new')
+    tmp.write_text(text)
+    sh(['nft', '-c', '-f', str(tmp)])
+    if not NFT_FILE.exists() or NFT_FILE.read_text() != text:
+        os.replace(str(tmp), str(NFT_FILE))
+        changes.append('nft-file')
+    else:
+        tmp.unlink()
+    sh(['nft', '-f', str(NFT_FILE)])
+    if not UNIT_FILE.exists():
+        UNIT_FILE.write_text(UNIT)
+        sh(['systemctl', 'daemon-reload'])
+        sh(['systemctl', 'enable', 'ra-pc-bridge.service'])
+        changes.append('unit')
+    return changes
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('container')
@@ -231,9 +372,14 @@ def main():
     ensure_config(b, a.pc_host, a.pc_user)
     setup = ensure_ps1(b, pub)
     ensure_docs(b)
+    pc_ip = a.pc_host or pc_host_from_config(b.read('.ssh/config') or '')
+    if not a.pc_host and pc_ip and not valid_pc_ip(pc_ip):
+        pc_ip = None  # в config не IP из PC_NET (имя, чужая сеть) — доступа к ПК не даём
+    b.changes += ensure_nft(b, pc_ip)
     print('контейнер:  %s (пользователь %s)' % (b.name, b.user))
     print('отпечаток:  %s' % fp)
     print('изменено:   %s' % (', '.join(b.changes) or 'ничего'))
+    print('доступ к ПК: %s' % ('%s (только из этого контейнера)' % pc_ip if pc_ip else 'нет (адрес ПК не задан - закрыто всё)'))
     print('pc-setup:   %s (в контейнере %s)' % (setup, b.name))
 
 
