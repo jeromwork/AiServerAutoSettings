@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""ra-agent-rules-apply <контейнер> [--user <пользователь контейнера>] [--pc-path <папка проекта на ПК, напр. C:/Users/x/Documents/proj>] [--owner <хозяин в род. падеже>] [--owner-dat <в дат. падеже>]
+
+Правило «тяжёлое — только на компьютере хозяина (ssh pc), не в контейнере». Запускать на хосте 77 от root. Идемпотентно (повтор ничего не меняет).
+  a) блок <!-- ra:pc-run start/end --> в ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md (шаблон templates/pc-run.md);
+  b) обёртки /usr/local/bin/{npm,npx,pnpm,pnpx,yarn,tsc,vue-tsc,vite,nuxi,vitest,jest,eslint,docker} -> /usr/local/lib/ra-agent-rules/guard
+     (оригиналы запоминаются в .../real/<команда>; ~/.local/bin/<команда> пользователя, стоящий раньше в PATH, тоже заменяется на обёртку);
+     лёгкое (npm -v, config, view, npm i -g ...) проходит; обход для человека — ALLOW_HEAVY_HERE=1;
+  c) PreToolUse-хук Bash в ~/.claude/settings.json (сливается с существующим): блок node_modules/.bin, `node .../tsc`, полных путей к npm.
+Без --pc-path текст и подсказки обобщённые. К ПК скрипт не подключается, процессы пользователя не трогает."""
+import argparse
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+OPEN, CLOSE = '<!-- ra:pc-run start -->', '<!-- ra:pc-run end -->'
+DOC_FILES = ['.claude/CLAUDE.md', '.codex/AGENTS.md', '.gemini/GEMINI.md']
+HERE = Path(__file__).resolve().parent
+SHARE = Path('/usr/local/share/ra-skills')
+LIB = '/usr/local/lib/ra-agent-rules'
+NAMES = ['npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'tsc', 'vue-tsc', 'vite', 'nuxi', 'vitest', 'jest', 'eslint', 'docker']
+HOOK_CMD = 'python3 %s/claude-bash-guard.py' % LIB
+HOOK_ID = 'ra-agent-rules/claude-bash-guard'
+
+
+def tpl(name):
+    for d in (HERE / 'templates', SHARE):
+        if (d / name).exists():
+            return (d / name).read_text()
+    raise SystemExit('ra-agent-rules-apply: нет шаблона %s' % name)
+
+
+def sh(args, input=None, check=True, timeout=60):
+    r = subprocess.run(args, input=input, text=True, capture_output=True, timeout=timeout)
+    if check and r.returncode != 0:
+        raise SystemExit('ra-agent-rules-apply: команда не выполнена (%s, код %d): %s' % (args[0:3], r.returncode, (r.stderr or '').strip().splitlines()[:1]))
+    return r
+
+
+class Box:
+    def __init__(self, name, user):
+        self.name = name
+        self.changes = []
+        r = sh(['incus', 'info', name], check=False)
+        if r.returncode != 0 or 'Status: RUNNING' not in r.stdout:
+            raise SystemExit('ra-agent-rules-apply: контейнер %s не найден или не запущен' % name)
+        self.user = user or self.detect_user()
+        pw = sh(['incus', 'exec', name, '--', 'getent', 'passwd', self.user], check=False).stdout.strip().split(':')
+        if len(pw) < 6:
+            raise SystemExit('ra-agent-rules-apply: в контейнере %s нет пользователя %s' % (name, self.user))
+        self.uid, self.gid, self.home = pw[2], pw[3], pw[5]
+
+    def root(self, *a, input=None, check=True):
+        return sh(['incus', 'exec', self.name, '--', *a], input=input, check=check)
+
+    def detect_user(self):
+        out = self.root('sh', '-c', "grep -h '^AllowUsers' /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true").stdout
+        names = [n for line in out.splitlines() for n in line.split()[1:]]
+        for n in [x for x in names if x not in ('user', 'root')] + ['user']:
+            if self.root('getent', 'passwd', n, check=False).returncode == 0:
+                return n
+        raise SystemExit('ra-agent-rules-apply: не найден пользователь контейнера (AllowUsers)')
+
+    def as_user(self, script, input=None, check=True):
+        return sh(['incus', 'exec', self.name, '--user', self.uid, '--group', self.gid, '--env', 'HOME=' + self.home, '--cwd', self.home,
+                   '--', 'sh', '-c', script], input=input, check=check)
+
+    def read(self, rel):
+        r = self.as_user('cat "$HOME/%s"' % rel, check=False)
+        return r.stdout if r.returncode == 0 else None
+
+    def write(self, rel, text, mode='644', what=''):
+        """Пишет файл от имени пользователя, только если содержимое изменилось."""
+        if self.read(rel) == text:
+            return False
+        d = os.path.dirname(rel)
+        self.as_user('umask 077; %s cat > "$HOME/%s.new" && chmod %s "$HOME/%s.new" && mv "$HOME/%s.new" "$HOME/%s"'
+                     % ('mkdir -p "$HOME/%s" &&' % d if d else '', rel, mode, rel, rel, rel), input=text)
+        self.changes.append(what or rel)
+        return True
+
+    def root_read(self, path):
+        r = self.root('cat', path, check=False)
+        return r.stdout if r.returncode == 0 else None
+
+    def root_write(self, path, text, mode='755', what=''):
+        if self.root_read(path) == text:
+            return False
+        self.root('sh', '-c', 'mkdir -p "$(dirname "%s")" && cat > "%s.new" && chmod %s "%s.new" && mv "%s.new" "%s"' % (path, path, mode, path, path, path), input=text)
+        self.changes.append(what or path)
+        return True
+
+
+def render_block(pc_path, cname, owner, owner_dat):
+    body = tpl('pc-run.md').strip('\n')
+    if pc_path:
+        fwd = pc_path.replace('\\', '/').rstrip('/')
+        bs = fwd.replace('/', '\\')
+        proj = ('- Проект `~/work/%s` синхронизируется с компьютером %s через mutagen (`%s`, режим two-way-resolved, `node_modules` в игноре). '
+                'Порядок: 1) `mutagen sync flush` (дождаться, что правки доехали); 2) запуск на компьютере: `ssh pc "cd /d %s && npx tsc --noEmit"` '
+                '(если на ПК оболочка PowerShell — `ssh pc "cd %s; npx tsc --noEmit"`; один раз определить, какая, и дописать сюда); '
+                '3) результаты/артефакты сборки приедут обратно через mutagen (кроме игнорируемых путей).') % (fwd.split('/')[-1], owner, fwd, bs, fwd)
+    else:
+        proj = ('- Проект, если он синхронизируется с компьютером через mutagen: 1) `mutagen sync flush`; 2) запуск на компьютере: `ssh pc "cd /d <папка проекта на ПК> && <команда>"` '
+                '(если на ПК PowerShell — `ssh pc "cd <путь>; <команда>"`); 3) результаты сборки приедут обратно через mutagen (кроме игнорируемых путей). '
+                'Путь проекта на ПК узнать у хозяина или из `mutagen sync list`.')
+    return OPEN + '\n' + body.replace('@PROJECT@', proj).replace('@OWNER_DAT@', owner_dat).replace('@OWNER@', owner) + '\n' + CLOSE
+
+
+def ensure_docs(b, block):
+    for rel in DOC_FILES:
+        cur = b.read(rel)
+        if cur is not None and OPEN in cur and CLOSE in cur:
+            new = re.sub(re.escape(OPEN) + r'.*?' + re.escape(CLOSE), lambda m: block, cur, count=1, flags=re.S)
+        elif cur:
+            new = cur + ('' if cur.endswith('\n') else '\n') + '\n' + block + '\n'
+        else:
+            new = block + '\n'
+        b.write(rel, new, '644', rel)
+
+
+def ensure_wrappers(b, pc_path):
+    guard = LIB + '/guard'
+    b.root_write(guard, tpl('ra-heavy-guard.sh'), '755', 'guard')
+    b.root_write(LIB + '/claude-bash-guard.py', tpl('ra-claude-bash-guard.py'), '755', 'claude-hook')
+    if pc_path:
+        b.root_write(LIB + '/pcpath', pc_path.replace('\\', '/').rstrip('/') + '\n', '644', 'pcpath')
+    # путь поиска как у службы Happier: ~/.local/bin раньше /usr/local/bin
+    search = ['%s/.happier/bin' % b.home, '%s/.local/bin' % b.home, '/usr/local/bin', '/usr/bin', '/usr/local/lib/node_modules/.bin', '/usr/local/sbin', '/usr/sbin', '/sbin', '/bin']
+    for n in NAMES:
+        real = b.root_read('%s/real/%s' % (LIB, n))
+        real = real.strip() if real else ''
+        if not real or b.root('test', '-e', real, check=False).returncode != 0:
+            real = ''
+            for d in search:
+                p = '%s/%s' % (d, n)
+                if b.root('test', '-x', p, check=False).returncode != 0:
+                    continue
+                tgt = b.root('readlink', '-f', p).stdout.strip()
+                if tgt.startswith(LIB):
+                    continue
+                real = tgt
+                break
+            if real:
+                b.root_write('%s/real/%s' % (LIB, n), real + '\n', '644', 'real/' + n)
+        for d in ('/usr/local/bin', '%s/.local/bin' % b.home):
+            p = '%s/%s' % (d, n)
+            if b.root('sh', '-c', '[ "$(readlink "%s")" = "%s" ]' % (p, guard), check=False).returncode == 0:
+                continue
+            present = b.root('sh', '-c', '[ -e "%s" ] || [ -L "%s" ]' % (p, p), check=False).returncode == 0
+            if d != '/usr/local/bin' and not present:
+                continue
+            if present and b.root('test', '-L', p, check=False).returncode != 0:
+                print('ra-agent-rules-apply: %s — обычный файл, не заменяю' % p)
+                continue
+            b.root('ln', '-sfn', guard, p)
+            if d != '/usr/local/bin':
+                b.root('chown', '-h', '%s:%s' % (b.uid, b.gid), p)
+            b.changes.append('wrap ' + p)
+
+
+def ensure_hook(b):
+    cur = b.read('.claude/settings.json')
+    try:
+        data = json.loads(cur) if cur and cur.strip() else {}
+    except ValueError:
+        raise SystemExit('ra-agent-rules-apply: ~/.claude/settings.json не JSON — не трогаю, поправьте вручную')
+    if not isinstance(data, dict):
+        raise SystemExit('ra-agent-rules-apply: ~/.claude/settings.json не объект — не трогаю')
+    pre = data.setdefault('hooks', {}).setdefault('PreToolUse', [])
+    for ent in pre:
+        for h in (ent.get('hooks') or []):
+            if HOOK_ID in (h.get('command') or ''):
+                h['command'] = HOOK_CMD  # актуализировать команду
+                ent['matcher'] = 'Bash'
+                break
+        else:
+            continue
+        break
+    else:
+        pre.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': HOOK_CMD}]})
+    b.write('.claude/settings.json', json.dumps(data, ensure_ascii=False, indent=2) + '\n', '644', 'settings.json')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('container')
+    ap.add_argument('--user', help='пользователь контейнера (по умолчанию из AllowUsers)')
+    ap.add_argument('--pc-path', help='папка проекта на ПК, например C:/Users/x/Documents/proj')
+    ap.add_argument('--owner', default='хозяина', help='хозяин ПК в родительном падеже (по умолч. «хозяина»)')
+    ap.add_argument('--owner-dat', default=None, help='хозяин в дательном падеже (по умолч. «хозяину»)')
+    a = ap.parse_args()
+    if os.geteuid() != 0:
+        raise SystemExit('ra-agent-rules-apply: запускать от root на хосте')
+    owner_dat = a.owner_dat or ('хозяину' if a.owner == 'хозяина' else a.owner)  # для других имён передавать --owner-dat
+    b = Box(a.container, a.user)
+    ensure_wrappers(b, a.pc_path)
+    ensure_hook(b)
+    ensure_docs(b, render_block(a.pc_path, b.name, a.owner, owner_dat))
+    print('контейнер:  %s (пользователь %s)' % (b.name, b.user))
+    print('изменено:   %s' % (', '.join(b.changes) or 'ничего'))
+
+
+if __name__ == '__main__':
+    main()
