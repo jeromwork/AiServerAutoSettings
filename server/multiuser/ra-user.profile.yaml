@@ -6,7 +6,8 @@
 description: RemoteAgents user container (no host mounts, no idmap)
 config:
   limits.cpu: "2"
-  limits.memory: 2GiB
+  limits.memory: 4GiB
+  limits.memory.swap: "true"   # swap хоста (zram, ra-host-zram) разрешён
   security.nesting: "true"      # docker/incus внутри контейнера для проектов пользователя
   security.privileged: "false"
 devices:
