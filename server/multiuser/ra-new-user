@@ -130,6 +130,10 @@ PCOUT="$("$BR" "$N" --user "$N" "${PCH[@]+"${PCH[@]}"}" 2>&1)" || { echo "pc-bri
 RA=/usr/local/sbin/ra-agent-rules-apply; [ -x "$RA" ] || RA="$(dirname "$(readlink -f "$0")")/ra-agent-rules-apply"
 "$RA" "$N" --user "$N" "${RUL[@]+"${RUL[@]}"}" >/dev/null || echo "agent-rules: не применено" >&2
 
+# самовосстановление: автозапуск контейнера, службы Happier/Mutagen с автоперезапуском, сторож Mutagen, earlyoom (ra-selfheal-apply)
+SH=/usr/local/sbin/ra-selfheal-apply; [ -x "$SH" ] || SH="$(dirname "$(readlink -f "$0")")/ra-selfheal-apply"
+"$SH" "$N" "$N" >/dev/null || echo "selfheal: не применено" >&2
+
 IP="$(incus list "$N" -c 4 --format csv | awk '{print $1}')"
 echo "имя:      $N"
 echo "IP:       $IP"

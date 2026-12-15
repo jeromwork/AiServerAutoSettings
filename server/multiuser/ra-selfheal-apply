@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Самовосстановление контейнера: ra-selfheal-apply <контейнер> <пользователь> (идемпотентно; запуск на хосте 77 от root).
+#  - контейнер: boot.autostart=true; пользователь: linger (user-юниты стартуют при загрузке без входа);
+#  - Happier-демон и Mutagen: user-юниты с Restart=always, RestartSec=5, без лимита перезапусков, OOMScoreAdjust=0
+#    (отрицательные значения в изолированном контейнере ядро не разрешает; 0 вместо 200 по умолчанию user-менеджера).
+#    Работающий Happier-демон НЕ перезапускается (убьёт сессии): drop-in подхватится при следующем запуске, Restart= — сразу (daemon-reload);
+#  - сторож Mutagen (user-таймер раз в минуту, templates/mutagen-watchdog.sh);
+#  - earlyoom (порог 5%): предпочитает убивать node/tsc/vite..., не трогает happier/mutagen/sshd.
+set -euo pipefail
+N="${1:?usage: ra-selfheal-apply <контейнер> <пользователь>}"; U="${2:?usage: ra-selfheal-apply <контейнер> <пользователь>}"
+HERE="$(dirname "$(readlink -f "$0")")"
+incus config set "$N" boot.autostart true
+WD="$HERE/templates/mutagen-watchdog.sh"; [ -f "$WD" ] || WD=/usr/local/share/ra-selfheal/mutagen-watchdog.sh
+incus file push "$WD" "$N/usr/local/lib/ra-selfheal/mutagen-watchdog" --create-dirs --mode 0755 >/dev/null
+incus exec "$N" -- chmod 755 /usr/local/lib/ra-selfheal
+incus exec "$N" -- bash -s -- "$U" <<'EOS'
+set -euo pipefail
+U="$1"; id -u "$U" >/dev/null; uid=$(id -u "$U"); D="/home/$U/.config/systemd/user"
+loginctl enable-linger "$U"
+R="runuser -u $U -- env XDG_RUNTIME_DIR=/run/user/$uid"
+for i in $(seq 1 15); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+CH=0
+put() { local t; t=$(mktemp); cat > "$t"; if cmp -s "$t" "$1"; then rm -f "$t"; return 0; fi
+  install -d -o "$U" -g "$U" "$(dirname "$1")"; install -m 644 -o "$U" -g "$U" "$t" "$1"; rm -f "$t"; echo "обновлён $1"; CH=1; }
+install -d -o "$U" -g "$U" "/home/$U/.config" "/home/$U/.config/systemd" "$D"
+
+# Mutagen: базовый юнит (если нет) + drop-in
+[ -f "$D/mutagen.service" ] || put "$D/mutagen.service" <<'EOF2'
+[Unit]
+Description=Mutagen daemon
+[Service]
+ExecStart=/usr/local/bin/mutagen daemon run
+Restart=always
+[Install]
+WantedBy=default.target
+EOF2
+put "$D/mutagen.service.d/selfheal.conf" <<'EOF2'
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Restart=always
+RestartSec=5
+OOMScoreAdjust=0
+EOF2
+# Happier-демон: только если служба есть (создаёт ra-new-user / happier daemon install)
+if [ -f "$D/happier-daemon.default.service" ]; then
+put "$D/happier-daemon.default.service.d/selfheal.conf" <<'EOF2'
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Restart=always
+RestartSec=5
+OOMScoreAdjust=0
+EOF2
+else echo "happier-daemon.default.service нет — пропущено"; fi
+# сторож
+put "$D/mutagen-watchdog.service" <<'EOF2'
+[Unit]
+Description=Mutagen watchdog
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ra-selfheal/mutagen-watchdog
+EOF2
+put "$D/mutagen-watchdog.timer" <<'EOF2'
+[Unit]
+Description=Mutagen watchdog every minute
+[Timer]
+OnBootSec=90
+OnUnitActiveSec=60
+AccuracySec=10
+[Install]
+WantedBy=timers.target
+EOF2
+if [ -S "/run/user/$uid/bus" ]; then
+  $R systemctl --user daemon-reload
+  $R systemctl --user enable mutagen.service mutagen-watchdog.timer >/dev/null 2>&1
+  [ -f "$D/happier-daemon.default.service" ] && $R systemctl --user enable happier-daemon.default.service >/dev/null 2>&1 || true
+  $R systemctl --user start mutagen-watchdog.timer
+  # демон mutagen безопасно перезапустить для применения OOMScoreAdjust, если ещё не применён
+  cur=$(cat "/proc/$($R systemctl --user show -p MainPID --value mutagen.service)/oom_score_adj" 2>/dev/null || echo x)
+  [ "$cur" = 0 ] || { $R systemctl --user restart mutagen.service; echo "mutagen перезапущен (oom_score_adj $cur -> 0)"; }
+else echo "нет user-шины: юниты включатся при следующем входе/загрузке (linger включён)"; fi
+
+# earlyoom
+if ! dpkg -s earlyoom >/dev/null 2>&1; then
+  [ "$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)" -gt 500 ] || { echo "мало памяти для установки earlyoom"; exit 1; }
+  DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y -qq earlyoom >/dev/null
+fi
+CH=0
+put /etc/default/earlyoom <<'EOF2'
+EARLYOOM_ARGS="-r 0 -m 5 -s 5 --prefer '(^|/)(node|tsc|vite|esbuild|webpack|jest|vitest|java|gradle)$' --avoid '(^|/)(happier|mutagen|mutagen-agent|sshd|ssh|systemd|earlyoom)$'"
+EOF2
+systemctl enable earlyoom >/dev/null 2>&1
+[ "$CH" = 1 ] || ! systemctl is-active -q earlyoom && systemctl restart earlyoom || true
+echo "$U: selfheal ok"
+EOS
