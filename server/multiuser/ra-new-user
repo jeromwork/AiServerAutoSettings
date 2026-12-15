@@ -56,6 +56,14 @@ if [ -d /srv/agent-auth/codex-live ]; then
   setfacl -m u:$HU:rwx /srv/agent-auth/codex-live; setfacl -d -m u:$HU:rw /srv/agent-auth/codex-live
   [ -f /srv/agent-auth/codex-live/auth.json ] && setfacl -m u:$HU:rw /srv/agent-auth/codex-live/auth.json
 fi
+# общий вход Claude (claude-pro): ACL, устройство claudeauth, симлинк .credentials.json (идемпотентно)
+if [ -d /srv/agent-auth/claude-pro ]; then
+  B="$(incus config get "$N" volatile.idmap.base)"; HU=$((B + $(X id -u "$N")))
+  setfacl -m u:$HU:rwx /srv/agent-auth/claude-pro; setfacl -d -m u:$HU:rw /srv/agent-auth/claude-pro
+  [ -f /srv/agent-auth/claude-pro/.credentials.json ] && setfacl -m u:$HU:rw /srv/agent-auth/claude-pro/.credentials.json
+  incus config device get "$N" claudeauth path >/dev/null 2>&1 || incus config device add "$N" claudeauth disk source=/srv/agent-auth/claude-pro path="/home/$N/.claude-auth"
+  U 'mkdir -p ~/.claude; ln -sfn ~/.claude-auth/.credentials.json ~/.claude/.credentials.json'
+fi
 
 # ПО: ставим только отсутствующее
 need=""; for p in openssh-server git curl tmux ca-certificates; do X dpkg -s $p >/dev/null 2>&1 || need="$need $p"; done
