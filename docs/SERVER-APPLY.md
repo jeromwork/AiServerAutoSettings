@@ -491,6 +491,24 @@ ra-pc-bridge-apply <контейнер> [--pc-host <VPN-адрес ПК>] [--pc-
 - `pc-setup.ps1`: ключ в `administrators_authorized_keys`, `PasswordAuthentication no`, `ListenAddress` закомментирован, правило брандмауэра
   `sshd-ra-bridge` (22/tcp только с VPN-адреса сервера 77), перезапуск `sshd`.
 
+### Правило «тяжёлое — только на ПК хозяина» (`ra-agent-rules-apply`)
+
+Контейнер маленький: `tsc`, `npm install`, сборки, тесты и docker в нём вешают и контейнер, и сервер. Скрипт ставит одно правило на всех агентов
+(Claude, Codex, Gemini, в том числе через Happier):
+
+```bash
+ra-agent-rules-apply <контейнер> [--user <пользователь>] [--pc-path <папка проекта на ПК>] [--owner <имя в род. падеже> --owner-dat <в дат.>]
+```
+
+- Текст: блок `<!-- ra:pc-run start/end -->` в `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md` (шаблон `templates/pc-run.md`).
+- Обёртки: `/usr/local/bin/{npm,npx,pnpm,pnpx,yarn,tsc,vue-tsc,vite,nuxi,vitest,jest,eslint,docker}` -> `/usr/local/lib/ra-agent-rules/guard`
+  (оригиналы — `real/<команда>`; `~/.local/bin/<команда>` пользователя заменяется, т. к. стоит раньше в PATH службы Happier). Тяжёлое — отказ с
+  подсказкой `ssh pc`, код 1; лёгкое (`npm -v/config/view/ls`, `npm i -g`/`update -g` для самих агентов) проходит. Обход для человека: `ALLOW_HEAVY_HERE=1`.
+- Хук Claude: PreToolUse/Bash в `~/.claude/settings.json` (слияние) -> `claude-bash-guard.py`: блок `node_modules/.bin`, `node .../tsc`, `/usr/bin/npm`; `ssh pc "..."` пропускается.
+- Идемпотентно; вызывается из `ra-new-user` (принимает `--pc-path/--owner/--owner-dat`). Установка на 77: скрипт -> `/usr/local/sbin/`,
+  `templates/{pc-run.md,ra-heavy-guard.sh,ra-claude-bash-guard.py}` -> `/usr/local/share/ra-skills/` (имена сохраняются). После применения агентов
+  перезапустить (сессии читают инструкции при старте).
+
 
 
 ## Выдача человека (`ra-issue`)
